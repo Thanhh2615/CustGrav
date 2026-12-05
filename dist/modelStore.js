@@ -1,0 +1,648 @@
+"use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.ModelStore = exports.writeCustomModelCatalog = void 0;
+exports.syncCustomModelCatalogFromDisk = syncCustomModelCatalogFromDisk;
+exports.normalizeModelConfig = normalizeModelConfig;
+exports.readModelConfig = readModelConfig;
+exports.writeJsonAtomic = writeJsonAtomic;
+exports.isMaskedSecret = isMaskedSecret;
+exports.decodeSecret = decodeSecret;
+exports.redactModel = redactModel;
+/** Backward-compatible model storage shared by the addon and proxy. */
+const fs = __importStar(require("node:fs"));
+const path = __importStar(require("node:path"));
+const node_crypto_1 = require("node:crypto");
+const schemaValidator_1 = require("./schemaValidator");
+const providers_1 = require("./providers");
+const modelIdentity_1 = require("./modelIdentity");
+const modelCatalogManifest_1 = require("./modelCatalogManifest");
+Object.defineProperty(exports, "writeCustomModelCatalog", { enumerable: true, get: function () { return modelCatalogManifest_1.writeCustomModelCatalog; } });
+/**
+ * Startup sync helper: writes custom_model_catalog.json if custom_models.json exists,
+ * using a read-only identity snapshot so custom_model_identities.json is never created prematurely.
+ */
+function syncCustomModelCatalogFromDisk(dataDirectory) {
+    const resolvedDir = path.resolve(dataDirectory);
+    const modelsPath = path.join(resolvedDir, 'custom_models.json');
+    if (!fs.existsSync(modelsPath))
+        return false;
+    const models = readModelConfig(modelsPath);
+    const identities = (0, modelIdentity_1.readModelIdentitiesSnapshot)(resolvedDir, models);
+    return (0, modelCatalogManifest_1.writeCustomModelCatalog)(resolvedDir, models, identities);
+}
+function object(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+        throw new Error('Expected an object');
+    return value;
+}
+/** Accept flat legacy files and provider-group exports without losing model overrides. */
+function normalizeModelConfig(payload) {
+    let value = payload;
+    if (typeof value === 'string') {
+        const text = value.trim();
+        if (text.length > 4 * 1024 * 1024)
+            throw new Error('Model import exceeds 4 MB');
+        try {
+            value = JSON.parse(text);
+        }
+        catch {
+            value = JSON.parse(Buffer.from(text, 'base64').toString('utf8'));
+        }
+    }
+    let entries;
+    if (Array.isArray(value))
+        entries = value;
+    else {
+        const root = object(value);
+        if (Array.isArray(root.models))
+            entries = root.models;
+        else if (Array.isArray(root.providers)) {
+            entries = root.providers.flatMap((entry) => {
+                const provider = object(entry);
+                if (!Array.isArray(provider.models))
+                    throw new Error('Provider models must be an array');
+                return provider.models.map((item) => {
+                    const model = typeof item === 'string' ? { id: item } : object(item);
+                    const external = String(model.externalModelName || model.id || model.name || '');
+                    const { models: _models, id: _id, name: _name, ...defaults } = provider;
+                    return {
+                        ...defaults,
+                        ...model,
+                        name: model.name || `models/${String(provider.id || provider.provider || 'custom')}-${external}`,
+                        provider: model.provider || provider.provider || 'custom',
+                        externalModelName: external,
+                        enabled: provider.enabled !== false && model.enabled !== false,
+                    };
+                });
+            });
+        }
+        else
+            throw new Error('Configuration must contain a models or providers array');
+    }
+    if (entries.length > 5000)
+        throw new Error('Too many models (maximum 5000)');
+    return entries.map((entry) => {
+        const model = { ...object(entry) };
+        if (model.extraHeaders && !model.customHeaders)
+            model.customHeaders = model.extraHeaders;
+        if (model.useRawBaseUrl !== undefined && model.rawUrl === undefined)
+            model.rawUrl = model.useRawBaseUrl;
+        if (model.supportsImages !== undefined && model.supportsVision === undefined)
+            model.supportsVision = model.supportsImages;
+        if (typeof model.fallbackModel === 'string') {
+            const fallback = model.fallbackModel.trim();
+            if (fallback && !model.fallbackModels)
+                model.fallbackModels = [fallback];
+        }
+        delete model.fallbackModel;
+        delete model.extraHeaders;
+        delete model.useRawBaseUrl;
+        delete model.supportsImages;
+        model.externalModelName || (model.externalModelName = typeof model.name === 'string' ? model.name.replace(/^models\//, '') : '');
+        return model;
+    });
+}
+function readModelConfig(filename) {
+    try {
+        return normalizeModelConfig(JSON.parse(fs.readFileSync(filename, 'utf8')));
+    }
+    catch (error) {
+        if (error.code === 'ENOENT')
+            return [];
+        throw error;
+    }
+}
+const TRANSIENT_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+function sleepSync(milliseconds) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+}
+function isTransientFsError(error) {
+    const code = error?.code;
+    return typeof code === 'string' && TRANSIENT_FS_CODES.has(code);
+}
+function renameWithRetry(source, target) {
+    for (let attempt = 0;; attempt++) {
+        try {
+            fs.renameSync(source, target);
+            return;
+        }
+        catch (error) {
+            if (!isTransientFsError(error) || attempt >= 11)
+                throw error;
+            sleepSync(Math.min(5 + attempt * 5, 60));
+        }
+    }
+}
+function unlinkWithRetry(target) {
+    for (let attempt = 0;; attempt++) {
+        try {
+            fs.unlinkSync(target);
+            return;
+        }
+        catch (error) {
+            if (error.code === 'ENOENT')
+                return;
+            if (!isTransientFsError(error) || attempt >= 11)
+                throw error;
+            sleepSync(Math.min(5 + attempt * 5, 60));
+        }
+    }
+}
+function readLockRecord(lockPath) {
+    try {
+        const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+        if (parsed && typeof parsed.pid === 'number' && typeof parsed.token === 'string') {
+            return { pid: parsed.pid, token: parsed.token, createdAt: Number(parsed.createdAt) || 0 };
+        }
+    }
+    catch {
+        // A lock being written can be observed mid-flight; treat it as held, not stolen.
+    }
+    return undefined;
+}
+function processIsAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 0)
+        return false;
+    try {
+        process.kill(pid, 0);
+        return true;
+    }
+    catch (error) {
+        return error.code !== 'ESRCH';
+    }
+}
+const CORRUPT_LOCK_GRACE_MS = 1000;
+function reclaimLockFileAtomically(lockPath) {
+    const claimed = `${lockPath}.${(0, node_crypto_1.randomUUID)()}.reclaim`;
+    try {
+        fs.renameSync(lockPath, claimed);
+        unlinkWithRetry(claimed);
+        return true;
+    }
+    catch (error) {
+        if (error.code === 'ENOENT')
+            return true;
+        try {
+            unlinkWithRetry(lockPath);
+            return true;
+        }
+        catch {
+            return false;
+        }
+    }
+}
+function reclaimDeadLock(lockPath) {
+    const observed = readLockRecord(lockPath);
+    if (!observed) {
+        try {
+            const firstStat = fs.statSync(lockPath);
+            if (Date.now() - firstStat.mtimeMs < CORRUPT_LOCK_GRACE_MS)
+                return false;
+            if (readLockRecord(lockPath))
+                return false;
+            const secondStat = fs.statSync(lockPath);
+            if (secondStat.mtimeMs !== firstStat.mtimeMs)
+                return false;
+            return reclaimLockFileAtomically(lockPath);
+        }
+        catch (error) {
+            return error.code === 'ENOENT';
+        }
+    }
+    if (processIsAlive(observed.pid))
+        return false;
+    const confirmed = readLockRecord(lockPath);
+    if (!confirmed || confirmed.token !== observed.token || processIsAlive(confirmed.pid))
+        return false;
+    return reclaimLockFileAtomically(lockPath);
+}
+function acquireCrossProcessLock(lockPath, token) {
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
+    const deadline = Date.now() + 3000;
+    let delay = 10;
+    for (;;) {
+        try {
+            const fd = fs.openSync(lockPath, 'wx', 0o600);
+            let initialized = false;
+            try {
+                fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }));
+                fs.fsyncSync(fd);
+                initialized = true;
+            }
+            finally {
+                fs.closeSync(fd);
+                if (!initialized) {
+                    try {
+                        unlinkWithRetry(lockPath);
+                    }
+                    catch {
+                        // Best-effort cleanup of half-initialized lockfile.
+                    }
+                }
+            }
+            return;
+        }
+        catch (error) {
+            if (error.code !== 'EEXIST')
+                throw error;
+            if (reclaimDeadLock(lockPath))
+                continue;
+            if (Date.now() >= deadline)
+                throw new Error('Timed out waiting for the model store lock');
+            sleepSync(delay);
+            delay = Math.min(delay + 10, 100);
+        }
+    }
+}
+function releaseCrossProcessLock(lockPath, token) {
+    const record = readLockRecord(lockPath);
+    if (!record || record.token !== token)
+        return;
+    try {
+        unlinkWithRetry(lockPath);
+    }
+    catch {
+        // Unlock is best-effort; a dead owner is reclaimed by the next writer.
+    }
+}
+function writeJsonAtomic(filename, value) {
+    fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
+    const temporary = `${filename}.${(0, node_crypto_1.randomUUID)()}.tmp`;
+    try {
+        const fd = fs.openSync(temporary, 'wx', 0o600);
+        try {
+            fs.writeFileSync(fd, JSON.stringify(value, null, 2) + '\n', { encoding: 'utf8' });
+            fs.fsyncSync(fd);
+        }
+        finally {
+            fs.closeSync(fd);
+        }
+        renameWithRetry(temporary, filename);
+    }
+    finally {
+        if (fs.existsSync(temporary))
+            unlinkWithRetry(temporary);
+    }
+}
+function isMaskedSecret(value) {
+    return typeof value === 'string' && (value === '********' || /^\*{3,}$/.test(value));
+}
+function decodeSecret(value, codec) {
+    if (!value || value === 'none')
+        return '';
+    const decoded = codec.decryptString(value);
+    if (!decoded || decoded.startsWith('DECRYPTION_FAILED'))
+        throw new Error('Saved key cannot be decrypted on this machine. Enter it again.');
+    return decoded;
+}
+function redactModel(model) {
+    const result = { ...model };
+    result.apiKey = model.apiKey && model.apiKey !== 'none' ? '********' : '';
+    if (model.customHeaders && typeof model.customHeaders === 'object') {
+        result.customHeaders = Object.fromEntries(Object.keys(model.customHeaders).map((key) => [key, '********']));
+    }
+    if (Array.isArray(model.googleAccounts)) {
+        result.googleAccounts = model.googleAccounts.map((account) => {
+            const masked = { ...account };
+            for (const field of ['accessToken', 'refreshToken', 'clientSecret'])
+                if (masked[field])
+                    masked[field] = '********';
+            return masked;
+        });
+    }
+    return result;
+}
+/** All writes are atomic read/modify/write operations serialized per store path. */
+class ModelStore {
+    constructor(filename, codec, pendingAccount) {
+        this.filename = filename;
+        this.codec = codec;
+        this.pendingAccount = pendingAccount;
+    }
+    lockKey() {
+        return path.resolve(this.filename);
+    }
+    withWriteLock(operation) {
+        const key = this.lockKey();
+        if (ModelStore.activeWrites.has(key)) {
+            throw new Error('Concurrent model store write is already in progress');
+        }
+        ModelStore.activeWrites.add(key);
+        const lockPath = `${this.filename}.lock`;
+        const token = (0, node_crypto_1.randomUUID)();
+        let acquired = false;
+        try {
+            acquireCrossProcessLock(lockPath, token);
+            acquired = true;
+            return operation();
+        }
+        finally {
+            if (acquired)
+                releaseCrossProcessLock(lockPath, token);
+            ModelStore.activeWrites.delete(key);
+        }
+    }
+    runSerialized(task) {
+        const key = this.lockKey();
+        const previous = ModelStore.writeQueues.get(key) ?? Promise.resolve();
+        const run = previous.catch(() => undefined).then(() => task());
+        const tail = run.then(() => undefined, () => undefined);
+        ModelStore.writeQueues.set(key, tail);
+        void tail.finally(() => {
+            if (ModelStore.writeQueues.get(key) === tail) {
+                ModelStore.writeQueues.delete(key);
+            }
+        });
+        return run;
+    }
+    read() {
+        return readModelConfig(this.filename);
+    }
+    list() {
+        return this.read().map(redactModel);
+    }
+    prepare(input, existing) {
+        const model = { ...input };
+        delete model.originalName;
+        delete model.copyFrom;
+        // Management response metadata is allocated locally, never imported or
+        // accepted from an editor payload as an authoritative native identity.
+        delete model.nativeCatalogId;
+        delete model.nativeModelId;
+        delete model.nativePickerAvailable;
+        delete model.nativePickerError;
+        delete model.nativeContextWindow;
+        delete model.nativeMaxOutputTokens;
+        delete model.nativeModelExperiments;
+        if (!model.name?.startsWith('models/'))
+            model.name = `models/${model.name || ''}`;
+        if (model.name === 'models/')
+            throw new Error('Model name is required');
+        const valid = (0, schemaValidator_1.validateCustomModel)(model);
+        if (!valid.valid)
+            throw new Error(valid.error);
+        if (Array.isArray(model.nativeRoles) && model.nativeRoles.length === 0)
+            delete model.nativeRoles;
+        let originChanged = false;
+        if (existing) {
+            try {
+                originChanged = new URL(model.apiUrl).origin !== new URL(existing.apiUrl).origin;
+            }
+            catch {
+                originChanged = true;
+            }
+        }
+        if (existing && (model.provider !== existing.provider || originChanged)) {
+            if ((existing.apiKey && existing.apiKey !== 'none' && (!model.apiKey || isMaskedSecret(model.apiKey))) ||
+                Object.values(model.customHeaders || {}).some(isMaskedSecret)) {
+                throw new Error('Enter fresh credentials when changing the provider or server address');
+            }
+        }
+        if (isMaskedSecret(model.apiKey) || model.apiKey === undefined) {
+            if (isMaskedSecret(model.apiKey) && !existing?.apiKey)
+                throw new Error('Enter a key for this new model');
+            model.apiKey = existing?.apiKey || '';
+            model.encrypted = existing?.encrypted || false;
+            if (model.apiKey && !model.encrypted) {
+                model.apiKey = this.codec.encryptString(decodeSecret(model.apiKey, this.codec));
+                model.encrypted = true;
+            }
+        }
+        else {
+            if (/^(?:enc:|local-gcm:|fallback:|DECRYPTION_FAILED)/.test(model.apiKey || ''))
+                throw new Error('Machine-encrypted keys cannot be imported. Enter a fresh key.');
+            const plain = decodeSecret(model.apiKey, this.codec);
+            model.apiKey = plain ? this.codec.encryptString(plain) : '';
+            model.encrypted = !!plain;
+        }
+        if (model.customHeaders && typeof model.customHeaders === 'object') {
+            const old = (existing?.customHeaders || {});
+            model.customHeaders = Object.fromEntries(Object.entries(model.customHeaders).map(([key, value]) => {
+                if (isMaskedSecret(value)) {
+                    if (!old[key])
+                        throw new Error(`Enter a value for header ${key}`);
+                    return [key, existing?.encryptedHeaders ? old[key] : this.codec.encryptString(old[key])];
+                }
+                const supplied = String(value);
+                if (/^(?:enc:|local-gcm:|fallback:|DECRYPTION_FAILED)/.test(supplied))
+                    throw new Error(`Header ${key} contains a machine-encrypted value. Enter a fresh value.`);
+                return [key, this.codec.encryptString(supplied)];
+            }));
+            model.encryptedHeaders = true;
+        }
+        if (Array.isArray(model.googleAccounts)) {
+            const previous = Array.isArray(existing?.googleAccounts) ? existing.googleAccounts : [];
+            const ids = new Set();
+            model.googleAccounts = model.googleAccounts.map((input) => {
+                const account = { ...object(input) };
+                if (typeof account.id !== 'string' || !account.id)
+                    throw new Error('Google account id is required');
+                if (ids.has(account.id))
+                    throw new Error('Duplicate Google account id');
+                ids.add(account.id);
+                const stored = previous.find((item) => item.id === account.id);
+                const pending = this.pendingAccount?.(account.id);
+                const source = stored || pending;
+                for (const field of ['accessToken', 'refreshToken', 'clientSecret']) {
+                    const value = account[field];
+                    if (isMaskedSecret(value) || value === undefined) {
+                        if (isMaskedSecret(value) && !source?.[field])
+                            throw new Error('Account credentials expired or unavailable; sign in or import them again');
+                        if (source?.[field])
+                            account[field] =
+                                stored && existing?.encryptedGoogleAccounts
+                                    ? source[field]
+                                    : this.codec.encryptString(String(source[field]));
+                        else
+                            delete account[field];
+                    }
+                    else if (value) {
+                        if (typeof value !== 'string' || /^(enc:|local-gcm:)/.test(value))
+                            throw new Error('Enter fresh account credentials instead of a machine-encrypted token');
+                        account[field] = this.codec.encryptString(value);
+                    }
+                }
+                return account;
+            });
+            model.encryptedGoogleAccounts = true;
+        }
+        return model;
+    }
+    syncCatalog(models) {
+        const dir = path.dirname(this.filename);
+        const unique = [];
+        const seen = new Set();
+        for (const model of models) {
+            if (typeof model?.name === 'string' && model.name && !seen.has(model.name)) {
+                seen.add(model.name);
+                unique.push(model);
+            }
+        }
+        try {
+            let identities;
+            try {
+                identities = (0, modelIdentity_1.allocateModelIdentities)(dir, unique);
+            }
+            catch {
+                identities = (0, modelIdentity_1.readModelIdentitiesSnapshot)(dir, unique);
+            }
+            (0, modelCatalogManifest_1.writeCustomModelCatalog)(dir, unique, identities);
+        }
+        catch {
+            // Manifest sync is best-effort and must never fail model persistence.
+        }
+    }
+    save(input) {
+        this.withWriteLock(() => {
+            const models = this.read();
+            const target = input.name?.startsWith('models/') ? input.name : `models/${input.name}`;
+            const sourceName = input.originalName || input.copyFrom || target;
+            const existing = models.find((model) => model.name === sourceName);
+            if ((input.originalName || input.copyFrom) && !existing)
+                throw new Error('Original model no longer exists');
+            if ((input.originalName || input.copyFrom) && sourceName !== target && models.some((m) => m.name === target)) {
+                throw new Error('A model with that name already exists');
+            }
+            const prepared = this.prepare({ ...input, name: target }, existing);
+            const replaceName = input.copyFrom ? target : sourceName;
+            const index = models.findIndex((model) => model.name === replaceName);
+            if (index < 0)
+                models.push(prepared);
+            else
+                models[index] = prepared;
+            if (input.originalName && sourceName !== target) {
+                for (const model of models) {
+                    if (Array.isArray(model.fallbackModels))
+                        model.fallbackModels = model.fallbackModels.map((name) => (name === sourceName ? target : name));
+                }
+            }
+            writeJsonAtomic(this.filename, { models });
+            this.syncCatalog(models);
+        });
+    }
+    delete(name) {
+        this.withWriteLock(() => {
+            const models = this.read().filter((model) => model.name !== name);
+            for (const model of models) {
+                if (Array.isArray(model.fallbackModels))
+                    model.fallbackModels = model.fallbackModels.filter((item) => item !== name);
+            }
+            writeJsonAtomic(this.filename, { models });
+            this.syncCatalog(models);
+        });
+    }
+    setReasoningEffort(target, effort) {
+        if (!target || typeof target.name !== 'string')
+            throw new Error('Invalid model target');
+        this.withWriteLock(() => {
+            const models = this.read();
+            const index = models.findIndex((model) => model.name === target.name);
+            const model = models[index];
+            const format = model ? (0, providers_1.resolveApiFormat)(model.provider, model.apiFormat) : undefined;
+            const supportedFormat = format === 'openai' || format === 'anthropic' || format === 'google';
+            if (!model ||
+                model.enabled === false ||
+                model.supportsThinking === false ||
+                model.provider !== target.provider ||
+                model.apiUrl !== target.apiUrl ||
+                model.externalModelName !== target.externalModelName ||
+                (model.apiFormat ?? undefined) !== (target.apiFormat ?? undefined) ||
+                !supportedFormat) {
+                throw new Error('The selected model changed or is unavailable');
+            }
+            const updated = { ...model };
+            if (effort === undefined)
+                delete updated.reasoningEffort;
+            else
+                updated.reasoningEffort = effort;
+            const result = (0, schemaValidator_1.validateCustomModel)(updated);
+            if (!result.valid)
+                throw new Error(result.error);
+            models[index] = updated;
+            writeJsonAtomic(this.filename, { models });
+            this.syncCatalog(models);
+        });
+    }
+    import(payload) {
+        return this.withWriteLock(() => {
+            const incoming = normalizeModelConfig(payload);
+            const models = this.read();
+            const seen = new Set();
+            for (const item of incoming) {
+                const name = item.name?.startsWith('models/') ? item.name : `models/${item.name || ''}`;
+                if (seen.has(name))
+                    throw new Error(`Duplicate model in import: ${name}`);
+                seen.add(name);
+                const index = models.findIndex((m) => m.name === name);
+                const prepared = this.prepare({ ...item, name }, models[index]);
+                if (index < 0)
+                    models.push(prepared);
+                else
+                    models[index] = prepared;
+            }
+            writeJsonAtomic(this.filename, { models });
+            this.syncCatalog(models);
+            return incoming.length;
+        });
+    }
+    export() {
+        return {
+            version: 1,
+            models: this.read().map((entry) => {
+                const model = { ...entry };
+                delete model.apiKey;
+                delete model.encrypted;
+                // Headers may contain arbitrary credentials; require re-entry after export.
+                delete model.customHeaders;
+                delete model.extraHeaders;
+                delete model.encryptedHeaders;
+                delete model.encryptedGoogleAccounts;
+                if (Array.isArray(model.googleAccounts))
+                    model.googleAccounts = model.googleAccounts.map((account) => {
+                        const redacted = { ...account };
+                        for (const field of ['accessToken', 'refreshToken', 'clientSecret'])
+                            delete redacted[field];
+                        return redacted;
+                    });
+                return model;
+            }),
+        };
+    }
+}
+exports.ModelStore = ModelStore;
+ModelStore.activeWrites = new Set();
+ModelStore.writeQueues = new Map();
+//# sourceMappingURL=modelStore.js.map

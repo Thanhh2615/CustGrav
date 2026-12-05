@@ -1,0 +1,108 @@
+import { type ToolSchemas } from './utils';
+import { type GeminiUsageMetadata } from '../usageMetadata';
+interface GeminiFunctionCall {
+    id?: string;
+    name?: string;
+    args?: unknown;
+}
+interface GeminiFunctionResponse {
+    id?: string;
+    name?: string;
+    response?: unknown;
+    parts?: GeminiPart[];
+}
+interface GeminiPart {
+    text?: string;
+    thought?: boolean;
+    functionCall?: GeminiFunctionCall;
+    functionResponse?: GeminiFunctionResponse;
+    inlineData?: {
+        mimeType?: string;
+        data?: string;
+    };
+    fileData?: {
+        mimeType?: string;
+        fileUri?: string;
+    };
+}
+interface GeminiContent {
+    role?: string;
+    parts?: GeminiPart[];
+    openaiResponsesEncryptedItems?: unknown;
+}
+interface GeminiFunctionDeclaration {
+    name: string;
+    description?: string;
+    parameters?: Record<string, unknown>;
+    parametersJsonSchema?: Record<string, unknown>;
+}
+interface GeminiRequestBody {
+    stream?: boolean;
+    systemInstruction?: {
+        parts?: GeminiPart[];
+    };
+    contents?: GeminiContent[];
+    tools?: {
+        functionDeclarations?: GeminiFunctionDeclaration[];
+    }[];
+    toolConfig?: {
+        functionCallingConfig?: {
+            mode?: string;
+            allowedFunctionNames?: string[];
+        };
+    };
+    generationConfig?: {
+        temperature?: number;
+        topP?: number;
+        maxOutputTokens?: number;
+    };
+    openaiResponsesEncryptedItems?: unknown;
+}
+interface ResponsesOutputPart {
+    type?: string;
+    text?: string;
+    refusal?: string;
+}
+interface ResponsesOutputItem {
+    type?: string;
+    id?: string;
+    call_id?: string;
+    name?: string;
+    arguments?: string;
+    content?: ResponsesOutputPart[];
+    summary?: ResponsesOutputPart[];
+}
+interface ResponsesObject {
+    id?: string;
+    model?: string;
+    status?: string;
+    incomplete_details?: {
+        reason?: string;
+    };
+    error?: {
+        message?: string;
+    };
+    output?: ResponsesOutputItem[];
+    usage?: unknown;
+}
+interface GeminiCandidate {
+    content: {
+        parts: GeminiPart[];
+        role: string;
+    };
+    finishReason: string;
+    index: number;
+    usageMetadata?: GeminiUsageMetadata;
+    modelVersion?: string;
+}
+interface GeminiResponse {
+    candidates: GeminiCandidate[];
+    usageMetadata?: GeminiUsageMetadata;
+    modelVersion?: string;
+}
+export declare function mapGeminiToOpenAIResponses(geminiBody: GeminiRequestBody, modelName: string, stateKey?: string): Record<string, unknown>;
+export declare function mapOpenAIResponsesToGemini(response: ResponsesObject, modelName: string, toolSchemas?: ToolSchemas): GeminiResponse;
+export declare function mapOpenAIResponsesChunkToGemini(chunk: unknown, modelName: string, streamKey?: string, toolSchemas?: ToolSchemas): GeminiCandidate | null;
+export declare function getOpenAIResponsesApiUrl(baseUrl: string): string;
+export {};
+//# sourceMappingURL=openaiResponses.d.ts.map
