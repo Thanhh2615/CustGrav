@@ -1,0 +1,778 @@
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as http from 'node:http';
+import { randomUUID } from 'node:crypto';
+import type { CustomModel } from '../proxy';
+import * as shared from '../proxy/shared';
+import {
+  mapGeminiToOpenAIResponses,
+  mapOpenAIResponsesChunkToGemini,
+  mapOpenAIResponsesToGemini,
+  getOpenAIResponsesApiUrl,
+} from '../proxy/translators/openaiResponses';
+import { getProviderUrl, getTranslator } from '../proxy/registry';
+import { extractOpenAIResponsesUsageMetadata, createStreamTelemetry } from '../proxy/usageMetadata';
+import { applyRequestOptions } from '../proxy/requestOptions';
+import { ReasoningReplayCache } from '../proxy/reasoningReplay';
+import { getProvider, PROVIDERS, resolveApiFormat } from '../providers';
+import { validateCustomModel } from '../schemaValidator';
+import { runCustomModelRequest, stopCustomRequests } from '../proxy/customRequest';
+import { stopCleanupInterval } from '../proxy/shared';
+
+afterAll(stopCleanupInterval);
+
+vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
+
+beforeEach(() => {
+  shared.modelToolCallIds.clear();
+  shared.modelReasoningContent.clear();
+  shared.activeStreamContexts.clear();
+  shared.translatedToolCalls.clear();
+  shared.stateTimestamps.toolCallIds.clear();
+  shared.stateTimestamps.reasoning.clear();
+  shared.stateTimestamps.streamCtx.clear();
+  shared.stateTimestamps.translatedCalls.clear();
+});
+
+const servers: http.Server[] = [];
+afterEach(async () => {
+  stopCustomRequests();
+  await Promise.all(
+    servers.splice(0).map(
+      (server) =>
+        new Promise<void>((resolve) => {
+          server.closeAllConnections();
+          server.close(() => resolve());
+        }),
+    ),
+  );
+});
+function serve(handler: http.RequestListener): Promise<string> {
+  const server = http.createServer(handler);
+  servers.push(server);
+  return new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve)).then(
+    () => `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+  );
+}
+
+function model(apiUrl: string, fields: Partial<CustomModel> = {}): CustomModel {
+  return {
+    name: `models/${randomUUID()}`,
+    displayName: 'responses',
+    description: '',
+    provider: 'openai-responses',
+    apiFormat: 'openai-responses',
+    apiKey: 'responses-key',
+    externalModelName: 'gpt-5',
+    apiUrl,
+    maxRetries: 0,
+    ...fields,
+  };
+}
+
+function sse(res: http.ServerResponse, value: unknown) {
+  res.write(`data: ${typeof value === 'string' ? value : JSON.stringify(value)}\n\n`);
+}
+
+// ─── URL / provider / schema ─────────────────────────────────────────────
+
+describe('OpenAI Responses provider surface', () => {
+  it('registers the preset and resolves the wire format', () => {
+    expect(getProvider('openai-responses')?.apiFormat).toBe('openai-responses');
+    expect(PROVIDERS.some((preset) => preset.id === 'openai-responses')).toBe(true);
+    expect(resolveApiFormat('openai-responses')).toBe('openai-responses');
+  });
+
+  it('accepts openai-responses models and protects input/instructions extraBody keys', () => {
+    const config = model('https://api.openai.com/v1/responses');
+    expect(validateCustomModel(config).valid).toBe(true);
+    expect(
+      validateCustomModel({ ...config, apiFormat: 'openai-responses', extraBody: { input: [] } }).valid,
+    ).toBe(false);
+    expect(
+      validateCustomModel({ ...config, apiFormat: 'openai-responses', extraBody: { instructions: 'x' } }).valid,
+    ).toBe(false);
+    expect(validateCustomModel({ ...config, extraBody: { reasoning: { effort: 'low' } } }).valid).toBe(true);
+  });
+
+  it('normalizes every known terminal endpoint to /responses with a /v1 default', () => {
+    expect(getOpenAIResponsesApiUrl('https://api.openai.com/v1/chat/completions')).toBe(
+      'https://api.openai.com/v1/responses',
+    );
+    expect(getOpenAIResponsesApiUrl('https://api.openai.com/v1/completions')).toBe(
+      'https://api.openai.com/v1/responses',
+    );
+    expect(getOpenAIResponsesApiUrl('https://api.anthropic.com/v1/messages')).toBe(
+      'https://api.anthropic.com/v1/responses',
+    );
+    expect(getOpenAIResponsesApiUrl('https://api.openai.com/v1/responses')).toBe(
+      'https://api.openai.com/v1/responses',
+    );
+    expect(getOpenAIResponsesApiUrl('https://api.openai.com')).toBe('https://api.openai.com/v1/responses');
+  });
+
+  it('wires translator dispatch and provider URL through the registry', () => {
+    const translator = getTranslator('openai-responses');
+    expect(translator).toHaveProperty('mapGeminiToOpenAIResponses');
+    expect(getProviderUrl('https://api.openai.com/v1/chat/completions', 'gpt-5', true, translator)).toBe(
+      'https://api.openai.com/v1/responses',
+    );
+  });
+});
+
+// ─── Request mapping ─────────────────────────────────────────────────────
+
+describe('mapGeminiToOpenAIResponses', () => {
+  it('maps system instructions, typed user input, assistant output_text and flat tools', () => {
+    const payload = mapGeminiToOpenAIResponses(
+      {
+        systemInstruction: { parts: [{ text: 'Be concise.' }] },
+        contents: [
+          { role: 'user', parts: [{ text: 'Hello' }] },
+          { role: 'model', parts: [{ text: 'Hi there' }] },
+        ],
+        tools: [
+          {
+            functionDeclarations: [
+              {
+                name: 'lookup_profile',
+                description: 'Find a profile',
+                parameters: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
+              },
+            ],
+          },
+        ],
+      },
+      'gpt-5',
+    );
+
+    expect(payload.model).toBe('gpt-5');
+    expect(payload.instructions).toBe('Be concise.');
+    expect(payload.store).toBe(false);
+    expect(payload.stream).toBe(false);
+    expect(payload.input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Hello' }] },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Hi there' }] },
+    ]);
+    expect(payload.tools).toEqual([
+      {
+        type: 'function',
+        name: 'lookup_profile',
+        description: 'Find a profile',
+        parameters: {
+          type: 'object',
+          properties: { name: { type: 'string' } },
+          required: ['name'],
+        },
+      },
+    ]);
+  });
+
+  it('emits function_call / function_call_output items paired strictly by call_id', () => {
+    const payload = mapGeminiToOpenAIResponses(
+      {
+        contents: [
+          { role: 'user', parts: [{ text: 'Look it up' }] },
+          {
+            role: 'model',
+            parts: [{ functionCall: { id: 'call_abc', name: 'lookup_profile', args: { name: 'Ada' } } }],
+          },
+          {
+            role: 'user',
+            parts: [{ functionResponse: { id: 'call_abc', name: 'lookup_profile', response: { found: true } } }],
+          },
+        ],
+      },
+      'gpt-5',
+    );
+
+    const input = payload.input as Record<string, unknown>[];
+    expect(input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Look it up' }] },
+      { type: 'function_call', call_id: 'call_abc', name: 'lookup_profile', arguments: '{"name":"Ada"}' },
+      { type: 'function_call_output', call_id: 'call_abc', output: '{"found":true}' },
+    ]);
+  });
+});
+
+// ─── Response mapping ────────────────────────────────────────────────────
+
+describe('mapOpenAIResponsesToGemini', () => {
+  it('maps output_text, reasoning summary, function_call and usage', () => {
+    const response = mapOpenAIResponsesToGemini(
+      {
+        status: 'completed',
+        model: 'gpt-5',
+        output: [
+          { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Plan the lookup.' }] },
+          { type: 'message', content: [{ type: 'output_text', text: 'Done.' }] },
+          {
+            type: 'function_call',
+            id: 'fc_1',
+            call_id: 'call_1',
+            name: 'lookup_profile',
+            arguments: '{"name":"Ada"}',
+          },
+        ],
+        usage: {
+          input_tokens: 100,
+          output_tokens: 40,
+          total_tokens: 140,
+          input_tokens_details: { cached_tokens: 25 },
+          output_tokens_details: { reasoning_tokens: 10 },
+        },
+      },
+      'gpt-5',
+    );
+
+    const parts = response.candidates[0].content.parts;
+    expect(parts).toContainEqual({ text: 'Plan the lookup.', thought: true });
+    expect(parts).toContainEqual({ text: 'Done.' });
+    expect(parts.find((part) => part.functionCall)?.functionCall?.id).toBe('call_1');
+    expect(response.candidates[0].finishReason).toBe('STOP');
+    expect(response.usageMetadata).toEqual({
+      promptTokenCount: 100,
+      candidatesTokenCount: 30,
+      totalTokenCount: 140,
+      cachedContentTokenCount: 25,
+      thoughtsTokenCount: 10,
+    });
+  });
+
+  it('throws on failed responses', () => {
+    expect(() =>
+      mapOpenAIResponsesToGemini({ status: 'failed', error: { message: 'boom' } }, 'gpt-5'),
+    ).toThrow('boom');
+  });
+});
+
+// ─── Streaming ───────────────────────────────────────────────────────────
+
+describe('mapOpenAIResponsesChunkToGemini', () => {
+  it('emits text and reasoning deltas and keeps terminal usage', () => {
+    const streamId = randomUUID();
+    const text = mapOpenAIResponsesChunkToGemini(
+      { type: 'response.output_text.delta', delta: 'Hel' },
+      'gpt-5',
+      streamId,
+    );
+    expect(text?.content.parts).toEqual([{ text: 'Hel' }]);
+
+    const reasoning = mapOpenAIResponsesChunkToGemini(
+      { type: 'response.reasoning_summary_text.delta', delta: 'Think' },
+      'gpt-5',
+      streamId,
+    );
+    expect(reasoning?.content.parts).toEqual([{ text: 'Think', thought: true }]);
+
+    const terminal = mapOpenAIResponsesChunkToGemini(
+      {
+        type: 'response.completed',
+        response: {
+          status: 'completed',
+          model: 'gpt-5',
+          output: [{ type: 'message', content: [{ type: 'output_text', text: 'Hello' }] }],
+          usage: { input_tokens: 5, output_tokens: 2, total_tokens: 7 },
+        },
+      },
+      'gpt-5',
+      streamId,
+    );
+    expect(terminal?.finishReason).toBe('STOP');
+    expect(terminal?.content.parts).toEqual([]);
+    expect(terminal?.usageMetadata?.promptTokenCount).toBe(5);
+    expect(terminal?.modelVersion).toBe('gpt-5');
+  });
+
+  it('streams function call deltas and emits call_id rather than item id', () => {
+    const streamId = randomUUID();
+    mapOpenAIResponsesChunkToGemini(
+      {
+        type: 'response.output_item.added',
+        output_index: 0,
+        item: { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'lookup_profile', arguments: '' },
+      },
+      'gpt-5',
+      streamId,
+    );
+    const delta = mapOpenAIResponsesChunkToGemini(
+      {
+        type: 'response.function_call_arguments.delta',
+        output_index: 0,
+        item_id: 'fc_1',
+        delta: '{"name":"Ada"}',
+      },
+      'gpt-5',
+      streamId,
+    );
+    expect(delta).toBeNull();
+
+    const done = mapOpenAIResponsesChunkToGemini(
+      {
+        type: 'response.output_item.done',
+        output_index: 0,
+        item: { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'lookup_profile', arguments: '{"name":"Ada"}' },
+      },
+      'gpt-5',
+      streamId,
+    );
+    expect(done?.content.parts[0].functionCall).toEqual({ id: 'call_1', name: 'lookup_profile', args: { name: 'Ada' } });
+  });
+
+  it('does not re-emit a tool call already delivered through output_index deltas', () => {
+    const streamId = randomUUID();
+    mapOpenAIResponsesChunkToGemini(
+      {
+        type: 'response.output_item.added',
+        output_index: 1,
+        item: { type: 'function_call', id: 'fc_9', call_id: 'call_9', name: 'lookup_profile', arguments: '' },
+      },
+      'gpt-5',
+      streamId,
+    );
+    mapOpenAIResponsesChunkToGemini(
+      { type: 'response.function_call_arguments.delta', output_index: 1, item_id: 'fc_9', delta: '{"name":"Ada"}' },
+      'gpt-5',
+      streamId,
+    );
+    mapOpenAIResponsesChunkToGemini(
+      {
+        type: 'response.output_item.done',
+        output_index: 1,
+        item: { type: 'function_call', id: 'fc_9', call_id: 'call_9', name: 'lookup_profile', arguments: '{"name":"Ada"}' },
+      },
+      'gpt-5',
+      streamId,
+    );
+    const terminal = mapOpenAIResponsesChunkToGemini(
+      {
+        type: 'response.completed',
+        response: {
+          status: 'completed',
+          output: [
+            { type: 'message', content: [{ type: 'output_text', text: 'Looking.' }] },
+            { type: 'function_call', id: 'fc_9', call_id: 'call_9', name: 'lookup_profile', arguments: '{"name":"Ada"}' },
+          ],
+          usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+        },
+      },
+      'gpt-5',
+      streamId,
+    );
+    expect(terminal?.content.parts).toEqual([{ text: 'Looking.' }]);
+  });
+
+  it('falls back to terminal output items when deltas were not emitted', () => {
+    const streamId = randomUUID();
+    const terminal = mapOpenAIResponsesChunkToGemini(
+      {
+        type: 'response.completed',
+        response: {
+          status: 'completed',
+          output: [
+            { type: 'message', content: [{ type: 'output_text', text: 'Only terminal' }] },
+            {
+              type: 'function_call',
+              id: 'fc_2',
+              call_id: 'call_2',
+              name: 'lookup_profile',
+              arguments: '{"name":"Grace"}',
+            },
+          ],
+          usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+        },
+      },
+      'gpt-5',
+      streamId,
+    );
+    const parts = terminal?.content.parts || [];
+    expect(parts).toContainEqual({ text: 'Only terminal' });
+    expect(parts.find((part) => part.functionCall)?.functionCall?.id).toBe('call_2');
+  });
+
+  it('ignores unknown keepalive events and throws on failed streams', () => {
+    expect(mapOpenAIResponsesChunkToGemini({ type: 'response.created' }, 'gpt-5', randomUUID())).toBeNull();
+    expect(() =>
+      mapOpenAIResponsesChunkToGemini(
+        { type: 'response.failed', response: { status: 'failed', error: { message: 'bad' } } },
+        'gpt-5',
+        randomUUID(),
+      ),
+    ).toThrow('bad');
+  });
+});
+
+// ─── Usage telemetry ─────────────────────────────────────────────────────
+
+describe('Responses usage telemetry', () => {
+  it('extracts Responses usage with reasoning subtracted from candidates', () => {
+    expect(
+      extractOpenAIResponsesUsageMetadata({
+        input_tokens: 100,
+        output_tokens: 40,
+        total_tokens: 140,
+        input_tokens_details: { cached_tokens: 25 },
+        output_tokens_details: { reasoning_tokens: 10 },
+      }),
+    ).toEqual({
+      promptTokenCount: 100,
+      candidatesTokenCount: 30,
+      totalTokenCount: 140,
+      cachedContentTokenCount: 25,
+      thoughtsTokenCount: 10,
+    });
+  });
+
+  it('reads telemetry from response.completed chunks', () => {
+    const telemetry = createStreamTelemetry('openai-responses', 'gpt-5');
+    telemetry.observe({
+      type: 'response.completed',
+      response: {
+        model: 'gpt-5',
+        usage: {
+          input_tokens: 10,
+          output_tokens: 6,
+          total_tokens: 16,
+          output_tokens_details: { reasoning_tokens: 2 },
+        },
+      },
+    });
+    const snapshot = telemetry.snapshot();
+    expect(snapshot.modelVersion).toBe('gpt-5');
+    expect(snapshot.usageMetadata).toMatchObject({ promptTokenCount: 10, candidatesTokenCount: 4, thoughtsTokenCount: 2 });
+  });
+});
+
+// ─── Request options ─────────────────────────────────────────────────────
+
+describe('applyRequestOptions for Responses', () => {
+  it('sets reasoning include, max_output_tokens, and avoids Chat-only knobs', () => {
+    const result = applyRequestOptions(
+      { model: 'gpt-5', input: [], stream: false },
+      model('https://api.openai.com/v1/responses', { reasoningEffort: 'high', maxOutputTokens: 512 }),
+      'openai-responses',
+      true,
+    );
+    expect(result.max_output_tokens).toBe(512);
+    expect(result.reasoning).toEqual({ effort: 'high' });
+    expect(result.include).toEqual(['reasoning.encrypted_content']);
+    expect(result.stream_options).toBeUndefined();
+    expect(result.prompt_cache_key).toBeUndefined();
+    expect(result.temperature).toBeUndefined();
+    expect(result.max_tokens).toBeUndefined();
+  });
+
+  it('keeps temperature when no reasoning effort is active', () => {
+    const result = applyRequestOptions(
+      { model: 'gpt-5', input: [], temperature: 0.2, stream: false },
+      model('https://api.openai.com/v1/responses'),
+      'openai-responses',
+      false,
+    );
+    expect(result.temperature).toBe(0.2);
+    expect(result.reasoning).toBeUndefined();
+  });
+
+  it('downgrades forced Anthropic tool_choice when thinking is enabled', () => {
+    const result = applyRequestOptions(
+      { model: 'claude', messages: [], tool_choice: { type: 'any' } },
+      model('https://api.anthropic.com/v1/messages', { provider: 'anthropic', apiFormat: 'anthropic', reasoningEffort: 'high' }),
+      'anthropic',
+      false,
+    );
+    expect(result.thinking).toMatchObject({ type: 'enabled' });
+    expect(result.tool_choice).toEqual({ type: 'auto' });
+  });
+
+  it('leaves tool_choice untouched when thinking is disabled', () => {
+    const result = applyRequestOptions(
+      { model: 'claude', messages: [], tool_choice: { type: 'any' } },
+      model('https://api.anthropic.com/v1/messages', { provider: 'anthropic', apiFormat: 'anthropic' }),
+      'anthropic',
+      false,
+    );
+    expect(result.tool_choice).toEqual({ type: 'any' });
+  });
+});
+
+// ─── Reasoning replay LRU + encrypted items ──────────────────────────────
+
+describe('Reasoning replay cache for Responses', () => {
+  const fixture = {
+    name: 'models/reasoning',
+    provider: 'openai-responses',
+    apiUrl: 'https://api.openai.com/v1/responses',
+    apiFormat: 'openai-responses',
+    apiKey: 'k',
+  };
+  const body = { labels: { cascade_id: 'conversation-a' }, contents: [{ role: 'user', parts: [{ text: 'go' }] }] };
+  const call = { functionCall: { id: 'call-a', name: 'lookup_profile', args: { name: 'Ada' } } };
+  const history = {
+    ...body,
+    contents: [...body.contents, { role: 'model', parts: [call] }],
+  };
+
+  it('refreshes recency on a hit so frequently-read entries survive FIFO eviction', () => {
+    const cache = new ReasoningReplayCache();
+    for (let i = 0; i < 256; i++) {
+      cache.record(
+        { labels: { cascade_id: `conversation-${i}` }, contents: body.contents },
+        fixture,
+        [{ text: `plan-${i}`, thought: true }, call],
+      );
+    }
+    // Refresh the oldest entry, then insert a new one to force one eviction.
+    const oldest = cache.restore(
+      { ...body, labels: { cascade_id: 'conversation-0' }, contents: history.contents },
+      fixture,
+    );
+    expect(oldest.contents?.[1].parts?.some((part) => part.thought)).toBe(true);
+    cache.record(
+      { labels: { cascade_id: 'conversation-new' }, contents: body.contents },
+      fixture,
+      [{ text: 'fresh', thought: true }, call],
+    );
+    const stillThere = cache.restore(
+      { ...body, labels: { cascade_id: 'conversation-0' }, contents: history.contents },
+      fixture,
+    );
+    expect(stillThere.contents?.[1].parts?.some((part) => part.thought)).toBe(true);
+  });
+
+  it('stores and restores encrypted reasoning items within the same scope', () => {
+    const cache = new ReasoningReplayCache();
+    const encrypted = [{ type: 'reasoning', id: 'rs_1', encrypted_content: 'ciphertext' }];
+    cache.record(body, fixture, [{ text: 'plan', thought: true }, call], encrypted);
+    expect(cache.restoreEncryptedItems(history, fixture)).toEqual(encrypted);
+
+    const otherScope = { ...fixture, name: 'models/other' };
+    expect(cache.restoreEncryptedItems(history, otherScope)).toBeUndefined();
+  });
+});
+
+// ─── End-to-end through runCustomModelRequest ────────────────────────────
+
+describe('runCustomModelRequest with openai-responses', () => {
+  it('routes to /v1/responses and forwards input/instructions without Chat-only knobs', async () => {
+    const captured: { url?: string; body?: Record<string, unknown> } = {};
+    const upstream = await serve(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      captured.url = req.url;
+      captured.body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          status: 'completed',
+          model: 'gpt-5',
+          output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }],
+          usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
+        }),
+      );
+    });
+
+    const configured = model(`${upstream}/v1/chat/completions`);
+    const proxyUrl = await serve((_req, res) =>
+      void runCustomModelRequest(
+        res,
+        configured,
+        {
+          systemInstruction: { parts: [{ text: 'Be terse.' }] },
+          contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+        },
+        false,
+        [configured],
+        false,
+      ),
+    );
+
+    const response = await fetch(proxyUrl);
+    expect(response.status).toBe(200);
+    expect(captured.url).toBe('/v1/responses');
+    expect(captured.body?.store).toBe(false);
+    expect(captured.body?.instructions).toBe('Be terse.');
+    expect(captured.body?.stream_options).toBeUndefined();
+    expect(captured.body?.prompt_cache_key).toBeUndefined();
+    const payload = (await response.json()) as {
+      candidates?: { content?: { parts?: { text?: string }[] } }[];
+    };
+    expect(payload.candidates?.[0]?.content?.parts?.[0]?.text).toBe('OK');
+  });
+
+  it('streams Responses SSE deltas to the Gemini client', async () => {
+    const upstream = await serve((_req, res) => {
+      res.setHeader('Content-Type', 'text/event-stream');
+      sse(res, { type: 'response.created', response: { id: 'resp_1', model: 'gpt-5' } });
+      sse(res, { type: 'response.output_text.delta', delta: 'Hel' });
+      sse(res, { type: 'response.output_text.delta', delta: 'lo' });
+      sse(res, {
+        type: 'response.completed',
+        response: {
+          status: 'completed',
+          model: 'gpt-5',
+          output: [{ type: 'message', content: [{ type: 'output_text', text: 'Hello' }] }],
+          usage: { input_tokens: 2, output_tokens: 2, total_tokens: 4 },
+        },
+      });
+      sse(res, '[DONE]');
+      res.end();
+    });
+
+    const configured = model(`${upstream}/v1/responses`);
+    const proxyUrl = await serve((_req, res) =>
+      void runCustomModelRequest(
+        res,
+        configured,
+        { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+        true,
+        [configured],
+        false,
+      ),
+    );
+
+    const response = await fetch(proxyUrl);
+    expect(response.status).toBe(200);
+    const payloads = (await response.text())
+      .split('\n')
+      .filter((line) => line.startsWith('data: '))
+      .map((line) => JSON.parse(line.slice(6)) as {
+        candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
+        usageMetadata?: { promptTokenCount?: number };
+      });
+    const text = payloads
+      .flatMap((payload) => payload.candidates || [])
+      .flatMap((candidate) => candidate.content?.parts || [])
+      .map((part) => part.text || '')
+      .join('');
+    expect(text).toBe('Hello');
+    const terminal = payloads.find((payload) => payload.candidates?.[0]?.finishReason === 'STOP');
+    expect(terminal).toBeDefined();
+  });
+
+  it('drops temperature and top_p on reasoning models even without explicit reasoningEffort, but keeps them on gpt-4o', () => {
+    const reasoningPayload = mapGeminiToOpenAIResponses(
+      {
+        contents: [{ role: 'user', parts: [{ text: 'solve' }] }],
+        generationConfig: { temperature: 0.7, topP: 0.9, maxOutputTokens: 256 },
+      },
+      'gpt-5',
+    );
+    expect(reasoningPayload.temperature).toBeUndefined();
+    expect(reasoningPayload.top_p).toBeUndefined();
+    expect(reasoningPayload.max_output_tokens).toBe(256);
+
+    const o3Payload = mapGeminiToOpenAIResponses(
+      {
+        contents: [{ role: 'user', parts: [{ text: 'solve' }] }],
+        generationConfig: { temperature: 0.5, topP: 0.8 },
+      },
+      'o3',
+    );
+    expect(o3Payload.temperature).toBeUndefined();
+    expect(o3Payload.top_p).toBeUndefined();
+
+    const nonReasoningPayload = mapGeminiToOpenAIResponses(
+      {
+        contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
+        generationConfig: { temperature: 0.4, topP: 0.85 },
+      },
+      'gpt-4o',
+    );
+    expect(nonReasoningPayload.temperature).toBe(0.4);
+    expect(nonReasoningPayload.top_p).toBe(0.85);
+  });
+
+  it('places encrypted reasoning items immediately before their matching turn in multi-turn tool histories', () => {
+    const cache = new ReasoningReplayCache();
+    const fixture = {
+      name: 'models/reasoning-multi',
+      provider: 'openai-responses',
+      apiUrl: 'https://api.openai.com/v1/responses',
+      apiFormat: 'openai-responses',
+      apiKey: 'k',
+    };
+    const callA = { functionCall: { id: 'call_a', name: 'tool_a', args: { step: 1 } } };
+    const callB = { functionCall: { id: 'call_b', name: 'tool_b', args: { step: 2 } } };
+    const base = { labels: { cascade_id: 'conv-multi' }, contents: [{ role: 'user', parts: [{ text: 'start' }] }] };
+    const encA = [{ type: 'reasoning', id: 'rs_a', encrypted_content: 'enc-turn-1' }];
+    const encB = [{ type: 'reasoning', id: 'rs_b', encrypted_content: 'enc-turn-2' }];
+    cache.record(base, fixture, [{ text: 'think 1', thought: true }, callA], encA);
+    cache.record(base, fixture, [{ text: 'think 2', thought: true }, callB], encB);
+
+    const multiTurnHistory = {
+      ...base,
+      contents: [
+        { role: 'user', parts: [{ text: 'start' }] },
+        { role: 'model', parts: [callA] },
+        { role: 'user', parts: [{ functionResponse: { id: 'call_a', name: 'tool_a', response: { ok: 1 } } }] },
+        { role: 'model', parts: [callB] },
+        { role: 'user', parts: [{ functionResponse: { id: 'call_b', name: 'tool_b', response: { ok: 2 } } }] },
+      ],
+    };
+
+    const restored = cache.restoreEncryptedTurns(multiTurnHistory, fixture);
+    const mapped = mapGeminiToOpenAIResponses(restored, 'gpt-5');
+    const items = mapped.input as Record<string, unknown>[];
+    const idxEncA = items.findIndex((item) => item.id === 'rs_a');
+    const idxCallA = items.findIndex((item) => item.type === 'function_call' && item.call_id === 'call_a');
+    const idxEncB = items.findIndex((item) => item.id === 'rs_b');
+    const idxCallB = items.findIndex((item) => item.type === 'function_call' && item.call_id === 'call_b');
+    expect(idxEncA).toBeGreaterThan(-1);
+    expect(idxEncA + 1).toBe(idxCallA);
+    expect(idxEncB).toBeGreaterThan(idxCallA);
+    expect(idxEncB + 1).toBe(idxCallB);
+
+    // Top-level fallback attaches to the LAST assistant functionCall turn, never the oldest.
+    const topLevelMapped = mapGeminiToOpenAIResponses(
+      { ...multiTurnHistory, openaiResponsesEncryptedItems: encB },
+      'gpt-5',
+    );
+    const topItems = topLevelMapped.input as Record<string, unknown>[];
+    const topEncB = topItems.findIndex((item) => item.id === 'rs_b');
+    const topCallB = topItems.findIndex((item) => item.type === 'function_call' && item.call_id === 'call_b');
+    expect(topEncB + 1).toBe(topCallB);
+  });
+
+  it('validates same-chunk multi-tool OpenAI deltas without index fields without spurious 502', async () => {
+    const upstream = await serve((_req, res) => {
+      res.setHeader('Content-Type', 'text/event-stream');
+      sse(res, {
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                { id: 'call_first', function: { name: 'first_tool', arguments: '{"a":1}' } },
+                { id: 'call_second', function: { name: 'second_tool', arguments: '{"b":2}' } },
+              ],
+            },
+            finish_reason: 'tool_calls',
+          },
+        ],
+      });
+      sse(res, '[DONE]');
+      res.end();
+    });
+
+    const openaiModel = {
+      ...model(`${upstream}/v1/chat/completions`),
+      provider: 'openai',
+      apiFormat: 'openai' as const,
+      externalModelName: 'gpt-4o',
+    };
+    const proxyUrl = await serve((_req, res) =>
+      void runCustomModelRequest(
+        res,
+        openaiModel,
+        { contents: [{ role: 'user', parts: [{ text: 'call two tools' }] }] },
+        true,
+        [openaiModel],
+        false,
+      ),
+    );
+
+    const response = await fetch(proxyUrl);
+    expect(response.status).toBe(200);
+    const bodyText = await response.text();
+    expect(bodyText).toContain('first_tool');
+    expect(bodyText).toContain('second_tool');
+  });
+});
