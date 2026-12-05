@@ -1,0 +1,408 @@
+import { createHash } from 'node:crypto';
+
+export {
+  PLACEHOLDER_THOUGHT_SIGNATURE,
+  SYNTHETIC_THOUGHT_SIGNATURE_PREFIXES,
+  isSyntheticThoughtSignature,
+  sanitizeOutgoingGoogleRequestBody,
+} from './thoughtSignatureSanitizer';
+
+export interface CatalogIdentity {
+  name: string;
+  externalModelName?: string;
+  displayName?: string;
+}
+const slugPart = (value: string) =>
+  value
+    .replace(/^models\//, '')
+    .replace(/[^a-zA-Z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase();
+export function legacyModelSlug(model: CatalogIdentity): string {
+  return 'custom-' + slugPart(model.externalModelName || model.name);
+}
+/** An always-available routing alias tied to the saved model, including its effort settings. */
+export function localModelSlug(model: CatalogIdentity): string {
+  return `custom-${slugPart(model.name)}-${createHash('sha256').update(model.name).digest('hex').slice(0, 12)}`;
+}
+export function catalogModelSlug(model: CatalogIdentity, models: CatalogIdentity[]): string {
+  const legacy = legacyModelSlug(model);
+  return models.filter((item) => legacyModelSlug(item) === legacy).length === 1 &&
+    !models.some((item) => item.name !== model.name && localModelSlug(item) === legacy)
+    ? legacy
+    : localModelSlug(model);
+}
+export function matchesModelSlug(model: CatalogIdentity, value: string, models: CatalogIdentity[]): boolean {
+  const id = value.replace(/^models\//, '');
+  return id === localModelSlug(model) || id === catalogModelSlug(model, models);
+}
+
+export function fallbackModelDisplayName(model: CatalogIdentity): string {
+  const display = typeof model.displayName === 'string' ? model.displayName.trim() : '';
+  if (display) return display;
+  const external = typeof model.externalModelName === 'string' ? model.externalModelName.trim() : '';
+  if (external) return external;
+  return (
+    String(model.name || '')
+      .replace(/^models\//, '')
+      .trim() || String(model.name || '')
+  );
+}
+
+/** The native IDE resolves sorted options by label, so display labels must also be unique. */
+export function catalogDisplayNames(models: CatalogIdentity[], upstream: unknown = {}): Map<string, string> {
+  const used = new Set<string>();
+  if (upstream && typeof upstream === 'object') {
+    for (const key of ['models', 'availableModels', 'available_models']) {
+      const collection = (upstream as Record<string, unknown>)[key];
+      if (!collection || typeof collection !== 'object') continue;
+      for (const entry of Object.values(collection)) {
+        if (typeof entry?.displayName === 'string') used.add(entry.displayName);
+      }
+    }
+  }
+  const counts = new Map<string, number>();
+  for (const model of models) {
+    const label = fallbackModelDisplayName(model);
+    counts.set(label, (counts.get(label) || 0) + 1);
+  }
+  const labels = new Map<string, string>();
+  for (const model of [...models].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+    const base = fallbackModelDisplayName(model);
+    let label = base;
+    if (counts.get(base)! > 1 || used.has(label)) label = `${base} (${model.name.replace(/^models\//, '')})`;
+    let suffix = 2;
+    while (used.has(label)) label = `${base} (${model.name.replace(/^models\//, '')} #${suffix++})`;
+    used.add(label);
+    labels.set(model.name, label);
+  }
+  return labels;
+}
+
+export interface CatalogEntry {
+  slug: string;
+  mapEntry: Record<string, unknown>;
+  listEntry: Record<string, unknown>;
+}
+
+export type NativeModelRole = 'orchestrator' | 'executor';
+
+export interface OrchestratorRoleIds {
+  orchestrators: string[];
+  executors: string[];
+}
+
+/**
+ * Append opted-in custom catalog IDs to the `orchestrator-model-roles` flag in a
+ * Cloud Code `ListExperimentsResponse` without touching any other flag or order.
+ */
+export function mergeOrchestratorModelRoles(
+  upstream: unknown,
+  roles: OrchestratorRoleIds,
+): { changed: boolean; payload: unknown } {
+  if (!roles.orchestrators.length && !roles.executors.length) return { changed: false, payload: upstream };
+  if (!upstream || typeof upstream !== 'object' || Array.isArray(upstream)) {
+    return { changed: false, payload: upstream };
+  }
+  const root = upstream as Record<string, unknown>;
+  if (!Array.isArray(root.flags)) return { changed: false, payload: upstream };
+
+  const flagIndex = root.flags.findIndex(
+    (entry) =>
+      Boolean(entry) &&
+      typeof entry === 'object' &&
+      !Array.isArray(entry) &&
+      (entry as Record<string, unknown>).name === 'orchestrator-model-roles',
+  );
+  if (flagIndex < 0) return { changed: false, payload: upstream };
+
+  const flag = root.flags[flagIndex] as Record<string, unknown>;
+  const valueKey =
+    typeof flag.stringValue === 'string'
+      ? 'stringValue'
+      : typeof flag.string_value === 'string'
+        ? 'string_value'
+        : null;
+  if (!valueKey) return { changed: false, payload: upstream };
+
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(flag[valueKey] as string);
+  } catch {
+    return { changed: false, payload: upstream };
+  }
+  if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
+    return { changed: false, payload: upstream };
+  }
+  const roleMap = decoded as Record<string, unknown>;
+  if (!Array.isArray(roleMap.orchestrators) || !Array.isArray(roleMap.executors)) {
+    return { changed: false, payload: upstream };
+  }
+
+  const appendUnique = (existing: unknown[], additions: string[]) => {
+    const seen = new Set(existing);
+    const next = [...existing];
+    let added = false;
+    for (const id of additions) {
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      next.push(id);
+      added = true;
+    }
+    return { next, added };
+  };
+
+  const orchestrators = appendUnique(roleMap.orchestrators, roles.orchestrators);
+  const executors = appendUnique(roleMap.executors, roles.executors);
+  if (!orchestrators.added && !executors.added) return { changed: false, payload: upstream };
+
+  const updatedFlag = {
+    ...flag,
+    [valueKey]: JSON.stringify({
+      ...roleMap,
+      orchestrators: orchestrators.next,
+      executors: executors.next,
+    }),
+  };
+  return {
+    changed: true,
+    payload: {
+      ...root,
+      flags: root.flags.map((entry, index) => (index === flagIndex ? updatedFlag : entry)),
+    },
+  };
+}
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function appendUniqueStrings(existing: unknown[], additions: string[]): { next: unknown[]; added: boolean } {
+  const seen = new Set(existing);
+  const next = [...existing];
+  let added = false;
+  for (const id of additions) {
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    next.push(id);
+    added = true;
+  }
+  return { next, added };
+}
+
+function mergeRoleMap(
+  roleMap: Record<string, unknown>,
+  roles: OrchestratorRoleIds,
+): { value: Record<string, unknown>; changed: boolean } {
+  if (!Array.isArray(roleMap.orchestrators) || !Array.isArray(roleMap.executors)) {
+    return { value: roleMap, changed: false };
+  }
+  const orchestrators = appendUniqueStrings(roleMap.orchestrators, roles.orchestrators);
+  const executors = appendUniqueStrings(roleMap.executors, roles.executors);
+  if (!orchestrators.added && !executors.added) return { value: roleMap, changed: false };
+  return {
+    value: { ...roleMap, orchestrators: orchestrators.next, executors: executors.next },
+    changed: true,
+  };
+}
+
+function mergeRolesValue(value: unknown, roles: OrchestratorRoleIds): { value: unknown; changed: boolean } {
+  if (typeof value === 'string') {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      return { value, changed: false };
+    }
+    if (!isJsonObject(parsed)) return { value, changed: false };
+    const merged = mergeRoleMap(parsed, roles);
+    return merged.changed ? { value: JSON.stringify(merged.value), changed: true } : { value, changed: false };
+  }
+  if (!isJsonObject(value)) return { value, changed: false };
+  for (const key of ['stringValue', 'string_value']) {
+    if (typeof value[key] !== 'string') continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(value[key] as string);
+    } catch {
+      return { value, changed: false };
+    }
+    if (!isJsonObject(parsed)) return { value, changed: false };
+    const merged = mergeRoleMap(parsed, roles);
+    return merged.changed
+      ? { value: { ...value, [key]: JSON.stringify(merged.value) }, changed: true }
+      : { value, changed: false };
+  }
+  const merged = mergeRoleMap(value, roles);
+  return merged.changed ? { value: merged.value, changed: true } : { value, changed: false };
+}
+
+function mergeAICodeRolesNode(
+  node: unknown,
+  roles: OrchestratorRoleIds,
+  keyHint?: string,
+): { node: unknown; changed: boolean } {
+  if (keyHint === 'orchestrator-model-roles') {
+    const merged = mergeRolesValue(node, roles);
+    return merged.changed ? { node: merged.value, changed: true } : { node, changed: false };
+  }
+  if (Array.isArray(node)) {
+    let changed = false;
+    const next = node.map((item) => {
+      const result = mergeAICodeRolesNode(item, roles);
+      if (result.changed) changed = true;
+      return result.node;
+    });
+    return changed ? { node: next, changed: true } : { node, changed: false };
+  }
+  if (!isJsonObject(node)) return { node, changed: false };
+  if (node.name === 'orchestrator-model-roles' || node.key === 'orchestrator-model-roles') {
+    const merged = mergeRolesValue(node, roles);
+    return merged.changed ? { node: merged.value, changed: true } : { node, changed: false };
+  }
+
+  let changed = false;
+  let next: Record<string, unknown> | null = null;
+  for (const [childKey, childValue] of Object.entries(node)) {
+    const result = mergeAICodeRolesNode(childValue, roles, childKey);
+    if (!result.changed) continue;
+    if (!next) next = { ...node };
+    next[childKey] = result.node;
+    changed = true;
+  }
+  return changed ? { node: next, changed: true } : { node, changed: false };
+}
+
+/**
+ * Append opted-in catalog IDs to `orchestrator-model-roles` inside an AICode
+ * `FetchConfig` response, covering `flags`, `configs`, `experimentFlags`, and
+ * name/key map shapes without touching unrelated flags or native ordering.
+ */
+export function mergeAICodeOrchestratorRoles(
+  upstream: unknown,
+  roles: OrchestratorRoleIds,
+): { changed: boolean; payload: unknown } {
+  if (!roles.orchestrators.length && !roles.executors.length) return { changed: false, payload: upstream };
+  if (!isJsonObject(upstream)) return { changed: false, payload: upstream };
+  const result = mergeAICodeRolesNode(upstream, roles);
+  return result.changed ? { changed: true, payload: result.node } : { changed: false, payload: upstream };
+}
+
+const EFFORT_SUFFIX_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+type EffortSuffix = (typeof EFFORT_SUFFIX_ORDER)[number];
+const EFFORT_SUFFIX_PATTERN = EFFORT_SUFFIX_ORDER.join('|');
+const EFFORT_SLUG_REGEX = new RegExp(`^(.+)-(${EFFORT_SUFFIX_PATTERN})$`);
+const EFFORT_LABEL_REGEX = new RegExp(`\\s*\\((${EFFORT_SUFFIX_PATTERN})(?:\\s+thinking)?\\)\\s*$`, 'i');
+
+const THINKING_DISPLAY_NAME: Record<EffortSuffix, string> = {
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra',
+  max: 'Max',
+  ultra: 'Ultra',
+};
+
+function buildCustomGroupedModels(
+  entries: CatalogEntry[],
+  existingGrouped: Record<string, unknown>,
+): Record<string, unknown> {
+  const buckets = new Map<string, Map<EffortSuffix, CatalogEntry>>();
+  for (const entry of entries) {
+    const match = entry.slug.match(EFFORT_SLUG_REGEX);
+    if (!match) continue;
+    const groupKey = match[1];
+    const suffix = match[2] as EffortSuffix;
+    if (Object.prototype.hasOwnProperty.call(existingGrouped, groupKey)) continue;
+    let map = buckets.get(groupKey);
+    if (!map) {
+      map = new Map<EffortSuffix, CatalogEntry>();
+      buckets.set(groupKey, map);
+    }
+    if (!map.has(suffix)) map.set(suffix, entry);
+  }
+
+  const customGrouped: Record<string, unknown> = {};
+  for (const [groupKey, bySuffix] of buckets) {
+    const orderedSuffixes = EFFORT_SUFFIX_ORDER.filter((s) => bySuffix.has(s));
+    if (orderedSuffixes.length < 2) continue;
+    const firstEntry = bySuffix.get(orderedSuffixes[0])!;
+    const rawLabel =
+      typeof firstEntry.mapEntry.displayName === 'string' && firstEntry.mapEntry.displayName
+        ? firstEntry.mapEntry.displayName
+        : groupKey;
+    const stripped = rawLabel.replace(EFFORT_LABEL_REGEX, '').trim();
+    const defaultThinkingSuffix = orderedSuffixes.includes('medium')
+      ? 'medium'
+      : orderedSuffixes.includes('high')
+        ? 'high'
+        : orderedSuffixes[0];
+    customGrouped[groupKey] = {
+      displayName: stripped || groupKey,
+      supportedThinkingLevels: orderedSuffixes.map((thinkingSuffix) => ({
+        thinkingSuffix,
+        thinkingDisplayName: THINKING_DISPLAY_NAME[thinkingSuffix],
+      })),
+      defaultThinkingSuffix,
+    };
+  }
+  return customGrouped;
+}
+
+/** Preserve native metadata while advertising only configured custom models in every response shape. */
+export function mergeCloudCodeCatalog(upstream: unknown, entries: CatalogEntry[]): Record<string, unknown> {
+  const result: Record<string, unknown> =
+    upstream && typeof upstream === 'object' && !Array.isArray(upstream)
+      ? { ...(upstream as Record<string, unknown>) }
+      : {};
+  let merged = false;
+  for (const key of ['models', 'availableModels', 'available_models']) {
+    const value = result[key];
+    if (Array.isArray(value)) {
+      const customNames = new Set(entries.map((entry) => entry.listEntry.name));
+      result[key] = [
+        ...entries.map((entry) => ({ ...entry.listEntry })),
+        ...value.filter((item) => !customNames.has(item?.name)),
+      ];
+      merged = true;
+    } else if (value && typeof value === 'object') {
+      result[key] = {
+        ...(value as Record<string, unknown>),
+        ...Object.fromEntries(entries.map((entry) => [entry.slug, { ...entry.mapEntry }])),
+      };
+      merged = true;
+    }
+  }
+  if (!merged) result.models = Object.fromEntries(entries.map((entry) => [entry.slug, { ...entry.mapEntry }]));
+  if (!entries.length) return result;
+
+  const existingGrouped =
+    result.groupedModels && typeof result.groupedModels === 'object' && !Array.isArray(result.groupedModels)
+      ? (result.groupedModels as Record<string, unknown>)
+      : {};
+  const customGrouped = buildCustomGroupedModels(entries, existingGrouped);
+  if (Object.keys(customGrouped).length > 0) {
+    result.groupedModels = { ...existingGrouped, ...customGrouped };
+  }
+
+  const ids = [...new Set(entries.map((entry) => entry.slug))];
+  const sorts = Array.isArray(result.agentModelSorts) ? result.agentModelSorts : [];
+  let attached = false;
+  result.agentModelSorts = sorts.map((sort) => {
+    if (attached || !sort || typeof sort !== 'object' || !Array.isArray(sort.groups)) return sort;
+    return {
+      ...sort,
+      groups: sort.groups.map((group: unknown) => {
+        if (attached || !group || typeof group !== 'object') return group;
+        const original = group as Record<string, unknown>;
+        if (!Array.isArray(original.modelIds)) return group;
+        attached = true;
+        return { ...original, modelIds: [...new Set([...original.modelIds, ...ids])] };
+      }),
+    };
+  });
+  if (!attached)
+    (result.agentModelSorts as unknown[]).push({ displayName: 'Custom models', groups: [{ modelIds: ids }] });
+  return result;
+}
