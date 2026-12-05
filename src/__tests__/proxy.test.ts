@@ -6,6 +6,7 @@ import * as http from 'node:http';
 import * as https from 'node:https';
 import * as zlib from 'node:zlib';
 import * as stringDecoder from 'node:string_decoder';
+import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import * as shared from '../proxy/shared';
@@ -572,7 +573,7 @@ describe('proxy.ts parity: protobuf, countTokens, Ollama colons, file:// PDFs, a
     expect(singleJson.supportedGenerationMethods).toContain('countTokens');
 
     // 4. resolveFileData handles null items/parts safely, and POST generateContent converts file:// PDF -> base64 + UTF-8 Google file download
-    const fileUrl = `file:///${pdfPath.replace(/\\/g, '/')}`;
+    const fileUrl = pathToFileURL(pdfPath).href;
     await expect(
       mod.resolveFileData(
         { contents: [null, { role: 'user', parts: null }, { role: 'user', parts: [null, { text: 'ok' }] }] },
@@ -605,7 +606,7 @@ describe('proxy.ts parity: protobuf, countTokens, Ollama colons, file:// PDFs, a
     expect(bodyText).toContain('Xin chào Việt Nam ✓');
 
     // 5. Directory file:// URI must fail cleanly via .catch() instead of hanging
-    const dirFileUrl = `file:///${dir.replace(/\\/g, '/')}`;
+    const dirFileUrl = pathToFileURL(dir).href;
     const badFileRes = await fetch(`http://127.0.0.1:${proxyPort}/v1beta/models/ollama/llama3:8b:generateContent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

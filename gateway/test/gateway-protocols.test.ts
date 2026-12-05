@@ -138,7 +138,7 @@ test('M1: GatewayMessagesAdapter sends gateway headers (Bearer + session + UA)',
   const headers = (adapter as any).buildHeaders({ providerOptions: { sessionId: 's-1' } });
   assert.equal(headers['Authorization'], 'Bearer sek');
   assert.equal(headers['x-opencode-session'], 's-1');
-  assert.match(String(headers['User-Agent']), /antigravity/i);
+  assert.match(String(headers['User-Agent']), /custgrav/i);
   assert.equal(headers['x-api-key'], undefined);
 });
 
