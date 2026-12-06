@@ -243,6 +243,91 @@ describe('mapGeminiToOpenAI', () => {
     expect('reasoning_content' in regular.messages[1]).toBe(false);
   });
 
+  it.each([
+    'deepseek-r1',
+    'deepseek/deepseek-r1',
+    'deepseek/r1',
+    'deepseek-r2',
+    'deepseek-v3.2',
+    'deepseek-v3-2',
+    'deepseek/deepseek-v3.2-exp',
+  ])('emits empty reasoning_content on %s assistant tool-call turns lacking prior reasoning', (modelId) => {
+    const body = {
+      contents: [
+        { role: 'user', parts: [{ text: 'run' }] },
+        { role: 'model', parts: [{ text: 'plain answer' }] },
+        { role: 'user', parts: [{ text: 'call tool' }] },
+        { role: 'model', parts: [{ functionCall: { name: 'ping', id: 'call_1', args: {} } }] },
+        { role: 'user', parts: [{ functionResponse: { name: 'ping', id: 'call_1', response: { ok: true } } }] },
+      ],
+    };
+    const result = mapGeminiToOpenAI(body, modelId);
+    expect('reasoning_content' in result.messages[1]).toBe(false);
+    expect(result.messages[3].reasoning_content).toBe('');
+  });
+
+  it('emits empty reasoning_content on deepseek-chat tool-call turns only when history carries reasoning_content', () => {
+    const toolOnlyBody = {
+      contents: [
+        { role: 'user', parts: [{ text: 'run' }] },
+        { role: 'model', parts: [{ functionCall: { name: 'ping', id: 'call_plain', args: {} } }] },
+        { role: 'user', parts: [{ functionResponse: { name: 'ping', id: 'call_plain', response: { ok: true } } }] },
+      ],
+    };
+    const withoutThinking = mapGeminiToOpenAI(toolOnlyBody, 'deepseek-chat');
+    expect('reasoning_content' in withoutThinking.messages[1]).toBe(false);
+
+    const activeThinkingBody = {
+      contents: [
+        { role: 'user', parts: [{ text: 'step 1' }] },
+        {
+          role: 'model',
+          parts: [
+            { text: 'plan step 1', thought: true },
+            { functionCall: { name: 'ping', id: 'call_a', args: {} } },
+          ],
+        },
+        { role: 'user', parts: [{ functionResponse: { name: 'ping', id: 'call_a', response: { ok: true } } }] },
+        { role: 'model', parts: [{ text: 'intermediate text' }] },
+        { role: 'user', parts: [{ text: 'step 2' }] },
+        { role: 'model', parts: [{ functionCall: { name: 'ping', id: 'call_b', args: {} } }] },
+        { role: 'user', parts: [{ functionResponse: { name: 'ping', id: 'call_b', response: { ok: true } } }] },
+      ],
+    };
+    const withThinking = mapGeminiToOpenAI(activeThinkingBody, 'deepseek-chat');
+    expect(withThinking.messages[1].reasoning_content).toBe('plan step 1');
+    expect('reasoning_content' in withThinking.messages[3]).toBe(false);
+    expect(withThinking.messages[5].reasoning_content).toBe('');
+
+    const nonDeepSeek = mapGeminiToOpenAI(activeThinkingBody, 'gpt-4o');
+    expect(nonDeepSeek.messages[1].reasoning_content).toBe('plan step 1');
+    expect('reasoning_content' in nonDeepSeek.messages[5]).toBe(false);
+  });
+
+  it('does not classify no-think/ or nothink/ prefixed thinking models as isThinkingModel', () => {
+    const body = {
+      contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+      generationConfig: { maxOutputTokens: 1200, temperature: 0.3, topP: 0.85 },
+    };
+    const thinking = mapGeminiToOpenAI(body, 'c2a/claude-sonnet-5-5-thinking');
+    expect(thinking.max_completion_tokens).toBe(1200);
+    expect(thinking.max_tokens).toBeUndefined();
+    expect(thinking.temperature).toBeUndefined();
+    expect(thinking.top_p).toBeUndefined();
+
+    for (const modelId of [
+      'no-think/c2a/claude-sonnet-5-5-thinking',
+      'nothink/c2a/claude-sonnet-5-5-thinking',
+      'NO-THINK/c2a/claude-sonnet-5-5-reasoning',
+    ]) {
+      const noThink = mapGeminiToOpenAI(body, modelId);
+      expect(noThink.max_tokens).toBe(1200);
+      expect(noThink.max_completion_tokens).toBeUndefined();
+      expect(noThink.temperature).toBe(0.3);
+      expect(noThink.top_p).toBe(0.85);
+    }
+  });
+
   it('should handle functionCall parts as tool_calls', () => {
     const body = {
       contents: [
@@ -1677,5 +1762,65 @@ describe('mapOpenAIChunkToGemini', () => {
     expect(
       mapOpenAIChunkToGemini({ choices: [], usage: {} as never }, 'deepseek-v4.1-flash-free', 'empty-usage-chunk'),
     ).toBeNull();
+  });
+
+  it('ignores synthetic keepalive chunks with empty choices and no usage, while preserving chunks with real usage or choices', () => {
+    expect(
+      mapOpenAIChunkToGemini(
+        { id: 'chatcmpl-keepalive', model: 'keepalive', choices: [] },
+        'c2a/claude-sonnet-5-5',
+        'keepalive-both',
+      ),
+    ).toBeNull();
+    expect(
+      mapOpenAIChunkToGemini(
+        { id: 'chatcmpl-keepalive', model: 'c2a/other', choices: [] },
+        'c2a/claude-sonnet-5-5',
+        'keepalive-id',
+      ),
+    ).toBeNull();
+    expect(
+      mapOpenAIChunkToGemini(
+        { id: 'chatcmpl-1', model: 'keepalive', choices: [] },
+        'c2a/claude-sonnet-5-5',
+        'keepalive-model',
+      ),
+    ).toBeNull();
+
+    const withUsage = mapOpenAIChunkToGemini(
+      {
+        id: 'chatcmpl-keepalive',
+        model: 'c2a/claude-sonnet-5-5',
+        choices: [],
+        usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+      },
+      'c2a/claude-sonnet-5-5',
+      'keepalive-with-usage',
+    );
+    expect(withUsage?.usageMetadata).toEqual({
+      promptTokenCount: 12,
+      candidatesTokenCount: 8,
+      totalTokenCount: 20,
+    });
+  });
+
+  it('uses shared CommonMark-aware inlineThink rules (backtick in backtick fence info string does not swallow <think>)', () => {
+    const mapped = mapOpenAIToGemini(
+      {
+        choices: [
+          {
+            message: {
+              content: '```foo`bar\n<think>reasoned</think>\nanswer',
+            },
+            finish_reason: 'stop',
+          },
+        ],
+      },
+      'deepseek-v4',
+    );
+    expect(mapped.candidates[0].content.parts).toEqual([
+      { text: 'reasoned', thought: true },
+      { text: '```foo`bar\nanswer' },
+    ]);
   });
 });

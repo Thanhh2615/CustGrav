@@ -4,6 +4,7 @@
  */
 import log from 'electron-log';
 import { assertUserImageParts, getImageSource, localFilePath, nestedFunctionResponseParts, readBoundedLocalFile } from './images';
+import { extractInlineThink, findCodeRanges, isInsideCodeRange, type CodeRange } from './inlineThink';
 import {
   createToolCallTracker,
   decodeInlineTextData,
@@ -17,6 +18,7 @@ import {
   ToolSchemas,
   translateToolCallToNative,
 } from './utils';
+import { hasNoThinkPrefix } from '../modelUtils';
 import {
   modelToolCallIds,
   activeStreamContexts,
@@ -25,7 +27,12 @@ import {
   touchStateTimestamp,
   StreamContext,
 } from '../shared';
-import { extractOpenAIUsageMetadata, normalizeModelVersion, type GeminiUsageMetadata } from '../usageMetadata';
+import {
+  extractOpenAIUsageMetadata,
+  isOpenAIKeepaliveChunk,
+  normalizeModelVersion,
+  type GeminiUsageMetadata,
+} from '../usageMetadata';
 
 // ─── Types ────────────────────────────────────────────────────────────────
 
@@ -219,11 +226,6 @@ interface DSMLParsedResult {
   cleanText: string;
 }
 
-interface CodeRange {
-  start: number;
-  end: number;
-}
-
 interface OpenAIStreamCursor {
   pos: number;
   inThink: boolean;
@@ -238,118 +240,6 @@ function mapOpenAIFinishReason(reason: string | null | undefined, hasToolCalls =
   if (reason === 'content_filter') return 'SAFETY';
   if (reason === 'stop' || reason === 'tool_calls' || reason === 'function_call') return 'STOP';
   return hasToolCalls ? 'STOP' : 'OTHER';
-}
-
-/** Identify fenced code blocks (``` / ~~~) and inline backtick spans so markup inside code examples is ignored. */
-function findCodeRanges(text: string): CodeRange[] {
-  const ranges: CodeRange[] = [];
-  let i = 0;
-  while (i < text.length) {
-    const atLineStart = i === 0 || text[i - 1] === '\n';
-    if (atLineStart) {
-      let linePrefix = i;
-      while (linePrefix < text.length && text[linePrefix] === ' ') linePrefix++;
-      const fenceChar = text[linePrefix];
-      if ((fenceChar === '`' || fenceChar === '~') && linePrefix - i <= 3) {
-        let len = 0;
-        while (linePrefix + len < text.length && text[linePrefix + len] === fenceChar) len++;
-        if (len >= 3) {
-          const headerEnd = text.indexOf('\n', linePrefix + len);
-          if (headerEnd < 0) {
-            ranges.push({ start: i, end: text.length });
-            break;
-          }
-          let search = headerEnd + 1;
-          let closeEnd = text.length;
-          while (search < text.length) {
-            const nextNl = text.indexOf('\n', search);
-            const lineEnd = nextNl >= 0 ? nextNl : text.length;
-            const trimmed = text.slice(search, lineEnd).replace(/\r$/, '').trim();
-            if (trimmed.length >= len && [...trimmed].every((c) => c === fenceChar)) {
-              closeEnd = nextNl >= 0 ? nextNl + 1 : text.length;
-              break;
-            }
-            if (nextNl < 0) break;
-            search = nextNl + 1;
-          }
-          ranges.push({ start: i, end: closeEnd });
-          i = closeEnd;
-          continue;
-        }
-      }
-    }
-
-    if (text[i] === '`') {
-      let tickLen = 0;
-      while (i + tickLen < text.length && text[i + tickLen] === '`') tickLen++;
-      const closeStart = findMatchingBackticks(text, i + tickLen, tickLen);
-      if (closeStart >= 0) {
-        ranges.push({ start: i, end: closeStart + tickLen });
-        i = closeStart + tickLen;
-        continue;
-      }
-      i += tickLen;
-      continue;
-    }
-    i += 1;
-  }
-  return ranges;
-}
-
-function findMatchingBackticks(text: string, from: number, count: number): number {
-  let idx = from;
-  while (idx < text.length) {
-    if (text[idx] === '`') {
-      let run = 0;
-      while (idx + run < text.length && text[idx + run] === '`') run++;
-      if (run === count) return idx;
-      idx += run;
-    } else {
-      idx += 1;
-    }
-  }
-  return -1;
-}
-
-function isInsideCodeRange(index: number, ranges: CodeRange[]): boolean {
-  for (const r of ranges) {
-    if (index < r.start) return false;
-    if (index >= r.start && index < r.end) return true;
-  }
-  return false;
-}
-
-function extractInlineThink(text: string): { reasoning: string; cleanText: string } {
-  if (!text.includes('<think>')) return { reasoning: '', cleanText: text };
-  const ranges = findCodeRanges(text);
-  const thinkParts: string[] = [];
-  let out = '';
-  let pos = 0;
-  let search = 0;
-
-  while (search < text.length) {
-    const open = text.indexOf('<think>', search);
-    if (open < 0) break;
-    if (isInsideCodeRange(open, ranges)) {
-      search = open + 7;
-      continue;
-    }
-    const contentStart = open + 7;
-    const close = text.indexOf('</think>', contentStart);
-    out += text.slice(pos, open);
-    if (close < 0) {
-      thinkParts.push(text.slice(contentStart));
-      pos = text.length;
-      break;
-    }
-    thinkParts.push(text.slice(contentStart, close));
-    pos = close + 8;
-    if (text.startsWith('\r\n', pos)) pos += 2;
-    else if (text[pos] === '\n') pos += 1;
-    search = pos;
-  }
-  out += text.slice(pos);
-  return { reasoning: thinkParts.join(''), cleanText: out };
 }
 
 // ─── REQUEST: Gemini → OpenAI ──────────────────────────────────────────────
@@ -570,9 +460,14 @@ export function mapGeminiToOpenAI(
   flushToolExchange();
 
   const lowerName = modelName.toLowerCase();
-  const isDeepSeekReasoner = /deepseek-reasoner/i.test(lowerName);
+  const isDeepSeekModel = /deepseek/i.test(lowerName);
+  const hasDeepSeekHistoryReasoning =
+    isDeepSeekModel && messages.some((msg) => msg.role === 'assistant' && msg.reasoning_content !== undefined);
+  const isDeepSeekReasoner =
+    /deepseek[-/.]?(?:reasoner|r[0-9]|v3[.-]2)/i.test(lowerName) || hasDeepSeekHistoryReasoning;
 
-  // deepseek-reasoner requires the reasoning_content key on assistant tool-call turns.
+  // DeepSeek reasoning models (and DeepSeek sessions with reasoning_content in history)
+  // require the reasoning_content key on assistant tool-call turns.
   if (isDeepSeekReasoner) {
     for (const msg of messages) {
       if (msg.role === 'assistant' && msg.tool_calls?.length && msg.reasoning_content === undefined) {
@@ -581,7 +476,7 @@ export function mapGeminiToOpenAI(
     }
   }
 
-  const isThinkingModel = /thinking|reasoning/i.test(lowerName);
+  const isThinkingModel = !hasNoThinkPrefix(lowerName) && /thinking|reasoning/i.test(lowerName);
   const isReasoningModel = /(?:^|\/)o(?:1|3|4)(?:$|-)/i.test(lowerName);
   const is41Model = /(?:^|\/)(?:gpt-)?4\.1(?:$|-)/i.test(lowerName);
   const isGpt5PlusModel = /(?:^|\/)(?:gpt-)?[5-9](?:$|[.-])|(?:^|\/|-)codex(?:$|[.-])/i.test(lowerName);
@@ -1065,6 +960,7 @@ export function mapOpenAIChunkToGemini(
   streamKey?: string,
   toolSchemas?: ToolSchemas,
 ): GeminiCandidate | null {
+  if (isOpenAIKeepaliveChunk(chunk)) return null;
   const usageMetadata = extractOpenAIUsageMetadata(chunk.usage);
   const modelVersion = typeof chunk.model === 'string' && chunk.model ? chunk.model : undefined;
   const choice = chunk.choices?.[0];

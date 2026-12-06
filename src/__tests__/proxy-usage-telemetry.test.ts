@@ -1489,3 +1489,60 @@ describe('OpenAI Responses usage metadata', () => {
     });
   });
 });
+
+describe('OpenAI keepalive frame telemetry isolation', () => {
+  it('does not overwrite fallback or observed modelVersion on synthetic keepalive frames', () => {
+    const telemetry = createStreamTelemetry('openai', 'c2a/claude-sonnet-5-5');
+    telemetry.observe({ id: 'chatcmpl-keepalive', model: 'keepalive', choices: [] });
+    expect(telemetry.snapshot()).toEqual({ modelVersion: 'c2a/claude-sonnet-5-5' });
+
+    telemetry.observe({ id: 'chatcmpl-keepalive', model: 'placeholder-model', choices: [], usage: null });
+    expect(telemetry.snapshot()).toEqual({ modelVersion: 'c2a/claude-sonnet-5-5' });
+
+    telemetry.observe({ id: 'chatcmpl-101', model: 'keepalive', choices: [], usage: {} });
+    expect(telemetry.snapshot()).toEqual({ modelVersion: 'c2a/claude-sonnet-5-5' });
+
+    telemetry.observe({ id: 'chatcmpl-real', model: 'claude-sonnet-5-5-20260401', choices: [{ delta: { content: 'hi' } }] });
+    telemetry.observe({ id: 'chatcmpl-keepalive', model: 'keepalive', choices: [] });
+    expect(telemetry.snapshot()).toEqual({ modelVersion: 'claude-sonnet-5-5-20260401' });
+
+    telemetry.observe({
+      id: 'chatcmpl-keepalive',
+      model: 'claude-sonnet-5-5-20260401',
+      choices: [],
+      usage: { prompt_tokens: 15, completion_tokens: 5, total_tokens: 20 },
+    });
+    expect(telemetry.snapshot()).toEqual({
+      modelVersion: 'claude-sonnet-5-5-20260401',
+      usageMetadata: { promptTokenCount: 15, candidatesTokenCount: 5, totalTokenCount: 20 },
+    });
+  });
+
+  it('preserves real modelVersion end-to-end when OpenAI SSE emits leading and trailing keepalive frames', async () => {
+    const upstream = await serve((_req, res) => {
+      res.setHeader('Content-Type', 'text/event-stream');
+      writeSse(res, { id: 'chatcmpl-keepalive', model: 'keepalive', choices: [] });
+      writeSse(res, { id: 'chatcmpl-1', model: 'c2a/claude-sonnet-5-5', choices: [{ delta: { content: 'Hello' } }] });
+      writeSse(res, { id: 'chatcmpl-keepalive', model: 'keepalive', choices: [] });
+      writeSse(res, { id: 'chatcmpl-1', model: 'c2a/claude-sonnet-5-5', choices: [{ delta: {}, finish_reason: 'stop' }] });
+      writeSse(res, { id: 'chatcmpl-keepalive', model: 'keepalive', choices: [] });
+      writeSse(res, '[DONE]');
+      res.end();
+    });
+
+    const configured = makeModel(upstream, { externalModelName: 'c2a/claude-sonnet-5-5', maxRetries: 0 });
+    const response = await runProxyRequest(configured, true, true);
+    expect(response.status).toBe(200);
+    const frames = await readSseFrames(response);
+    expect(frames.length).toBeGreaterThan(0);
+    let sawModelVersion = false;
+    for (const frame of frames) {
+      const inner = typeof frame.response === 'object' && frame.response !== null ? frame.response : frame;
+      if ('modelVersion' in inner) {
+        sawModelVersion = true;
+        expect(inner.modelVersion).toBe('c2a/claude-sonnet-5-5');
+      }
+    }
+    expect(sawModelVersion).toBe(true);
+  });
+});

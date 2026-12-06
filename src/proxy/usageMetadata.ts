@@ -28,6 +28,19 @@ export function normalizeModelVersion(value: unknown, fallback?: string): string
 }
 
 /**
+ * Detects synthetic OpenAI SSE keepalive frames (empty choices and no valid usage)
+ * so streaming translators and telemetry ignore them without overwriting modelVersion.
+ */
+export function isOpenAIKeepaliveChunk(chunk: unknown): boolean {
+  if (!isRecord(chunk)) return false;
+  const id = typeof chunk.id === 'string' ? chunk.id.trim() : '';
+  const model = typeof chunk.model === 'string' ? chunk.model.trim() : '';
+  if (id !== 'chatcmpl-keepalive' && model !== 'keepalive') return false;
+  if (Array.isArray(chunk.choices) && chunk.choices.length > 0) return false;
+  return extractOpenAIUsageMetadata(chunk.usage) === undefined;
+}
+
+/**
  * Map OpenAI/Ollama usage to Gemini usageMetadata.
  * OpenAI `completion_tokens` includes `reasoning_tokens`, while Antigravity LS computes
  * `outputTokens = thoughtsTokenCount + candidatesTokenCount`, so subtract reasoning tokens
@@ -163,6 +176,7 @@ export function createStreamTelemetry(format: ApiFormat, fallbackModelVersion?: 
   return {
     observe(chunk: Record<string, unknown>): void {
       if (format === 'openai') {
+        if (isOpenAIKeepaliveChunk(chunk)) return;
         const chunkModel = normalizeModelVersion(chunk.model);
         if (chunkModel) modelVersion = chunkModel;
         const parsed = extractOpenAIUsageMetadata(chunk.usage);
