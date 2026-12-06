@@ -1903,4 +1903,78 @@ describe('Anthropic thinking and tool_choice compatibility', () => {
       expect(countCacheBreakpoints(dynamicOnly)).toBeLessThanOrEqual(4);
     });
   });
+
+  describe('B4: opt-in Anthropic cacheTtl option', () => {
+    const sampleBody = {
+      systemInstruction: { parts: [{ text: 'Static instructions' }] },
+      contents: [
+        { role: 'developer', parts: [{ text: 'Dynamic turn note' }] },
+        { role: 'user', parts: [{ text: 'Hello Claude' }] },
+      ],
+      tools: [
+        {
+          functionDeclarations: [
+            { name: 'read_file', parameters: { type: 'object', properties: {} } },
+            { name: 'write_file', parameters: { type: 'object', properties: {} } },
+          ],
+        },
+      ],
+    };
+
+    it('emits plain { type: "ephemeral" } by default and for explicit cacheTtl="5m"', () => {
+      const defaultPayload = mapGeminiToAnthropic(sampleBody, 'claude-sonnet-4-6');
+      const fiveMinPayload = mapGeminiToAnthropic(sampleBody, 'claude-sonnet-4-6', undefined, { cacheTtl: '5m' });
+
+      for (const payload of [defaultPayload, fiveMinPayload]) {
+        expect(payload.system).toEqual([
+          { type: 'text', text: 'Static instructions', cache_control: { type: 'ephemeral' } },
+          { type: 'text', text: 'Dynamic turn note' },
+        ]);
+        expect(payload.system?.[0]?.cache_control).toEqual({ type: 'ephemeral' });
+        expect(Object.prototype.hasOwnProperty.call(payload.system?.[0]?.cache_control ?? {}, 'ttl')).toBe(false);
+        expect(payload.tools?.[1]?.cache_control).toEqual({ type: 'ephemeral' });
+        expect(payload.messages[0]?.content).toEqual([
+          { type: 'text', text: 'Hello Claude', cache_control: { type: 'ephemeral' } },
+        ]);
+      }
+    });
+
+    it('emits { type: "ephemeral", ttl: "1h" } across breakpoints while preserving static/dynamic system split', () => {
+      const payload = mapGeminiToAnthropic(sampleBody, 'claude-sonnet-4-6', undefined, { cacheTtl: '1h' });
+
+      expect(payload.system).toEqual([
+        { type: 'text', text: 'Static instructions', cache_control: { type: 'ephemeral', ttl: '1h' } },
+        { type: 'text', text: 'Dynamic turn note' },
+      ]);
+      expect(payload.tools?.[0]?.cache_control).toBeUndefined();
+      expect(payload.tools?.[1]?.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
+      expect(payload.messages[0]?.content).toEqual([
+        { type: 'text', text: 'Hello Claude', cache_control: { type: 'ephemeral', ttl: '1h' } },
+      ]);
+      const breakpointCount =
+        (payload.system?.filter((b) => b.cache_control !== undefined).length ?? 0) +
+        (payload.tools?.filter((t) => t.cache_control !== undefined).length ?? 0) +
+        payload.messages.reduce(
+          (sum, msg) =>
+            sum + (Array.isArray(msg.content) ? msg.content.filter((b) => b.cache_control !== undefined).length : 0),
+          0,
+        );
+      expect(breakpointCount).toBe(3);
+      expect(breakpointCount).toBeLessThanOrEqual(4);
+    });
+
+    it('omits cache_control and ttl entirely when skipCacheControl=true even if cacheTtl="1h"', () => {
+      const payload = mapGeminiToAnthropic(sampleBody, 'claude-sonnet-4-6', undefined, {
+        cacheTtl: '1h',
+        skipCacheControl: true,
+      });
+
+      expect(payload.system).toEqual([
+        { type: 'text', text: 'Static instructions' },
+        { type: 'text', text: 'Dynamic turn note' },
+      ]);
+      expect(JSON.stringify(payload)).not.toContain('cache_control');
+      expect(JSON.stringify(payload)).not.toContain('ttl');
+    });
+  });
 });

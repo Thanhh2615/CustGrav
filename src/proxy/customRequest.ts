@@ -54,6 +54,8 @@ const controllers = new Set<AbortController>();
 const COMPAT_OPT_OUT_MAX = 256;
 const streamUsageOptOut = new Set<string>();
 const promptCacheKeyOptOut = new Set<string>();
+const anthropicBetaOptOut = new Set<string>();
+const anthropicCacheTtlOptOut = new Set<string>();
 const PROMPT_CACHE_KEY_DOMAIN = 'antigravity-add-model:openai-prompt-cache-key:v1';
 const FALLBACK_FINGERPRINT_CHAR_LIMIT = 16_384;
 const MAX_FINGERPRINT_CONTENTS = 16;
@@ -285,6 +287,8 @@ export function stopCustomRequests(): void {
   reasoningReplayCache.clear();
   streamUsageOptOut.clear();
   promptCacheKeyOptOut.clear();
+  anthropicBetaOptOut.clear();
+  anthropicCacheTtlOptOut.clear();
 }
 
 function defaultRpcStatus(httpStatus: number): string {
@@ -674,6 +678,31 @@ export function isThinkingRequestModel(model: CustomModel, capabilities = detect
   );
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function entryHasCacheControlTtl(entry: unknown): boolean {
+  if (!isPlainRecord(entry)) return false;
+  const cacheControl = entry.cache_control;
+  return isPlainRecord(cacheControl) && cacheControl.ttl === '1h';
+}
+
+function hasAnthropicCacheControlTtl(payload: Record<string, unknown>): boolean {
+  if (entryHasCacheControlTtl(payload)) return true;
+  if (Array.isArray(payload.system) && payload.system.some(entryHasCacheControlTtl)) return true;
+  if (Array.isArray(payload.tools) && payload.tools.some(entryHasCacheControlTtl)) return true;
+  if (Array.isArray(payload.messages)) {
+    for (const message of payload.messages) {
+      if (entryHasCacheControlTtl(message)) return true;
+      if (isPlainRecord(message) && Array.isArray(message.content) && message.content.some(entryHasCacheControlTtl)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function omitCacheControl(entry: unknown): unknown {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
   const record = entry as Record<string, unknown>;
@@ -835,6 +864,8 @@ export async function runCustomModelRequest(
         let retriedWithoutStreamOptions = false;
         let retriedWithoutPromptCacheKey = false;
         let retriedWithoutAnthropicCacheControl = false;
+        let retriedWithoutAnthropicBeta = false;
+        let retriedWithoutCacheTtl = false;
 
         for (let iter = 0; iter < maxIterations; iter++) {
           const stateKey = randomUUID();
@@ -912,6 +943,32 @@ export async function runCustomModelRequest(
                 ? deriveOpenAIPromptCacheKey(originalBody, model.apiUrl, externalName)
                 : undefined;
             const shouldInjectPromptCacheKey = derivedPromptCacheKey !== undefined;
+            const hasConfiguredBetaList =
+              format === 'anthropic' &&
+              Array.isArray(model.anthropicBetas) &&
+              model.anthropicBetas.some((token) => typeof token === 'string' && token.trim().length > 0);
+            const modelRequestsAnthropicBeta =
+              format === 'anthropic' && (hasConfiguredBetaList || model.anthropicCacheTtl === '1h');
+            const skipAnthropicBeta =
+              modelRequestsAnthropicBeta &&
+              (retriedWithoutAnthropicBeta || hasCompatFieldUnsupported(anthropicBetaOptOut, optOutKey));
+            const skipAnthropicCacheTtl =
+              format === 'anthropic' &&
+              model.anthropicCacheTtl === '1h' &&
+              (retriedWithoutCacheTtl || hasCompatFieldUnsupported(anthropicCacheTtlOptOut, optOutKey));
+            const suppressAutoCacheTtlBeta = skipAnthropicCacheTtl || retriedWithoutAnthropicCacheControl;
+            const effectiveCacheTtl: registry.AnthropicCacheTtl | undefined =
+              format === 'anthropic' &&
+              model.anthropicCacheTtl === '1h' &&
+              !skipAnthropicCacheTtl &&
+              !skipAnthropicBeta
+                ? '1h'
+                : undefined;
+            const sentConfiguredAnthropicBeta =
+              format === 'anthropic' &&
+              !skipAnthropicBeta &&
+              (hasConfiguredBetaList || (model.anthropicCacheTtl === '1h' && !suppressAutoCacheTtlBeta));
+            let sentAnthropicCacheTtl = false;
             if (cloudCode) {
               const identity =
                 nonBlankString(originalBody.sessionId) ??
@@ -980,6 +1037,13 @@ export async function runCustomModelRequest(
                   : omitUnsupportedToolImages(prompted, capabilities.supportsImages);
               const body = trimContext(guardedBody, model.contextWindow, outputBudget);
               const effectiveBudgetModel = outputBudget ? { ...model, maxOutputTokens: outputBudget } : model;
+              const translateOptions: registry.TranslateRequestOptions | undefined =
+                format === 'anthropic' && (retriedWithoutAnthropicCacheControl || effectiveCacheTtl)
+                  ? {
+                      ...(retriedWithoutAnthropicCacheControl ? { skipCacheControl: true } : {}),
+                      ...(effectiveCacheTtl ? { cacheTtl: effectiveCacheTtl } : {}),
+                    }
+                  : undefined;
               payload = applyRequestOptions(
                 registry.translateRequest(
                   model.provider,
@@ -987,7 +1051,7 @@ export async function runCustomModelRequest(
                   externalName,
                   format,
                   stateKey,
-                  retriedWithoutAnthropicCacheControl ? { skipCacheControl: true } : undefined,
+                  translateOptions,
                 ) as Record<
                   string,
                   unknown
@@ -1001,6 +1065,8 @@ export async function runCustomModelRequest(
               if (format === 'anthropic' && retriedWithoutAnthropicCacheControl) {
                 payload = stripAnthropicCacheControl(payload);
               }
+              sentAnthropicCacheTtl =
+                format === 'anthropic' && effectiveCacheTtl === '1h' && hasAnthropicCacheControlTtl(payload);
               if (format === 'google') {
                 payload = sanitizeGoogleRequestObject(payload).value;
               }
@@ -1015,7 +1081,33 @@ export async function runCustomModelRequest(
                     );
               url = new URL(target);
               if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Unsupported endpoint protocol');
-              headers = registry.getProviderHeaders(model.provider, cloudCode ? '' : model.apiKey, format, model.apiUrl);
+              const customHeaders = model.customHeaders || {};
+              for (const [key, value] of Object.entries(customHeaders)) {
+                if (/^(host|content-length|connection|transfer-encoding)$/i.test(key))
+                  throw new Error('Reserved HTTP header');
+                if (cloudCode && /^authorization$/i.test(key))
+                  throw new Error('Google pool authorization comes from the selected account');
+                http.validateHeaderName(key);
+                http.validateHeaderValue(key, value);
+              }
+              headers = registry.getProviderHeaders(
+                model.provider,
+                cloudCode ? '' : model.apiKey,
+                format,
+                model.apiUrl,
+                modelRequestsAnthropicBeta
+                  ? {
+                      anthropicBetas: model.anthropicBetas,
+                      anthropicCacheTtl: model.anthropicCacheTtl,
+                      skipAnthropicBeta,
+                      skipAnthropicCacheTtl: suppressAutoCacheTtlBeta,
+                      existingHeaders: customHeaders,
+                    }
+                  : undefined,
+              );
+              if (headers['anthropic-beta'] !== undefined) {
+                http.validateHeaderValue('anthropic-beta', headers['anthropic-beta']);
+              }
               if (accountLease) {
                 url = new URL(googleAccountEndpoint(accountLease.account, model.apiUrl));
                 if (accountLease.account.authMode === 'antigravity' && !accountLease.account.project)
@@ -1047,14 +1139,11 @@ export async function runCustomModelRequest(
                   headers['x-antigravity-conversation-id'] = createHash('sha256').update(identity).digest('hex');
                 }
               }
-              for (const [key, value] of Object.entries(model.customHeaders || {})) {
-                if (/^(host|content-length|connection|transfer-encoding)$/i.test(key))
-                  throw new Error('Reserved HTTP header');
-                if (cloudCode && /^authorization$/i.test(key))
-                  throw new Error('Google pool authorization comes from the selected account');
-                http.validateHeaderName(key);
-                http.validateHeaderValue(key, value);
+              for (const [key, value] of Object.entries(customHeaders)) {
                 const lowerKey = key.toLowerCase();
+                if (lowerKey === 'anthropic-beta' && (sentConfiguredAnthropicBeta || skipAnthropicBeta)) {
+                  continue;
+                }
                 for (const existingKey of Object.keys(headers)) {
                   if (existingKey.toLowerCase() === lowerKey) delete headers[existingKey];
                 }
@@ -1121,16 +1210,34 @@ export async function runCustomModelRequest(
               if (
                 format === 'anthropic' &&
                 status === 400 &&
-                !retriedWithoutAnthropicCacheControl &&
                 !res.headersSent &&
                 !upstreamOutput &&
-                !isOverflowError &&
-                /\bcache_control\b/i.test(errorBody)
+                !isOverflowError
               ) {
-                retriedWithoutAnthropicCacheControl = true;
-                upstream.destroy();
-                iter -= 1;
-                continue;
+                if (
+                  sentConfiguredAnthropicBeta &&
+                  !retriedWithoutAnthropicBeta &&
+                  /\banthropic-beta\b/i.test(errorBody)
+                ) {
+                  retriedWithoutAnthropicBeta = true;
+                  markCompatFieldUnsupported(anthropicBetaOptOut, optOutKey);
+                  upstream.destroy();
+                  iter -= 1;
+                  continue;
+                }
+                if (sentAnthropicCacheTtl && !retriedWithoutCacheTtl && /\bttl\b/i.test(errorBody)) {
+                  retriedWithoutCacheTtl = true;
+                  markCompatFieldUnsupported(anthropicCacheTtlOptOut, optOutKey);
+                  upstream.destroy();
+                  iter -= 1;
+                  continue;
+                }
+                if (!retriedWithoutAnthropicCacheControl && /\bcache_control\b/i.test(errorBody)) {
+                  retriedWithoutAnthropicCacheControl = true;
+                  upstream.destroy();
+                  iter -= 1;
+                  continue;
+                }
               }
               if (
                 (status === 400 || status === 422) &&

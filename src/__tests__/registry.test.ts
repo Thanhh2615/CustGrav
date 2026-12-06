@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { translateToolCallToNative } from '../proxy/translators/utils';
+import { getProviderHeaders } from '../proxy/registry';
 
 // We need to mock electron-log and fs/path before importing the registry
 vi.mock('electron-log', () => ({
@@ -135,5 +136,67 @@ describe('Registry - Provider routing matrix', () => {
       name: 'run_command',
       args: nonStringArgs,
     });
+  });
+});
+
+describe('B4: Registry - opt-in anthropic-beta headers', () => {
+  it('emits NO anthropic-beta header by default or with empty config / 5m TTL', () => {
+    const defaultHeaders = getProviderHeaders('anthropic', 'sk-ant', 'anthropic', 'https://api.anthropic.com');
+    expect(defaultHeaders['anthropic-version']).toBe('2023-06-01');
+    expect(defaultHeaders['x-api-key']).toBe('sk-ant');
+    expect(Object.prototype.hasOwnProperty.call(defaultHeaders, 'anthropic-beta')).toBe(false);
+
+    const fiveMinHeaders = getProviderHeaders('anthropic', 'sk-ant', 'anthropic', 'https://api.anthropic.com', {
+      anthropicBetas: [],
+      anthropicCacheTtl: '5m',
+    });
+    expect(Object.prototype.hasOwnProperty.call(fiveMinHeaders, 'anthropic-beta')).toBe(false);
+  });
+
+  it('merges and deduplicates existing case-insensitive anthropic-beta, anthropicBetas, and auto 1h cache TTL beta', () => {
+    const merged = getProviderHeaders('custom', 'sk-ant', 'anthropic', 'https://proxy.example.com', {
+      existingHeaders: { 'Anthropic-Beta': 'user-beta-1, shared-beta' },
+      anthropicBetas: ['shared-beta', 'interleaved-thinking-2025-05-14', 'shared-beta'],
+      anthropicCacheTtl: '1h',
+    });
+    expect(merged['anthropic-beta']).toBe(
+      'user-beta-1,shared-beta,interleaved-thinking-2025-05-14,extended-cache-ttl-2025-04-11',
+    );
+    expect(Object.prototype.hasOwnProperty.call(merged, 'Anthropic-Beta')).toBe(false);
+
+    const dedupedTtl = getProviderHeaders('anthropic', 'sk-ant', 'anthropic', 'https://api.anthropic.com', {
+      anthropicBetas: ['extended-cache-ttl-2025-04-11', 'other-beta'],
+      anthropicCacheTtl: '1h',
+    });
+    expect(dedupedTtl['anthropic-beta']).toBe('extended-cache-ttl-2025-04-11,other-beta');
+  });
+
+  it('respects skipAnthropicBeta and skipAnthropicCacheTtl opt-out flags and ignores non-Anthropic formats', () => {
+    const skippedBeta = getProviderHeaders('anthropic', 'sk-ant', 'anthropic', 'https://api.anthropic.com', {
+      existingHeaders: { 'Anthropic-Beta': 'user-beta-1' },
+      anthropicBetas: ['interleaved-thinking-2025-05-14'],
+      anthropicCacheTtl: '1h',
+      skipAnthropicBeta: true,
+    });
+    expect(Object.prototype.hasOwnProperty.call(skippedBeta, 'anthropic-beta')).toBe(false);
+
+    const skippedTtl = getProviderHeaders('anthropic', 'sk-ant', 'anthropic', 'https://api.anthropic.com', {
+      anthropicBetas: ['interleaved-thinking-2025-05-14'],
+      anthropicCacheTtl: '1h',
+      skipAnthropicCacheTtl: true,
+    });
+    expect(skippedTtl['anthropic-beta']).toBe('interleaved-thinking-2025-05-14');
+
+    const skippedTtlOnly = getProviderHeaders('anthropic', 'sk-ant', 'anthropic', 'https://api.anthropic.com', {
+      anthropicCacheTtl: '1h',
+      skipAnthropicCacheTtl: true,
+    });
+    expect(Object.prototype.hasOwnProperty.call(skippedTtlOnly, 'anthropic-beta')).toBe(false);
+
+    const openaiHeaders = getProviderHeaders('openai', 'sk-oai', 'openai', 'https://api.openai.com', {
+      anthropicBetas: ['interleaved-thinking-2025-05-14'],
+      anthropicCacheTtl: '1h',
+    });
+    expect(Object.prototype.hasOwnProperty.call(openaiHeaders, 'anthropic-beta')).toBe(false);
   });
 });

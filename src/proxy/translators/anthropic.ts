@@ -43,8 +43,16 @@ import {
   type InlineThinkStreamCursor,
 } from './inlineThink';
 
+export type AnthropicCacheTtl = '5m' | '1h';
+
+export interface AnthropicCacheControl {
+  type: 'ephemeral';
+  ttl?: '1h';
+}
+
 export interface TranslateRequestOptions {
   skipCacheControl?: boolean;
+  cacheTtl?: AnthropicCacheTtl;
 }
 
 // ─── Types ────────────────────────────────────────────────────────────────
@@ -69,7 +77,7 @@ interface AnthropicTool {
   name: string;
   description: string;
   input_schema: Record<string, unknown>;
-  cache_control?: { type: 'ephemeral' };
+  cache_control?: AnthropicCacheControl;
 }
 
 interface GeminiContent {
@@ -142,13 +150,13 @@ export interface AnthropicContentBlock {
   content?: string | AnthropicContentBlock[];
   is_error?: boolean;
   source?: ImageSource | DocumentSource;
-  cache_control?: { type: 'ephemeral' };
+  cache_control?: AnthropicCacheControl;
 }
 
 interface AnthropicSystemBlock {
   type: 'text';
   text: string;
-  cache_control?: { type: 'ephemeral' };
+  cache_control?: AnthropicCacheControl;
 }
 
 export type AnthropicMessageRole = 'user' | 'assistant';
@@ -464,10 +472,15 @@ function mapAssistantParts(
   return blocks;
 }
 
+function buildCacheControl(cacheTtl?: AnthropicCacheTtl): AnthropicCacheControl {
+  return cacheTtl === '1h' ? { type: 'ephemeral', ttl: '1h' } : { type: 'ephemeral' };
+}
+
 function buildAnthropicSystemBlocks(
   staticParts: string[],
   dynamicParts: string[],
   addCacheControl: boolean,
+  cacheTtl?: AnthropicCacheTtl,
 ): AnthropicSystemBlock[] | undefined {
   const blocks: AnthropicSystemBlock[] = [];
   const staticText = staticParts.join('\n\n');
@@ -481,7 +494,7 @@ function buildAnthropicSystemBlocks(
   }
   if (blocks.length === 0) return undefined;
   if (addCacheControl) {
-    blocks[0] = { ...blocks[0], cache_control: { type: 'ephemeral' } };
+    blocks[0] = { ...blocks[0], cache_control: buildCacheControl(cacheTtl) };
   }
   return blocks;
 }
@@ -666,11 +679,13 @@ export function mapGeminiToAnthropic(
   }
 
   const skipCacheControl = options?.skipCacheControl === true;
+  const cacheTtl = options?.cacheTtl;
   let breakpoints = 0;
   const system = buildAnthropicSystemBlocks(
     staticSystemParts,
     dynamicSystemParts,
     !skipCacheControl && breakpoints < MAX_ANTHROPIC_CACHE_BREAKPOINTS,
+    cacheTtl,
   );
   if (system?.[0]?.cache_control) breakpoints += 1;
 
@@ -679,7 +694,7 @@ export function mapGeminiToAnthropic(
     const anthTools = mapGeminiToolsToAnthropic(geminiBody.tools);
     if (anthTools.length > 0) {
       if (!skipCacheControl && breakpoints < MAX_ANTHROPIC_CACHE_BREAKPOINTS) {
-        anthTools[anthTools.length - 1].cache_control = { type: 'ephemeral' };
+        anthTools[anthTools.length - 1].cache_control = buildCacheControl(cacheTtl);
         breakpoints += 1;
       }
       tools = anthTools;
@@ -691,7 +706,7 @@ export function mapGeminiToAnthropic(
       if (sanitizedMessages[i].role !== 'user') continue;
       const blocks = toBlockArray(sanitizedMessages[i].content);
       if (blocks.length > 0) {
-        blocks[blocks.length - 1] = { ...blocks[blocks.length - 1], cache_control: { type: 'ephemeral' } };
+        blocks[blocks.length - 1] = { ...blocks[blocks.length - 1], cache_control: buildCacheControl(cacheTtl) };
         sanitizedMessages[i].content = blocks;
         breakpoints += 1;
         break;

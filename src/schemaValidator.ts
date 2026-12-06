@@ -16,6 +16,8 @@ import { COMPACTION_TOKEN_RESERVE, NATIVE_DEFAULT_CHECKPOINT_THRESHOLD, detectMo
 
 const NORMAL_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
 const COMPACTION_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const;
+const ANTHROPIC_BETA_TOKEN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const MAX_ANTHROPIC_BETAS = 32;
 
 interface ValidationResult {
   valid: boolean;
@@ -275,6 +277,21 @@ export function validateCustomModel(model: unknown): ValidationResult {
         return { valid: false, error: 'customHeaders contains a reserved or invalid header' };
       }
     }
+  }
+  if (m.anthropicBetas !== undefined) {
+    if (
+      !Array.isArray(m.anthropicBetas) ||
+      m.anthropicBetas.length > MAX_ANTHROPIC_BETAS ||
+      m.anthropicBetas.some((token) => typeof token !== 'string' || !ANTHROPIC_BETA_TOKEN_PATTERN.test(token))
+    ) {
+      return {
+        valid: false,
+        error: `anthropicBetas must be an array of up to ${MAX_ANTHROPIC_BETAS} valid header tokens`,
+      };
+    }
+  }
+  if (m.anthropicCacheTtl !== undefined && m.anthropicCacheTtl !== '5m' && m.anthropicCacheTtl !== '1h') {
+    return { valid: false, error: 'anthropicCacheTtl must be 5m or 1h' };
   }
   if (m.extraBody !== undefined) {
     if (!m.extraBody || typeof m.extraBody !== 'object' || Array.isArray(m.extraBody)) return { valid: false, error: 'extraBody must be an object' };
