@@ -402,7 +402,7 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
         if (source.supportsThinking === false)
             throw new Error('This model is configured without reasoning support');
         const names = new Set(store.list().map((model) => model.name));
-        const format = (0, providers_1.resolveApiFormat)(source.provider, source.apiFormat);
+        const format = (0, providers_1.resolveApiFormat)(source.provider, (0, providers_1.isApiFormat)(source.apiFormat) ? source.apiFormat : undefined);
         const declared = Array.isArray(source.supportedReasoningEfforts)
             ? source.supportedReasoningEfforts.filter((effort) => typeof effort === 'string')
             : undefined;
@@ -434,7 +434,7 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
                 displayName: `${source.displayName || source.externalModelName || source.name} (${effort})`,
                 reasoningEffort: !declared || declared.includes(effort) ? effort : undefined,
             };
-            if (format !== 'openai') {
+            if (format !== 'openai' && format !== 'openai-responses') {
                 const budget = EFFORT_BUDGETS[effort] ?? 4096;
                 const fallbackMaxOutput = source.contextWindow
                     ? Math.max(1, Math.min(16384, Math.floor(Number(source.contextWindow) / 2)))

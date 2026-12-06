@@ -1,12 +1,17 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.OPENCODE_USER_AGENT = exports.PROVIDERS = void 0;
+exports.OPENCODE_USER_AGENT = exports.PROVIDERS = exports.VALID_API_FORMATS = void 0;
+exports.isApiFormat = isApiFormat;
 exports.getProvider = getProvider;
 exports.isOpencodeProvider = isOpencodeProvider;
 exports.isOpencodeEndpoint = isOpencodeEndpoint;
 exports.describeOpencodeAccessError = describeOpencodeAccessError;
 exports.workersAiAccountPath = workersAiAccountPath;
 exports.resolveApiFormat = resolveApiFormat;
+exports.VALID_API_FORMATS = ['openai', 'openai-responses', 'anthropic', 'google'];
+function isApiFormat(value) {
+    return typeof value === 'string' && exports.VALID_API_FORMATS.includes(value);
+}
 const preset = (id, label, defaultUrl, apiFormat = 'openai', keyRequired = true) => ({ id, label, defaultUrl, apiFormat, keyRequired });
 exports.PROVIDERS = [
     preset('openai', 'OpenAI', 'https://api.openai.com/v1/chat/completions'),

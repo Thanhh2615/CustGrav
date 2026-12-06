@@ -121,9 +121,7 @@ function buildCustomModelCatalogEntries(models, identities) {
             continue;
         seen.add(model.name);
         const identity = byName.get(model.name);
-        const rawFormat = model.apiFormat === 'openai' || model.apiFormat === 'anthropic' || model.apiFormat === 'google'
-            ? model.apiFormat
-            : undefined;
+        const rawFormat = (0, providers_1.isApiFormat)(model.apiFormat) ? model.apiFormat : undefined;
         const externalModelName = typeof model.externalModelName === 'string' && model.externalModelName.trim()
             ? model.externalModelName.trim()
             : model.name.replace(/^models\//, '');

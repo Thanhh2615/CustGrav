@@ -14,7 +14,16 @@ import {
   syncCustomModelCatalogFromDisk,
 } from './modelStore';
 import type { CustomModelPricing } from './modelCatalogManifest';
-import { PROVIDERS, getProvider, resolveApiFormat, workersAiAccountPath, isOpencodeEndpoint, OPENCODE_USER_AGENT } from './providers';
+import {
+  PROVIDERS,
+  getProvider,
+  isApiFormat,
+  resolveApiFormat,
+  workersAiAccountPath,
+  isOpencodeEndpoint,
+  OPENCODE_USER_AGENT,
+  type ApiFormat,
+} from './providers';
 import { loginGoogleAccount, GoogleLoginOptions } from './googleOAuth';
 import { prepareGoogleAccount } from './googleOnboarding';
 import { runGenerationProbe, runToolCallingProbe, type ToolProbeOptions } from './generationProbe';
@@ -36,7 +45,7 @@ export interface ProbeParams {
   provider: string;
   apiUrl: string;
   apiKey?: string;
-  apiFormat?: 'openai' | 'anthropic' | 'google';
+  apiFormat?: ApiFormat;
   externalModelName?: string;
   allowUnauthorized?: boolean;
   customHeaders?: Record<string, string>;
@@ -494,7 +503,7 @@ export function createModelManager(
     if (!source) throw new Error('Original model no longer exists');
     if (source.supportsThinking === false) throw new Error('This model is configured without reasoning support');
     const names = new Set(store.list().map((model) => model.name));
-    const format = resolveApiFormat(source.provider, source.apiFormat as ProbeParams['apiFormat']);
+    const format = resolveApiFormat(source.provider, isApiFormat(source.apiFormat) ? source.apiFormat : undefined);
     const declared = Array.isArray(source.supportedReasoningEfforts)
       ? source.supportedReasoningEfforts.filter((effort): effort is string => typeof effort === 'string')
       : undefined;
@@ -527,7 +536,7 @@ export function createModelManager(
         displayName: `${source.displayName || source.externalModelName || source.name} (${effort})`,
         reasoningEffort: !declared || declared.includes(effort) ? effort : undefined,
       };
-      if (format !== 'openai') {
+      if (format !== 'openai' && format !== 'openai-responses') {
         const budget = EFFORT_BUDGETS[effort] ?? 4096;
         const fallbackMaxOutput = source.contextWindow
           ? Math.max(1, Math.min(16384, Math.floor(Number(source.contextWindow) / 2)))

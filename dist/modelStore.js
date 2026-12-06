@@ -450,8 +450,10 @@ class ModelStore {
         const models = this.read();
         const index = models.findIndex((model) => model.name === target.name);
         const model = models[index];
-        const format = model ? (0, providers_1.resolveApiFormat)(model.provider, model.apiFormat) : undefined;
-        const supportedFormat = format === 'openai' || format === 'anthropic' || format === 'google';
+        const format = model
+            ? (0, providers_1.resolveApiFormat)(model.provider, (0, providers_1.isApiFormat)(model.apiFormat) ? model.apiFormat : undefined)
+            : undefined;
+        const supportedFormat = (0, providers_1.isApiFormat)(format);
         if (!model ||
             model.enabled === false ||
             model.supportsThinking === false ||

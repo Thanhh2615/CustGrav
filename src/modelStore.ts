@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { validateCustomModel } from './schemaValidator';
-import { resolveApiFormat, type ApiFormat } from './providers';
+import { isApiFormat, resolveApiFormat } from './providers';
 import { allocateModelIdentities, readModelIdentitiesSnapshot } from './modelIdentity';
 import {
   acquireFileLockAsync,
@@ -436,8 +436,10 @@ export class ModelStore {
     const models = this.read();
     const index = models.findIndex((model) => model.name === target.name);
     const model = models[index];
-    const format = model ? resolveApiFormat(model.provider, model.apiFormat as ApiFormat | undefined) : undefined;
-    const supportedFormat = format === 'openai' || format === 'anthropic' || format === 'google';
+    const format = model
+      ? resolveApiFormat(model.provider, isApiFormat(model.apiFormat) ? model.apiFormat : undefined)
+      : undefined;
+    const supportedFormat = isApiFormat(format);
     if (
       !model ||
       model.enabled === false ||

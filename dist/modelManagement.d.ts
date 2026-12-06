@@ -1,5 +1,6 @@
 import { ModelStore, ModelEntry, ReasoningEffortTarget, SecretCodec } from './modelStore';
 import type { CustomModelPricing } from './modelCatalogManifest';
+import { type ApiFormat } from './providers';
 import { loginGoogleAccount, GoogleLoginOptions } from './googleOAuth';
 import { prepareGoogleAccount } from './googleOnboarding';
 import { type ToolProbeOptions } from './generationProbe';
@@ -9,7 +10,7 @@ export interface ProbeParams {
     provider: string;
     apiUrl: string;
     apiKey?: string;
-    apiFormat?: 'openai' | 'anthropic' | 'google';
+    apiFormat?: ApiFormat;
     externalModelName?: string;
     allowUnauthorized?: boolean;
     customHeaders?: Record<string, string>;

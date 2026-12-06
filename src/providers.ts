@@ -1,5 +1,10 @@
 /** Shared provider presets. Existing saved models retain their historical wire format. */
 export type ApiFormat = 'openai' | 'openai-responses' | 'anthropic' | 'google';
+export const VALID_API_FORMATS: readonly ApiFormat[] = ['openai', 'openai-responses', 'anthropic', 'google'];
+
+export function isApiFormat(value: unknown): value is ApiFormat {
+  return typeof value === 'string' && (VALID_API_FORMATS as readonly string[]).includes(value);
+}
 export interface ProviderPreset {
   id: string;
   label: string;

@@ -1867,4 +1867,44 @@ describe('parity fixes: store, schemaValidator, discovery, effort variants & for
     expect(created.map((m) => m.reasoningEffort)).toEqual(['minimal', 'low', 'medium', 'high']);
     expect(created.every((m) => Number(m.maxOutputTokens) < 16384)).toBe(true);
   });
+
+  it('does not assign Anthropic/Google thinkingBudget for openai-responses models in createEffortVariants and createEffortVariantsAsync', async () => {
+    const { manager } = setup();
+    manager.saveModel({
+      ...entry,
+      name: 'models/o3-responses',
+      provider: 'openai',
+      apiFormat: 'openai-responses',
+      apiUrl: 'https://api.openai.com/v1/responses',
+      externalModelName: 'o3',
+      supportsThinking: true,
+      supportedReasoningEfforts: ['low', 'high'],
+    });
+    expect(manager.createEffortVariants('models/o3-responses')).toEqual({ success: true, count: 2 });
+    const syncVariants = manager.store
+      .read()
+      .filter((m) => m.name.startsWith('models/o3-responses-') && !m.name.startsWith('models/o3-responses-async'));
+    expect(syncVariants).toHaveLength(2);
+    expect(syncVariants.every((m) => m.thinkingBudget === undefined)).toBe(true);
+    expect(syncVariants.every((m) => m.apiFormat === 'openai-responses')).toBe(true);
+
+    manager.saveModel({
+      ...entry,
+      name: 'models/o3-responses-async',
+      provider: 'openai',
+      apiFormat: 'openai-responses',
+      apiUrl: 'https://api.openai.com/v1/responses',
+      externalModelName: 'o3',
+      supportsThinking: true,
+      supportedReasoningEfforts: ['low', 'medium'],
+    });
+    await expect(manager.createEffortVariantsAsync('models/o3-responses-async')).resolves.toEqual({
+      success: true,
+      count: 2,
+    });
+    const asyncVariants = manager.store.read().filter((m) => m.name.startsWith('models/o3-responses-async-'));
+    expect(asyncVariants).toHaveLength(2);
+    expect(asyncVariants.every((m) => m.thinkingBudget === undefined)).toBe(true);
+    expect(asyncVariants.every((m) => m.apiFormat === 'openai-responses')).toBe(true);
+  });
 });

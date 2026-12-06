@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { resolveApiFormat, type ApiFormat } from './providers';
+import { isApiFormat, resolveApiFormat, type ApiFormat } from './providers';
 import { catalogModelSlug } from './proxy/modelCatalog';
 import { readModelIdentitiesSnapshot, type ModelIdentity } from './modelIdentity';
 
@@ -137,10 +137,7 @@ export function buildCustomModelCatalogEntries(
     if (seen.has(model.name)) continue;
     seen.add(model.name);
     const identity = byName.get(model.name);
-    const rawFormat =
-      model.apiFormat === 'openai' || model.apiFormat === 'anthropic' || model.apiFormat === 'google'
-        ? model.apiFormat
-        : undefined;
+    const rawFormat = isApiFormat(model.apiFormat) ? model.apiFormat : undefined;
     const externalModelName =
       typeof model.externalModelName === 'string' && model.externalModelName.trim()
         ? model.externalModelName.trim()
