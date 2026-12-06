@@ -49,8 +49,37 @@ Organize your summary into the following sections:
 6. Current Work and Next Steps
 
 Do not call any tools. You must respond directly with the summary without calling any tools or attempting further investigation.`;
+// Authentic 7-section template from Antigravity Standalone 2.38.0 language_server.exe
+// (inserts 4. **Errors & Fixes** and renumbers sections 5..7).
+const standalone238SummaryPrompt = `You have been working on the task described above but have not yet completed
+it. Write a continuation summary that will allow you (or another instance of
+yourself) to resume work efficiently in a future context window where the
+full conversation history will NOT be available—only this summary.
+
+This summary is all that will be available to you going forward in the future
+context window. Do not call any tools, simply just provide the summary based on
+the information available in the current context window.
+
+Your summary must be structured, concise, and actionable. Optimize for enabling immediate resumption with zero redundant work.
+
+Include the following sections:
+
+1. **Task Overview**
+2. **Progress**
+3. **Key Findings**
+4. **Errors & Fixes**
+5. **Active Context**
+6. **Next Steps**
+7. **Commitments & Constraints**
+
+Wrap your response in <summary></summary> tags.`;
 const nativeTemplates = [
   { name: 'binary continuation', prompt: nativeSummaryPrompt, lastSection: '6. **Commitments & Constraints**' },
+  {
+    name: 'standalone 2.38.0 7-section continuation',
+    prompt: standalone238SummaryPrompt,
+    lastSection: '7. **Commitments & Constraints**',
+  },
   { name: 'live session checkpoint', prompt: liveSessionSummaryPrompt, lastSection: '6. Current Work and Next Steps' },
 ];
 function body(text = nativeSummaryPrompt): GeminiBody {
@@ -99,6 +128,19 @@ describe('native IDE compaction recognition', () => {
     ]),
     liveSessionSummaryPrompt.replace('Do not call any tools.', ''),
     liveSessionSummaryPrompt.replace('Another agent will read ONLY this summary to continue the work.', ''),
+    standalone238SummaryPrompt.replace('4. **Errors & Fixes**\n', ''),
+    standalone238SummaryPrompt.replace(
+      '3. **Key Findings**\n4. **Errors & Fixes**',
+      '4. **Errors & Fixes**\n3. **Key Findings**',
+    ),
+    nativeSummaryPrompt.replace(
+      '4. **Active Context**\n5. **Next Steps**',
+      '5. **Next Steps**\n4. **Active Context**',
+    ),
+    liveSessionSummaryPrompt.replace(
+      '2. User Knowledge\n3. Work Accomplished',
+      '3. Work Accomplished\n2. User Knowledge',
+    ),
   ])('does not change ordinary or quoted requests: %s', (prompt) => {
     expect(isAntigravityCompactionRequest(body(prompt))).toBe(false);
   });

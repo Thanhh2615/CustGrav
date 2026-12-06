@@ -56,9 +56,53 @@ export function appendModelSystemPrompt(body: GeminiBody, systemPrompt: string |
   return { ...body, systemInstruction: { ...instruction, parts: [...parts, { text }] } };
 }
 
+const CONTINUATION_TEMPLATE_PREFIX =
+  'You have been working on the task described above but have not yet completed it. Write a continuation summary that will allow you (or another instance of yourself) to resume work efficiently in a future context window where the full conversation history will NOT be available';
+const CONTINUATION_TEMPLATE_INFIX =
+  'Do not call any tools, simply just provide the summary based on the information available in the current context window.';
+const CONTINUATION_TEMPLATE_SUFFIX = 'Wrap your response in <summary></summary> tags.';
+
+const CONTINUATION_6_SECTION_MARKERS = [
+  '1. **Task Overview**',
+  '2. **Progress**',
+  '3. **Key Findings**',
+  '4. **Active Context**',
+  '5. **Next Steps**',
+  '6. **Commitments & Constraints**',
+] as const;
+
+const CONTINUATION_7_SECTION_MARKERS = [
+  '1. **Task Overview**',
+  '2. **Progress**',
+  '3. **Key Findings**',
+  '4. **Errors & Fixes**',
+  '5. **Active Context**',
+  '6. **Next Steps**',
+  '7. **Commitments & Constraints**',
+] as const;
+
+const SESSION_SUMMARY_MARKERS = [
+  '1. Outstanding User Requests',
+  '2. User Knowledge',
+  '3. Work Accomplished',
+  '4. Model Knowledge',
+  '5. Files and Code',
+  '6. Current Work and Next Steps',
+] as const;
+
+function hasOrderedMarkers(text: string, markers: readonly string[]): boolean {
+  let cursor = 0;
+  for (const marker of markers) {
+    const index = text.indexOf(marker, cursor);
+    if (index === -1) return false;
+    cursor = index + marker.length;
+  }
+  return true;
+}
+
 /**
- * Fingerprints from the verified Antigravity IDE 2.5.5 language-server binary
- * and its observed live checkpoint request.
+ * Fingerprints from the verified Antigravity IDE 2.5.5 / Standalone 2.38.0
+ * language-server binaries and observed live checkpoint requests.
  * Only the final plain user turn can trigger it; quoted prompts, history, tool
  * output, and ordinary requests to summarize must retain the normal effort.
  */
@@ -72,37 +116,20 @@ export function isAntigravityCompactionRequest(body: GeminiBody): boolean {
     .join('\n')
     .replace(/\s+/g, ' ')
     .trim();
-  const legacyTemplate =
-    text.startsWith(
-      'You have been working on the task described above but have not yet completed it. Write a continuation summary that will allow you (or another instance of yourself) to resume work efficiently in a future context window where the full conversation history will NOT be available',
-    ) &&
-    text.includes(
-      'Do not call any tools, simply just provide the summary based on the information available in the current context window.',
-    ) &&
-    [
-      '1. **Task Overview**',
-      '2. **Progress**',
-      '3. **Key Findings**',
-      '4. **Active Context**',
-      '5. **Next Steps**',
-      '6. **Commitments & Constraints**',
-    ].every((section) => text.includes(section)) &&
-    text.endsWith('Wrap your response in <summary></summary> tags.');
-  const sessionTemplate =
+  const isContinuationTemplate =
+    text.startsWith(CONTINUATION_TEMPLATE_PREFIX) &&
+    text.includes(CONTINUATION_TEMPLATE_INFIX) &&
+    text.endsWith(CONTINUATION_TEMPLATE_SUFFIX) &&
+    (hasOrderedMarkers(text, CONTINUATION_7_SECTION_MARKERS) ||
+      hasOrderedMarkers(text, CONTINUATION_6_SECTION_MARKERS));
+  const isSessionTemplate =
     text.startsWith('Your main task now is to generate a continuation summary of this session.') &&
     text.includes('Another agent will read ONLY this summary to continue the work.') &&
-    [
-      '1. Outstanding User Requests',
-      '2. User Knowledge',
-      '3. Work Accomplished',
-      '4. Model Knowledge',
-      '5. Files and Code',
-      '6. Current Work and Next Steps',
-    ].every((section) => text.includes(section)) &&
+    hasOrderedMarkers(text, SESSION_SUMMARY_MARKERS) &&
     text.endsWith(
       'Do not call any tools. You must respond directly with the summary without calling any tools or attempting further investigation.',
     );
-  return legacyTemplate || sessionTemplate;
+  return isContinuationTemplate || isSessionTemplate;
 }
 
 function stripCompetingReasoningKnobs(result: Record<string, unknown>): Record<string, unknown> {
