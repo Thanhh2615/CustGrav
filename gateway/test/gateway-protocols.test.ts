@@ -124,6 +124,159 @@ test('R4: handleResponsesEvent throws on terminal errors', () => {
   assert.throws(() => handleResponsesEvent({ type: 'error', message: 'bad' }), /bad/);
 });
 
+test('R4b: handleResponsesEvent emits terminal done and normalized usage on response.completed and response.incomplete', () => {
+  const completed = handleResponsesEvent({
+    type: 'response.completed',
+    response: {
+      status: 'completed',
+      usage: {
+        input_tokens: 532,
+        output_tokens: 10,
+        output_tokens_details: { reasoning_tokens: 4 },
+        input_tokens_details: { cached_tokens: 100 },
+        total_tokens: 542,
+      },
+    },
+  });
+  assert.deepEqual(completed, [
+    {
+      type: 'done',
+      finishReason: 'STOP',
+      usage: {
+        inputTokens: 532,
+        outputTokens: 6,
+        thoughtTokens: 4,
+        cachedTokens: 100,
+        totalTokens: 542,
+      },
+    },
+  ]);
+
+  const incompleteMax = handleResponsesEvent({
+    type: 'response.incomplete',
+    response: {
+      status: 'incomplete',
+      incomplete_details: { reason: 'max_output_tokens' },
+      usage: {
+        input_tokens: 100,
+        output_tokens: 50,
+        output_tokens_details: { reasoning_tokens: 20 },
+      },
+    },
+  });
+  assert.deepEqual(incompleteMax, [
+    {
+      type: 'done',
+      finishReason: 'MAX_TOKENS',
+      usage: {
+        inputTokens: 100,
+        outputTokens: 30,
+        thoughtTokens: 20,
+        totalTokens: 150,
+      },
+    },
+  ]);
+
+  const incompleteOther = handleResponsesEvent({
+    type: 'response.incomplete',
+    response: {
+      status: 'incomplete',
+      incomplete_details: { reason: 'content_filter' },
+    },
+  });
+  assert.deepEqual(incompleteOther, [{ type: 'done', finishReason: 'STOP' }]);
+});
+
+test('R4c: GatewayResponsesAdapter.stream emits terminal done and usage on response.completed and response.incomplete (gw_04)', async () => {
+  let payload = '';
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(payload);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const { port } = addr;
+  const adapter = new GatewayResponsesAdapter(`http://127.0.0.1:${port}/v1`, 'test-key', 'opencode');
+  try {
+    payload =
+      'event: response.output_text.delta\n' +
+      `data: ${JSON.stringify({ type: 'response.output_text.delta', delta: '221' })}\n\n` +
+      'event: response.completed\n' +
+      `data: ${JSON.stringify({
+        type: 'response.completed',
+        response: {
+          status: 'completed',
+          usage: {
+            input_tokens: 532,
+            output_tokens: 10,
+            output_tokens_details: { reasoning_tokens: 4 },
+            input_tokens_details: { cached_tokens: 100 },
+            total_tokens: 542,
+          },
+        },
+      })}\n\n` +
+      `data: ${JSON.stringify({ type: 'response.output_text.delta', delta: 'after-terminal' })}\n\n`;
+    const completedChunks = [];
+    for await (const chunk of adapter.stream('gpt-5', [{ role: 'user', content: '13*17' }])) {
+      completedChunks.push(chunk);
+    }
+    assert.deepEqual(completedChunks, [
+      { type: 'text', content: '221' },
+      {
+        type: 'done',
+        finishReason: 'STOP',
+        usage: {
+          inputTokens: 532,
+          outputTokens: 6,
+          thoughtTokens: 4,
+          cachedTokens: 100,
+          totalTokens: 542,
+        },
+      },
+    ]);
+
+    // Also verify response.incomplete without trailing newline and without space after data:
+    payload =
+      `data:${JSON.stringify({ type: 'response.output_text.delta', delta: 'cut' })}\n\n` +
+      `data:${JSON.stringify({
+        type: 'response.incomplete',
+        response: {
+          status: 'incomplete',
+          incomplete_details: { reason: 'max_output_tokens' },
+          usage: {
+            input_tokens: 532,
+            output_tokens: 10,
+            output_tokens_details: { reasoning_tokens: 4 },
+            input_tokens_details: { cached_tokens: 100 },
+            total_tokens: 542,
+          },
+        },
+      })}`;
+    const incompleteChunks = [];
+    for await (const chunk of adapter.stream('gpt-5', [{ role: 'user', content: 'long' }])) {
+      incompleteChunks.push(chunk);
+    }
+    assert.deepEqual(incompleteChunks, [
+      { type: 'text', content: 'cut' },
+      {
+        type: 'done',
+        finishReason: 'MAX_TOKENS',
+        usage: {
+          inputTokens: 532,
+          outputTokens: 6,
+          thoughtTokens: 4,
+          cachedTokens: 100,
+          totalTokens: 542,
+        },
+      },
+    ]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test('R5: responsesObjectToChunks walks non-streaming output', () => {
   const chunks = responsesObjectToChunks({
     output: [

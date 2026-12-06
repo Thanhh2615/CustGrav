@@ -9,7 +9,7 @@ import { getEffortForModel } from '../reasoning-effort.js';
 
 import { randomUUID } from 'crypto';
 import type { OpenAIMessage } from '../mapper.js';
-import type { StreamChunk, ModelAdapter } from './types.js';
+import type { StreamChunk, StreamUsage, ModelAdapter } from './types.js';
 import { poolFetch } from '../http-pool.js';
 import { logger } from '../logger.js';
 import { parseToolArgs } from '../utils/parse-tool-args.js';
@@ -117,6 +117,51 @@ export function createResponsesStreamState(): ResponsesStreamState {
   return { toolArgs: new Map(), toolNames: new Map() };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function safeTokenCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
+}
+
+function extractResponsesUsage(raw: unknown): StreamUsage | undefined {
+  if (!isRecord(raw)) return undefined;
+  const usage: StreamUsage = {};
+  let hasAny = false;
+  const input = safeTokenCount(raw.input_tokens);
+  if (input !== undefined) {
+    usage.inputTokens = input;
+    hasAny = true;
+  }
+  const rawOutput = safeTokenCount(raw.output_tokens);
+  const inputDetails = isRecord(raw.input_tokens_details) ? raw.input_tokens_details : undefined;
+  const outputDetails = isRecord(raw.output_tokens_details) ? raw.output_tokens_details : undefined;
+  const cached = safeTokenCount(inputDetails?.cached_tokens) ?? safeTokenCount(raw.cached_tokens);
+  if (cached !== undefined) {
+    usage.cachedTokens = cached;
+    hasAny = true;
+  }
+  const thought = safeTokenCount(outputDetails?.reasoning_tokens) ?? safeTokenCount(raw.reasoning_tokens);
+  if (thought !== undefined) {
+    usage.thoughtTokens = thought;
+    hasAny = true;
+  }
+  if (rawOutput !== undefined) {
+    usage.outputTokens = thought !== undefined ? Math.max(0, rawOutput - thought) : rawOutput;
+    hasAny = true;
+  }
+  const total = safeTokenCount(raw.total_tokens);
+  if (total !== undefined) {
+    usage.totalTokens = total;
+    hasAny = true;
+  } else if (usage.inputTokens !== undefined && usage.outputTokens !== undefined) {
+    usage.totalTokens = usage.inputTokens + usage.outputTokens + (thought ?? 0);
+    hasAny = true;
+  }
+  return hasAny ? usage : undefined;
+}
+
 function streamItemKey(event: any): string {
   return String(event?.output_index ?? event?.item_id ?? event?.item?.id ?? '');
 }
@@ -165,6 +210,18 @@ export function handleResponsesEvent(
         ];
       }
       return [];
+    }
+    case 'response.completed':
+    case 'response.incomplete': {
+      const responseObj = isRecord(event.response) ? event.response : undefined;
+      const incompleteDetails = isRecord(responseObj?.incomplete_details)
+        ? responseObj.incomplete_details
+        : undefined;
+      const isIncomplete = event.type === 'response.incomplete' || responseObj?.status === 'incomplete';
+      const finishReason =
+        isIncomplete && incompleteDetails?.reason === 'max_output_tokens' ? 'MAX_TOKENS' : 'STOP';
+      const usage = extractResponsesUsage(responseObj?.usage ?? event.usage);
+      return [{ type: 'done', finishReason, ...(usage ? { usage } : {}) }];
     }
     case 'response.failed': {
       const msg = event.response?.error?.message || 'response failed';
@@ -267,10 +324,24 @@ export class GatewayResponsesAdapter implements ModelAdapter {
       return;
     }
 
-    const reader = response.body!.getReader();
+    if (!response.body) return;
+    const reader = response.body.getReader();
     const decoder = new TextDecoder();
     const streamState = createResponsesStreamState();
     let buffer = '';
+    const processLine = (rawLine: string): { chunks: StreamChunk[]; stop: boolean } => {
+      const trimmed = rawLine.trim();
+      if (!trimmed.startsWith('data:')) return { chunks: [], stop: false };
+      const data = trimmed.slice(5).trim();
+      if (!data) return { chunks: [], stop: false };
+      if (data === '[DONE]') return { chunks: [], stop: true };
+      let event: unknown;
+      try { event = JSON.parse(data); } catch { return { chunks: [], stop: false }; }
+      const chunks = handleResponsesEvent(event, streamState);
+      const eventType = isRecord(event) ? event.type : undefined;
+      const stop = eventType === 'response.completed' || eventType === 'response.incomplete';
+      return { chunks, stop };
+    };
     try {
       while (true) {
         const { done, value } = await reader.read();
@@ -279,14 +350,17 @@ export class GatewayResponsesAdapter implements ModelAdapter {
         const lines = buffer.split('\n');
         buffer = lines.pop() || '';
         for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith('data: ')) continue;
-          const data = trimmed.slice(6).trim();
-          if (data === '[DONE]') return;
-          let event: any;
-          try { event = JSON.parse(data); } catch { continue; }
-          if (event.type === 'response.completed' || event.type === 'response.incomplete') return;
-          for (const chunk of handleResponsesEvent(event, streamState)) yield chunk;
+          const { chunks, stop } = processLine(line);
+          for (const chunk of chunks) yield chunk;
+          if (stop) return;
+        }
+      }
+      const tail = buffer + decoder.decode();
+      if (tail.trim()) {
+        for (const line of tail.split('\n')) {
+          const { chunks, stop } = processLine(line);
+          for (const chunk of chunks) yield chunk;
+          if (stop) return;
         }
       }
     } finally {
