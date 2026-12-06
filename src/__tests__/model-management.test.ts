@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import * as http from 'node:http';
 import { AddressInfo } from 'node:net';
 import { ModelStore, isMaskedSecret, normalizeModelConfig } from '../modelStore';
-import { createModelManager, modelListUrl, requestJson } from '../modelManagement';
+import { createModelManager, modelListUrl, parseModels, requestJson } from '../modelManagement';
 import { validateCustomModel } from '../schemaValidator';
 import { resolveApiFormat } from '../providers';
 import { GoogleLoginOptions } from '../googleOAuth';
@@ -1992,5 +1992,71 @@ describe('parity fixes: store, schemaValidator, discovery, effort variants & for
     expect(asyncVariants).toHaveLength(2);
     expect(asyncVariants.every((m) => m.thinkingBudget === undefined)).toBe(true);
     expect(asyncVariants.every((m) => m.apiFormat === 'openai-responses')).toBe(true);
+  });
+
+  it('extracts optional supportsPdf from file_input and PDF input modalities while leaving unspecified models undefined', async () => {
+    const payload = {
+      data: [
+        { id: 'c2a/claude-sonnet-5-5', file_input: false },
+        { id: 'c2a/claude-with-file', file_input: true },
+        { id: 'modality-pdf', input_modalities: ['text', 'image', 'pdf'] },
+        { id: 'modality-mime-pdf', architecture: { input_modalities: ['Text', 'Application/PDF'] } },
+        { id: 'override-false', file_input: false, input_modalities: ['text', 'pdf'] },
+        { id: 'explicit-false', supportsPdf: false, file_input: true },
+        { id: 'vision-only', input_modalities: ['text', 'image'] },
+        { id: 'plain-model' },
+      ],
+    };
+    const parsed = parseModels(payload, 'custom');
+    expect(parsed.map((model) => [model.id, model.supportsPdf])).toEqual([
+      ['c2a/claude-sonnet-5-5', false],
+      ['c2a/claude-with-file', true],
+      ['modality-pdf', true],
+      ['modality-mime-pdf', true],
+      ['override-false', false],
+      ['explicit-false', false],
+      ['vision-only', undefined],
+      ['plain-model', undefined],
+    ]);
+    expect('supportsPdf' in parsed[6]).toBe(false);
+    expect('supportsPdf' in parsed[7]).toBe(false);
+
+    const url = await server((_req, res) => {
+      res.end(JSON.stringify(payload));
+    });
+    const { manager } = setup();
+    const { models } = await manager.discoverModels({ provider: 'custom', apiUrl: `${url}/v1`, apiKey: 'k' });
+    expect(models.find((model) => model.id === 'c2a/claude-sonnet-5-5')?.supportsPdf).toBe(false);
+    expect(models.find((model) => model.id === 'modality-pdf')?.supportsPdf).toBe(true);
+  });
+
+  it('validates optional boolean supportsPdf on custom model configurations and rejects non-boolean values', () => {
+    expect(validateCustomModel({ ...entry }).valid).toBe(true);
+    expect(validateCustomModel({ ...entry, supportsPdf: true }).valid).toBe(true);
+    expect(validateCustomModel({ ...entry, supportsPdf: false }).valid).toBe(true);
+    for (const badValue of ['true', 'false', 1, 0, null, {}]) {
+      const result = validateCustomModel({ ...entry, supportsPdf: badValue });
+      expect(result.valid, `supportsPdf=${String(badValue)}`).toBe(false);
+      expect(result.error).toContain('supportsPdf must be a boolean');
+    }
+  });
+
+  it('preserves explicit supportsPdf metadata when importing gateway models', async () => {
+    const url = await server((_req, res) => {
+      res.end(
+        JSON.stringify({
+          models: [
+            {
+              name: 'models/no-pdf-alias',
+              displayName: 'No PDF Alias',
+              file_input: false,
+            },
+          ],
+        }),
+      );
+    });
+    const { manager } = setup();
+    await manager.importGatewayModels({ url, token: 'gateway-secret', dashboardUrl: url });
+    expect(manager.store.list()[0]?.supportsPdf).toBe(false);
   });
 });

@@ -66,6 +66,7 @@ export interface DiscoveredModel {
   maxOutputTokens?: number;
   supportsVision?: boolean;
   supportsThinking?: boolean;
+  supportsPdf?: boolean;
   pricing?: CustomModelPricing;
 }
 
@@ -238,7 +239,7 @@ const positiveLimit = (...values: unknown[]): number | undefined =>
       typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 1_000_000_000,
   );
 
-function parseModels(data: unknown, provider?: string): DiscoveredModel[] {
+export function parseModels(data: unknown, provider?: string): DiscoveredModel[] {
   if (!data || typeof data !== 'object') throw new Error('Provider did not return a JSON model list');
   const root = data as {
     data?: unknown;
@@ -307,12 +308,28 @@ function parseModels(data: unknown, provider?: string): DiscoveredModel[] {
         item.max_tokens,
         item.maxTokens,
       );
+      const inputModalities = [
+        item.input_modalities,
+        item.architecture?.input_modalities,
+        item.inference_metadata?.request_modality,
+      ].find(Array.isArray);
       const supportsVision =
         typeof item.supportsVision === 'boolean'
           ? item.supportsVision
-          : [item.input_modalities, item.architecture?.input_modalities, item.inference_metadata?.request_modality]
-              .find(Array.isArray)
-              ?.some((value: unknown) => typeof value === 'string' && value.toLowerCase() === 'image');
+          : inputModalities?.some((value: unknown) => typeof value === 'string' && value.toLowerCase() === 'image');
+      const hasPdfModality = inputModalities?.some((value: unknown) => {
+        if (typeof value !== 'string') return false;
+        const normalized = value.trim().toLowerCase();
+        return normalized === 'pdf' || normalized === 'application/pdf';
+      });
+      const supportsPdf =
+        typeof item.supportsPdf === 'boolean'
+          ? item.supportsPdf
+          : typeof item.file_input === 'boolean'
+            ? item.file_input
+            : hasPdfModality
+              ? true
+              : undefined;
       const supportsThinking =
         typeof item.supportsThinking === 'boolean'
           ? item.supportsThinking
@@ -331,6 +348,7 @@ function parseModels(data: unknown, provider?: string): DiscoveredModel[] {
         ...(maxOutputTokens ? { maxOutputTokens } : {}),
         ...(supportsVision !== undefined ? { supportsVision } : {}),
         ...(supportsThinking !== undefined ? { supportsThinking } : {}),
+        ...(supportsPdf !== undefined ? { supportsPdf } : {}),
         ...(pricing ? { pricing } : {}),
       };
     })
@@ -1248,6 +1266,7 @@ export function createModelManager(
         contextWindow: model.contextWindow ?? 128000,
         supportsVision: model.supportsVision ?? false,
         supportsThinking: model.supportsThinking ?? false,
+        ...(model.supportsPdf !== undefined ? { supportsPdf: model.supportsPdf } : {}),
         ...(model.maxOutputTokens ? { maxOutputTokens: model.maxOutputTokens } : {}),
         apiUrl: `${connection.url}/v1beta`,
         apiKey: connection.token,

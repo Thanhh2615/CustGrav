@@ -6,6 +6,7 @@ import type { ApiFormat } from '../providers';
 import type { ModelIdentity } from '../modelIdentity';
 import {
   detectModelCapabilities,
+  isAdaptiveAnthropicModelName,
   nativeCatalogCapabilities,
   nativeModelExperiments,
   type ModelCapabilities,
@@ -96,11 +97,19 @@ export function advertisedMaxTokens(model: CustomModel, cap: ModelCapabilities):
 export function getAdvertisedModelCapabilities(model: CustomModel) {
   const cap = detectModelCapabilities(model);
   const format = resolveFormatForCatalog(model);
-  const supportsPdf = format === 'anthropic' || format === 'google';
+  const supportsPdf = (format === 'anthropic' || format === 'google') && model.supportsPdf !== false;
   const requiresImageOutputOutsideFunctionResponses = format === 'openai';
   const nativeGoogle =
     !model.gateway &&
     (model.apiFormat === 'google' || (!model.apiFormat && ['google', 'google-cloudcode'].includes(model.provider)));
+  const targetModelName = model.externalModelName || model.name;
+  const supportsAdaptiveThinking =
+    cap.isThinking &&
+    model.reasoningEffort !== 'none' &&
+    format === 'anthropic' &&
+    isAdaptiveAnthropicModelName(targetModelName);
+  const supportsMidConversationDeveloperInstructions =
+    format === 'anthropic' || format === 'openai' || format === 'openai-responses';
   return {
     supportsImages: cap.supportsImages,
     supportsThinking: cap.isThinking,
@@ -109,6 +118,8 @@ export function getAdvertisedModelCapabilities(model: CustomModel) {
     supportsPdf,
     supportsEstimateTokenCounter: true,
     requiresImageOutputOutsideFunctionResponses,
+    ...(supportsAdaptiveThinking ? { supportsAdaptiveThinking: true } : {}),
+    ...(supportsMidConversationDeveloperInstructions ? { supportsMidConversationDeveloperInstructions: true } : {}),
     supportedMimeTypes: {
       ...(cap.supportsImages
         ? {

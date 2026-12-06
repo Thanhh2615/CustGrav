@@ -107,12 +107,17 @@ export function nativeCatalogCapabilities(model: CustomModelConfig): ModelCapabi
 
 // ─── Detection ────────────────────────────────────────────────────────────
 
-const THINKING_PATTERN =
-  /thinking|reasoning|reasoner|(?:^|[^a-z0-9])(?:o1|o3|o4|r1|gpt-[5-9]|codex|gemini-(?:2\.5|[34])|qwen[-_]?3(?![.\d]))(?=$|[^a-z0-9])|opus-[45]|sonnet-[45]|claude-[45]|3-7|4-7|3\.7|4\.7/i;
+const NO_THINK_PREFIX_PATTERN = /^no-?think\//i;
+const CLAUDE_THINKING_V4_PLUS_PATTERN =
+  /(?:^|[^a-z0-9])(?:(?:opus|sonnet)-[4-9]|haiku-(?:4[.-][5-9]|[5-9])|fable-[5-9]|claude-(?:[a-z]+-[5-9]|[4-9]))(?=$|[^0-9])/i;
+const CLAUDE_3_7_PATTERN = /(?:^|[^a-z0-9])claude-3[.-]7(?=$|[^0-9])/i;
+const GENERAL_THINKING_PATTERN =
+  /thinking|reasoning|reasoner|(?:^|[^a-z0-9])(?:o1|o3|o4|r1|gpt-[5-9]|codex|gemini-(?:2\.5|[34](?:\.\d+)?)|deepseek-v3[.-][2-9]|glm-(?:4[.-][5-9]|[5-9](?:[.-]\d+)?)|qwen[-_]?3(?![.\d]))(?=$|[^a-z0-9])/i;
+const LEGACY_THINKING_VERSION_PATTERN = /3-7|4-7|3\.7|4\.7/i;
+const ADAPTIVE_ANTHROPIC_PATTERN =
+  /(?:^|\/)(?:(?:(?:claude-)?(?:opus|sonnet|haiku)-|claude-)(?:4[.-][6-9]|[5-9])|fable-[5-9])(?=$|[^0-9])/i;
 const DEEPSEEK_PATTERN = /deepseek/i;
-const CLAUDE_PATTERN = /claude|opus|sonnet/i;
-const CLAUDE_THINKING_PATTERN = /opus-[45]|sonnet-[45]|claude-[45]|claude-3-5|claude-3-7/i;
-const THINKING_MODEL_PATTERN = /opus-[45]|sonnet-[45]|claude-[45]/i;
+const CLAUDE_PATTERN = /(?:claude|opus|sonnet|(?:^|[^a-z0-9])(?:haiku|fable)(?=$|[^a-z0-9]))/i;
 const IMAGE_SUPPORT_PATTERN =
   /gpt-4o|gpt-4-turbo|claude|gemini|vision|llava|qwenvl|pixtral|yi-vision|cogvlm|kimi|moonshot|(?:^|[^a-z0-9])(?:gpt-5|o3|o4)(?=$|[^a-z0-9])/i;
 // Newer OpenAI families are vision-capable, but audio-preview, embedding, and
@@ -122,6 +127,33 @@ const TEXT_ONLY_IMAGE_PATTERN = /audio|embedding|embed-|(?:^|[^a-z0-9])o3-mini(?
 // also contains a provider's text-only model family (for example DeepSeek-VL2).
 const DEEPSEEK_IMAGE_PATTERN =
   /(?:^|[\s/])(?:deepseek[-_ ]?vl2?|janus(?:[-_ ]?pro)?|deepseek-flash|deepseek-v4\.1-flash)(?=$|[-_:/\s])/i;
+
+function stripModelsPrefix(modelName: string): string {
+  return modelName.trim().replace(/^models\//i, '');
+}
+
+function matchesThinkingPattern(value: string): boolean {
+  if (!value) return false;
+  return (
+    CLAUDE_THINKING_V4_PLUS_PATTERN.test(value) ||
+    GENERAL_THINKING_PATTERN.test(value) ||
+    LEGACY_THINKING_VERSION_PATTERN.test(value)
+  );
+}
+
+/** Matches a leading `no-think/` or `nothink/` routing prefix case-insensitively. */
+export function hasNoThinkPrefix(modelName: string): boolean {
+  if (typeof modelName !== 'string') return false;
+  return NO_THINK_PREFIX_PATTERN.test(modelName.trimStart());
+}
+
+/** Matches Anthropic models that support adaptive thinking (4.6–4.9, 5.x+, fable-5+). */
+export function isAdaptiveAnthropicModelName(modelName: string): boolean {
+  if (typeof modelName !== 'string') return false;
+  const stripped = stripModelsPrefix(modelName);
+  if (!stripped || hasNoThinkPrefix(stripped)) return false;
+  return ADAPTIVE_ANTHROPIC_PATTERN.test(stripped);
+}
 
 export function hasActiveReasoningEffort(value: unknown): boolean {
   return typeof value === 'string' && value.trim() !== '' && value.trim() !== 'none';
@@ -144,16 +176,18 @@ export function detectModelCapabilities(m: CustomModelConfig, includeDisplayName
   const nameLower = (m.name || '').toLowerCase();
   const extLower = (m.externalModelName || '').toLowerCase();
   const displayLower = includeDisplayName ? (m.displayName || '').toLowerCase() : '';
+  const noThink = hasNoThinkPrefix(extLower) || hasNoThinkPrefix(stripModelsPrefix(nameLower));
 
   const isThinking =
     m.supportsThinking ??
     (hasExplicitThinkingConfig(m) ||
-      m.provider === 'anthropic' ||
-      m.provider === 'openai' ||
-      m.provider === 'openrouter' ||
-      THINKING_PATTERN.test(nameLower) ||
-      THINKING_PATTERN.test(extLower) ||
-      (includeDisplayName && THINKING_PATTERN.test(displayLower)));
+      (!noThink &&
+        (m.provider === 'anthropic' ||
+          m.provider === 'openai' ||
+          m.provider === 'openrouter' ||
+          matchesThinkingPattern(nameLower) ||
+          matchesThinkingPattern(extLower) ||
+          (includeDisplayName && matchesThinkingPattern(displayLower)))));
 
   const isDeepSeek =
     DEEPSEEK_PATTERN.test(nameLower) ||
@@ -183,9 +217,17 @@ export function detectModelCapabilities(m: CustomModelConfig, includeDisplayName
  * Simplified detection for Gemini↔Anthropic translation (checks modelName string only).
  */
 export function detectModelCapabilitiesByName(modelName: string): ModelNameCapabilities {
-  const lower = (modelName || '').toLowerCase();
+  if (typeof modelName !== 'string') {
+    return { isClaudeThinkingModel: false, isThinkingModel: false };
+  }
+  const stripped = stripModelsPrefix(modelName);
+  if (!stripped || hasNoThinkPrefix(stripped)) {
+    return { isClaudeThinkingModel: false, isThinkingModel: false };
+  }
+  const lower = stripped.toLowerCase();
+  const isClaudeV4Plus = CLAUDE_THINKING_V4_PLUS_PATTERN.test(lower);
   return {
-    isClaudeThinkingModel: CLAUDE_THINKING_PATTERN.test(lower),
-    isThinkingModel: THINKING_MODEL_PATTERN.test(lower),
+    isClaudeThinkingModel: isClaudeV4Plus || CLAUDE_3_7_PATTERN.test(lower),
+    isThinkingModel: isClaudeV4Plus || GENERAL_THINKING_PATTERN.test(lower),
   };
 }

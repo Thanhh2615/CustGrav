@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { detectModelCapabilities, detectModelCapabilitiesByName } from '../proxy/modelUtils';
+import {
+  detectModelCapabilities,
+  detectModelCapabilitiesByName,
+  hasNoThinkPrefix,
+} from '../proxy/modelUtils';
 
 describe('detectModelCapabilities', () => {
   it('detects thinking for anthropic provider', () => {
@@ -156,14 +160,153 @@ describe('detectModelCapabilities', () => {
     });
     expect(result.isClaude).toBe(true);
   });
+
+  it('recognizes standalone haiku and fable as Claude with boundary safety', () => {
+    for (const name of ['haiku', 'haiku-4-5', 'fable', 'fable-5', 'c2a/fable-5']) {
+      const cap = detectModelCapabilities({ name: `models/${name}`, externalModelName: name, provider: 'custom' });
+      expect(cap.isClaude, name).toBe(true);
+      expect(cap.maxTokens, name).toBe(200_000);
+    }
+    expect(detectModelCapabilities({ name: 'models/affable-bot', provider: 'custom' }).isClaude).toBe(false);
+    expect(detectModelCapabilities({ name: 'models/haiku', provider: 'custom' }).isThinking).toBe(false);
+    expect(detectModelCapabilities({ name: 'models/fable', provider: 'custom' }).isThinking).toBe(false);
+  });
+
+  it.each([
+    'haiku-4-5',
+    'fable-5',
+    'claude-sonnet-5-5',
+    'claude-opus-5-5',
+    'claude-nova-5-1',
+    'gemini-3.5-flash',
+    'gemini-3.8-flash',
+    'gemini-4-neon',
+    'deepseek-v3.2',
+    'glm-4.5',
+    'glm-5',
+    'kimi-k2-thinking',
+  ])('detects modern thinking family %s on custom/ollama providers', (modelName) => {
+    expect(
+      detectModelCapabilities({ name: `models/${modelName}`, externalModelName: modelName, provider: 'ollama' })
+        .isThinking,
+    ).toBe(true);
+  });
+
+  it('does not infer thinking for no-think/ or nothink/ prefixed models without explicit override', () => {
+    expect(
+      detectModelCapabilities({
+        name: 'models/c2a-plain',
+        externalModelName: 'no-think/c2a/claude-sonnet-5-5-thinking',
+        provider: 'anthropic',
+      }).isThinking,
+    ).toBe(false);
+    expect(
+      detectModelCapabilities({
+        name: 'models/nothink/gemini-4-neon',
+        provider: 'google',
+      }).isThinking,
+    ).toBe(false);
+    expect(
+      detectModelCapabilities({
+        name: 'models/c2a-forced',
+        externalModelName: 'no-think/c2a/claude-sonnet-5-5-thinking',
+        provider: 'anthropic',
+        supportsThinking: true,
+      }).isThinking,
+    ).toBe(true);
+  });
+});
+
+describe('hasNoThinkPrefix', () => {
+  it.each([
+    'no-think/c2a/claude-sonnet-5-5-thinking',
+    'nothink/c2a/claude-sonnet-5-5-thinking',
+    'NO-THINK/claude-opus-5-5',
+    'NoThink/gemini-4-neon',
+    '  no-think/deepseek-r1',
+  ])('matches leading prefix on %s', (modelName) => {
+    expect(hasNoThinkPrefix(modelName)).toBe(true);
+  });
+
+  it.each([
+    'c2a/no-think/claude-sonnet-5-5',
+    'models/no-think/claude-sonnet-5-5',
+    'no-thinking/claude-sonnet-5-5',
+    'no-think',
+    'nothink',
+    '',
+  ])('does not match non-leading or incomplete prefix on %s', (modelName) => {
+    expect(hasNoThinkPrefix(modelName)).toBe(false);
+  });
 });
 
 describe('detectModelCapabilitiesByName', () => {
-  it('detects claude thinking models', () => {
-    const result = detectModelCapabilitiesByName('claude-3-5-sonnet');
-    expect(result.isClaudeThinkingModel).toBe(true);
-    expect(result.isThinkingModel).toBe(false);
+  it.each(['claude-3-5-sonnet', 'claude-3.5-sonnet', 'claude-3-5-haiku-20241022'])(
+    'does not flag %s as thinking',
+    (modelName) => {
+      expect(detectModelCapabilitiesByName(modelName)).toEqual({
+        isClaudeThinkingModel: false,
+        isThinkingModel: false,
+      });
+    },
+  );
+
+  it.each([
+    'haiku-4-5',
+    'haiku-4.5',
+    'claude-haiku-4-5',
+    'claude-haiku-5-5',
+    'fable-5',
+    'fable-5-5',
+    'claude-sonnet-5-5',
+    'claude-opus-5-5',
+    'claude-nova-5-1',
+    'c2a/claude-sonnet-5-5-thinking',
+  ])('recognizes Claude thinking model %s', (modelName) => {
+    expect(detectModelCapabilitiesByName(modelName)).toEqual({
+      isClaudeThinkingModel: true,
+      isThinkingModel: true,
+    });
   });
+
+  it.each([
+    'gemini-3.5-flash',
+    'gemini-3.8-flash',
+    'gemini-4-neon',
+    'deepseek-v3.2',
+    'deepseek-v3-2',
+    'glm-4.5',
+    'glm-4.6',
+    'glm-5',
+    'kimi-k2-thinking',
+  ])('recognizes non-Claude thinking model %s', (modelName) => {
+    expect(detectModelCapabilitiesByName(modelName)).toEqual({
+      isClaudeThinkingModel: false,
+      isThinkingModel: true,
+    });
+  });
+
+  it.each([
+    'no-think/c2a/claude-sonnet-5-5-thinking',
+    'NOTHINK/claude-opus-5-5',
+    'nothink/gemini-4-neon',
+    'models/no-think/c2a/claude-sonnet-5-5-thinking',
+  ])('does not flag no-think prefixed model %s as thinking', (modelName) => {
+    expect(detectModelCapabilitiesByName(modelName)).toEqual({
+      isClaudeThinkingModel: false,
+      isThinkingModel: false,
+    });
+  });
+
+  it.each(['deepseek-v3', 'deepseek-v3.1', 'glm-4', 'glm-4.4', 'kimi-k2', 'gemini-2.0-flash', 'affable-5'])(
+    'does not falsely flag %s as thinking',
+    (modelName) => {
+      expect(detectModelCapabilitiesByName(modelName)).toEqual({
+        isClaudeThinkingModel: false,
+        isThinkingModel: false,
+      });
+    },
+  );
 
   it('detects claude 4 models as thinking', () => {
     const result = detectModelCapabilitiesByName('claude-sonnet-4-20250514');

@@ -940,7 +940,6 @@ describe('IDE Cloud Code catalog and picker groups', () => {
     for (const entry of [goog, antDef, antNone, ds, xai, kimi, glm, oai]) {
       expect(entry.apiProvider).toBe('API_PROVIDER_GOOGLE_GEMINI');
       expect(entry).not.toHaveProperty('supportsCumulativeContext');
-      expect(entry).not.toHaveProperty('supportsMidConversationDeveloperInstructions');
       expect(entry.supportedMimeTypes['text/javascript']).toBe(true);
       expect(entry.supportedMimeTypes['text/x-typescript']).toBe(true);
       expect(entry.supportedMimeTypes['text/x-python']).toBe(true);
@@ -948,6 +947,10 @@ describe('IDE Cloud Code catalog and picker groups', () => {
       expect(entry.supportedMimeTypes['application/x-typescript']).toBe(true);
       expect(entry.supportedMimeTypes['application/x-python-code']).toBe(true);
       expect(entry.supportedMimeTypes['application/x-ipynb+json']).toBe(true);
+    }
+    expect(goog).not.toHaveProperty('supportsMidConversationDeveloperInstructions');
+    for (const entry of [antDef, antNone, ds, xai, kimi, glm, oai]) {
+      expect(entry.supportsMidConversationDeveloperInstructions).toBe(true);
     }
 
     expect(goog.modelProvider).toBe('MODEL_PROVIDER_GOOGLE');
@@ -1475,4 +1478,150 @@ describe('default vision detection for newer OpenAI families', () => {
       expect(capability(externalModelName).supportsImages).toBe(false);
     },
   );
+});
+
+describe('supportsPdf propagation and Standalone 2.38.0 ModelDetails flags 42 & 48', () => {
+  const baseModel = {
+    name: 'models/c2a-sonnet-5-5',
+    displayName: 'Claude Sonnet 5.5',
+    description: 'Wrapper model',
+    provider: 'custom',
+    apiFormat: 'anthropic' as const,
+    apiUrl: 'https://example.test/v1/messages',
+    apiKey: '',
+    externalModelName: 'c2a/claude-sonnet-5-5',
+  };
+
+  it('gates supportsPdf when model.supportsPdf is false while preserving Anthropic/Google defaults and format limits', () => {
+    const disabledAnthropic = catalogInjector.getAdvertisedModelCapabilities({
+      ...baseModel,
+      supportsPdf: false,
+    });
+    expect(disabledAnthropic.supportsPdf).toBe(false);
+    expect(disabledAnthropic.supportedMimeTypes['application/pdf']).toBeUndefined();
+
+    const defaultAnthropic = catalogInjector.getAdvertisedModelCapabilities(baseModel);
+    expect(defaultAnthropic.supportsPdf).toBe(true);
+    expect(defaultAnthropic.supportedMimeTypes['application/pdf']).toBe(true);
+
+    const disabledGoogle = catalogInjector.getAdvertisedModelCapabilities({
+      ...baseModel,
+      provider: 'google',
+      apiFormat: 'google',
+      externalModelName: 'gemini-3.5-flash',
+      supportsPdf: false,
+    });
+    expect(disabledGoogle.supportsPdf).toBe(false);
+    expect(disabledGoogle.supportedMimeTypes['application/pdf']).toBeUndefined();
+
+    const openaiWithFlag = catalogInjector.getAdvertisedModelCapabilities({
+      ...baseModel,
+      provider: 'openai',
+      apiFormat: 'openai',
+      externalModelName: 'gpt-5',
+      supportsPdf: true,
+    });
+    expect(openaiWithFlag.supportsPdf).toBe(false);
+    expect(openaiWithFlag.supportedMimeTypes['application/pdf']).toBeUndefined();
+  });
+
+  it.each([
+    'claude-sonnet-4-6',
+    'claude-opus-4-7',
+    'claude-opus-4-8',
+    'claude-sonnet-5-5',
+    'claude-opus-5-5',
+    'c2a/claude-sonnet-5-5-thinking',
+    'claude-haiku-5-5',
+    'fable-5',
+  ])('mapListedCustomModel emits supportsAdaptiveThinking (field 42) for %s', (externalModelName) => {
+    const listed = catalogInjector.mapListedCustomModel({
+      ...baseModel,
+      externalModelName,
+    });
+    expect(listed.supportsAdaptiveThinking).toBe(true);
+    expect(listed.supportsMidConversationDeveloperInstructions).toBe(true);
+  });
+
+  it('omits supportsAdaptiveThinking for legacy, no-think, disabled-effort, and non-Anthropic models and scopes field 48 to supported formats', () => {
+    for (const externalModelName of [
+      'claude-sonnet-4-5',
+      'claude-haiku-4-5',
+      'claude-3-7-sonnet',
+      'no-think/c2a/claude-sonnet-5-5-thinking',
+    ]) {
+      const listed = catalogInjector.mapListedCustomModel({
+        ...baseModel,
+        externalModelName,
+      });
+      expect(listed, externalModelName).not.toHaveProperty('supportsAdaptiveThinking');
+      expect(listed.supportsMidConversationDeveloperInstructions).toBe(true);
+    }
+
+    expect(
+      catalogInjector.mapListedCustomModel({ ...baseModel, reasoningEffort: 'none' }),
+    ).not.toHaveProperty('supportsAdaptiveThinking');
+    expect(
+      catalogInjector.mapListedCustomModel({ ...baseModel, supportsThinking: false }),
+    ).not.toHaveProperty('supportsAdaptiveThinking');
+
+    const openaiListed = catalogInjector.mapListedCustomModel({
+      ...baseModel,
+      provider: 'openai',
+      apiFormat: 'openai',
+    });
+    expect(openaiListed).not.toHaveProperty('supportsAdaptiveThinking');
+    expect(openaiListed.supportsMidConversationDeveloperInstructions).toBe(true);
+
+    const responsesListed = catalogInjector.mapListedCustomModel({
+      ...baseModel,
+      provider: 'openai',
+      apiFormat: 'openai-responses',
+      externalModelName: 'gpt-5',
+    });
+    expect(responsesListed).not.toHaveProperty('supportsAdaptiveThinking');
+    expect(responsesListed.supportsMidConversationDeveloperInstructions).toBe(true);
+
+    const googleListed = catalogInjector.mapListedCustomModel({
+      ...baseModel,
+      provider: 'google',
+      apiFormat: 'google',
+      externalModelName: 'gemini-4-neon',
+    });
+    expect(googleListed).not.toHaveProperty('supportsAdaptiveThinking');
+    expect(googleListed).not.toHaveProperty('supportsMidConversationDeveloperInstructions');
+  });
+
+  it('emits valid proto JSON with fields 42, 48, and gated supportsPdf in fetchAvailableModels', () => {
+    const cloud = requestModels(
+      '/v1internal:fetchAvailableModels',
+      { models: {}, agentModelSorts: [] },
+      undefined,
+      {},
+      {
+        models: [
+          { ...baseModel, supportsPdf: false },
+          {
+            ...baseModel,
+            name: 'models/goog-neon',
+            displayName: 'Gemini 4 Neon Custom',
+            provider: 'google',
+            apiFormat: 'google',
+            externalModelName: 'gemini-4-neon',
+          },
+        ],
+        captureHandler: () => {},
+      },
+    ) as { models: Record<string, Record<string, unknown>> };
+    const entries = Object.values(cloud.models);
+    const sonnet = entries.find((entry) => entry.displayName === 'Claude Sonnet 5.5')!;
+    const gemini = entries.find((entry) => entry.displayName === 'Gemini 4 Neon Custom')!;
+    expect(sonnet.supportsPdf).toBe(false);
+    expect(sonnet.supportsAdaptiveThinking).toBe(true);
+    expect(sonnet.supportsMidConversationDeveloperInstructions).toBe(true);
+    expect(gemini.supportsPdf).toBe(true);
+    expect(gemini).not.toHaveProperty('supportsAdaptiveThinking');
+    expect(gemini).not.toHaveProperty('supportsMidConversationDeveloperInstructions');
+    assertValidFetchAvailableModelsProtoJson(cloud);
+  });
 });
