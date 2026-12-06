@@ -67,11 +67,11 @@ describe('shared management model identity responses', () => {
     }
   });
 
-  it('keeps native identity after a displayed name edit and reconstructing the management transport', () => {
+  it('keeps native identity after a displayed name edit and reconstructing the management transport', async () => {
     const f = fixture();
     f.manager.saveModel(example);
     const original = f.list()[0];
-    f.actions['storage:save-custom-model']({ ...original, displayName: 'A completely different label' });
+    await f.actions['storage:save-custom-model']({ ...original, displayName: 'A completely different label' });
     const reopened = createModelActions(createModelManager(f.directory, codec, async () => {}));
     const updated = reopened['storage:get-custom-models']() as ModelEntry[];
     expect(updated[0]).toMatchObject({
@@ -82,7 +82,7 @@ describe('shared management model identity responses', () => {
     });
   });
 
-  it('returns computed checkpoint metadata to both managers without persisting it', () => {
+  it('returns computed checkpoint metadata to both managers without persisting it', async () => {
     const f = fixture();
     f.manager.saveModel({
       ...example,
@@ -100,11 +100,11 @@ describe('shared management model identity responses', () => {
       tokenThreshold: 68000,
       maxTokenLimit: 75784,
     });
-    f.actions['storage:save-custom-model'](returned);
+    await f.actions['storage:save-custom-model'](returned);
     expect(f.manager.store.read()[0]).not.toHaveProperty('nativeModelExperiments');
     expect(f.manager.store.read()[0]).toMatchObject({ compactionThresholdPercent: 80, contextWindow: 85000 });
     expect(f.list()[0].nativeModelExperiments).toEqual(experiments);
-    f.actions['storage:save-custom-model']({
+    await f.actions['storage:save-custom-model']({
       ...returned,
       compactionThresholdPercent: undefined,
       compactionReasoningEffort: undefined,
@@ -112,7 +112,7 @@ describe('shared management model identity responses', () => {
     expect(f.list()[0].nativeModelExperiments).toBeUndefined();
   });
 
-  it('does not trust or persist identity fields supplied by save and import clients', () => {
+  it('does not trust or persist identity fields supplied by save and import clients', async () => {
     const f = fixture();
     const forged = {
       nativeCatalogId: 'native-victim',
@@ -123,8 +123,8 @@ describe('shared management model identity responses', () => {
       nativeMaxOutputTokens: 1,
       nativeModelExperiments: { experiments: { attacker: { boolValue: true } } },
     };
-    f.actions['storage:save-custom-model']({ ...example, ...forged });
-    f.actions['storage:import-custom-models']({ models: [{ ...example, name: 'models/imported', ...forged }] });
+    await f.actions['storage:save-custom-model']({ ...example, ...forged });
+    await f.actions['storage:import-custom-models']({ models: [{ ...example, name: 'models/imported', ...forged }] });
     for (const saved of f.manager.store.read()) {
       expect(saved).not.toHaveProperty('nativeCatalogId');
       expect(saved).not.toHaveProperty('nativeModelId');

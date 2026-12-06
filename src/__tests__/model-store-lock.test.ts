@@ -149,6 +149,32 @@ describe('cross-process model store lockfile', () => {
     expect(fs.readFileSync(`${filename}.lock`, 'utf8')).toBe(lock);
     expect(fs.existsSync(filename)).toBe(false);
   }, 10_000);
+
+  it('waits on a cross-process lock in saveAsync without blocking the event loop', async () => {
+    const root = directory();
+    const filename = path.join(root, 'custom_models.json');
+    const lockPath = `${filename}.lock`;
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: 'async-holder', createdAt: Date.now() }));
+    const store = new ModelStore(filename, codec);
+
+    let immediateTicks = 0;
+    let released = false;
+    const tickLoop = () => {
+      immediateTicks += 1;
+      if (!released) setImmediate(tickLoop);
+    };
+    setImmediate(tickLoop);
+
+    const savePromise = store.saveAsync(entry);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(immediateTicks).toBeGreaterThanOrEqual(2);
+
+    released = true;
+    fs.unlinkSync(lockPath);
+    await savePromise;
+    expect(store.read()).toHaveLength(1);
+    expect(fs.existsSync(lockPath)).toBe(false);
+  });
 });
 
 describe('encrypted header prefix guard', () => {

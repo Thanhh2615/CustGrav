@@ -87,6 +87,11 @@ async function fixture(models: CustomModel[], fallback: string) {
     electron: { app: { getAppPath: () => directory } },
     'electron-log': { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
     './proxy/shared': shared,
+    './proxy/modelCache': {
+      getCachedModels: (_f: string, _i: boolean, _e: boolean, loader: () => unknown[]) => loader(),
+      invalidateCustomModelsCache: () => {},
+      getCustomModelsCacheStats: () => ({ hits: 0, misses: 0 }),
+    },
     './proxy/modelUtils': modelUtils,
     './proxy/modelCatalog': modelCatalog,
     './modelIdentity': modelIdentity,
@@ -98,7 +103,11 @@ async function fixture(models: CustomModel[], fallback: string) {
     './proxy/customRequest': customRequest,
     './modelStore': { readModelConfig: () => models.map((model) => ({ ...model })) },
     './schemaValidator': { validateCustomModel },
-    './cryptoStore': { decryptModels: (values: CustomModel[]) => values, removePlaintextBackup: () => false },
+    './cryptoStore': {
+      isEncryptionAvailable: () => false,
+      decryptModels: (values: CustomModel[]) => values,
+      removePlaintextBackup: () => false,
+    },
     './proxy/loopbackSecurity': loopbackSecurity,
     './proxy/listen': {
       getRequiredProxyPort: () => undefined,
@@ -1160,6 +1169,11 @@ describe('built-in parent to custom subagent through native Google HTTP forwardi
       electron: { app: { getAppPath: () => directory } },
       'electron-log': { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
       './proxy/shared': shared,
+      './proxy/modelCache': {
+        getCachedModels: (_f: string, _i: boolean, _e: boolean, loader: () => unknown[]) => loader(),
+        invalidateCustomModelsCache: () => {},
+        getCustomModelsCacheStats: () => ({ hits: 0, misses: 0 }),
+      },
       './proxy/modelUtils': modelUtils,
       './proxy/modelCatalog': modelCatalog,
       './modelIdentity': modelIdentity,
@@ -1171,7 +1185,11 @@ describe('built-in parent to custom subagent through native Google HTTP forwardi
       './proxy/customRequest': customRequest,
       './modelStore': { readModelConfig: () => modelsSnapshot.map((entry) => ({ ...entry })) },
       './schemaValidator': { validateCustomModel },
-      './cryptoStore': { decryptModels: (values: CustomModel[]) => values, removePlaintextBackup: () => false },
+      './cryptoStore': {
+        isEncryptionAvailable: () => false,
+        decryptModels: (values: CustomModel[]) => values,
+        removePlaintextBackup: () => false,
+      },
       './proxy/loopbackSecurity': loopbackSecurity,
       './proxy/listen': {
         getRequiredProxyPort: () => undefined,

@@ -1,0 +1,110 @@
+"use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.getCachedModels = getCachedModels;
+exports.invalidateCustomModelsCache = invalidateCustomModelsCache;
+exports.getCustomModelsCacheStats = getCustomModelsCacheStats;
+const fs = __importStar(require("node:fs"));
+const path = __importStar(require("node:path"));
+const cache = new Map();
+let hits = 0;
+let misses = 0;
+function cacheKey(filename, includeDisabled, encryptionAvailable) {
+    return `${path.resolve(filename)}\0${includeDisabled ? '1' : '0'}\0${encryptionAvailable ? '1' : '0'}`;
+}
+function safeStat(filename) {
+    try {
+        return fs.statSync(filename);
+    }
+    catch {
+        return undefined;
+    }
+}
+function extractFingerprint(stat) {
+    return {
+        mtimeMs: stat.mtimeMs,
+        ctimeMs: stat.ctimeMs,
+        size: stat.size,
+        ino: stat.ino,
+    };
+}
+function fingerprintMatches(stored, current) {
+    return (stored.mtimeMs === current.mtimeMs &&
+        stored.ctimeMs === current.ctimeMs &&
+        stored.size === current.size &&
+        stored.ino === current.ino);
+}
+/** Cache parsed models by post-loader stat fingerprint, returning shallow array copies. */
+function getCachedModels(filename, includeDisabled, encryptionAvailable, loader) {
+    const key = cacheKey(filename, includeDisabled, encryptionAvailable);
+    const beforeStat = safeStat(filename);
+    const existing = cache.get(key);
+    if (beforeStat && existing && fingerprintMatches(existing.fingerprint, beforeStat)) {
+        hits += 1;
+        return [...existing.models];
+    }
+    if (!beforeStat && existing) {
+        cache.delete(key);
+    }
+    misses += 1;
+    const result = loader();
+    // Capture stat AFTER loader() so any in-loader migration write does not immediately self-invalidate.
+    const afterStat = safeStat(filename);
+    if (afterStat) {
+        cache.set(key, {
+            fingerprint: extractFingerprint(afterStat),
+            models: [...result],
+        });
+    }
+    else {
+        cache.delete(key);
+    }
+    return [...result];
+}
+function invalidateCustomModelsCache(filename) {
+    if (filename === undefined) {
+        cache.clear();
+        return;
+    }
+    const prefix = `${path.resolve(filename)}\0`;
+    for (const key of cache.keys()) {
+        if (key.startsWith(prefix))
+            cache.delete(key);
+    }
+}
+function getCustomModelsCacheStats() {
+    return { hits, misses };
+}
+//# sourceMappingURL=modelCache.js.map

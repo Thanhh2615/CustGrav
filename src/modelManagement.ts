@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import {
   ModelStore,
   ModelEntry,
+  ReasoningEffortTarget,
   SecretCodec,
   decodeSecret,
   isMaskedSecret,
@@ -457,19 +458,91 @@ export function createModelManager(
   configureGoogleAccountPersistence((modelName, account, previous) => {
     persistGoogleAccount(modelName, account, previous);
   });
+  function resetChangedGoogleAccounts(modelName: string, previous: ModelEntry | undefined) {
+    const current = store.read().find((saved) => saved.name === modelName);
+    for (const account of Array.isArray(current?.googleAccounts) ? (current.googleAccounts as GoogleAccount[]) : []) {
+      const old = (Array.isArray(previous?.googleAccounts) ? (previous.googleAccounts as GoogleAccount[]) : []).find(
+        (value) => value.id === account.id,
+      );
+      if (!old) continue;
+      const secretChanged = (['accessToken', 'refreshToken', 'clientSecret'] as const).some(
+        (field) =>
+          (current?.encryptedGoogleAccounts ? decodeSecret(account[field], codec) : account[field] || '') !==
+          (previous?.encryptedGoogleAccounts ? decodeSecret(old[field], codec) : old[field] || ''),
+      );
+      if (
+        secretChanged ||
+        (['clientId', 'project', 'authMode', 'cloudCodeEndpoint'] as const).some((field) => old[field] !== account[field])
+      ) {
+        resetGoogleAccountState(account.id);
+      }
+    }
+    return { success: true };
+  }
   function saveModel(model: ModelEntry) {
     const previous = store.read().find((saved) => saved.name === (model.originalName || model.name));
     store.save(model);
-    const current = store.read().find((saved) => saved.name === model.name);
-    for (const account of Array.isArray(current?.googleAccounts) ? current.googleAccounts as GoogleAccount[] : []) {
-      const old = (Array.isArray(previous?.googleAccounts) ? previous.googleAccounts as GoogleAccount[] : []).find((value) => value.id === account.id);
-      if (!old) continue;
-      const secretChanged = (['accessToken', 'refreshToken', 'clientSecret'] as const).some((field) =>
-        (current?.encryptedGoogleAccounts ? decodeSecret(account[field], codec) : account[field] || '') !==
-        (previous?.encryptedGoogleAccounts ? decodeSecret(old[field], codec) : old[field] || ''));
-      if (secretChanged || (['clientId', 'project', 'authMode', 'cloudCodeEndpoint'] as const).some((field) => old[field] !== account[field])) resetGoogleAccountState(account.id);
+    return resetChangedGoogleAccounts(model.name, previous);
+  }
+  async function saveModelAsync(model: ModelEntry) {
+    const previous = store.read().find((saved) => saved.name === (model.originalName || model.name));
+    await store.saveAsync(model);
+    return resetChangedGoogleAccounts(model.name, previous);
+  }
+  function buildEffortVariants(name: string): ModelEntry[] {
+    const source = store.list().find((model) => model.name === name);
+    if (!source) throw new Error('Original model no longer exists');
+    if (source.supportsThinking === false) throw new Error('This model is configured without reasoning support');
+    const names = new Set(store.list().map((model) => model.name));
+    const format = resolveApiFormat(source.provider, source.apiFormat as ProbeParams['apiFormat']);
+    const declared = Array.isArray(source.supportedReasoningEfforts)
+      ? source.supportedReasoningEfforts.filter((effort): effort is string => typeof effort === 'string')
+      : undefined;
+    let efforts: string[] = ['low', 'medium', 'high'];
+    if (declared) {
+      efforts = declared.filter((effort) => effort !== 'none');
+      if (efforts.length === 0)
+        throw new Error(
+          'This model does not declare any enabled reasoning effort. Add at least one supported level other than none before creating variants.',
+        );
     }
-    return { success: true };
+    const EFFORT_BUDGETS: Record<string, number> = {
+      minimal: 1024,
+      low: 1024,
+      medium: 4096,
+      high: 8192,
+      xhigh: 16384,
+      max: 32768,
+      ultra: 32768,
+    };
+    return efforts.map((effort) => {
+      let target = `${name}-${effort}`;
+      let suffix = 2;
+      while (names.has(target)) target = `${name}-${effort}-${suffix++}`;
+      names.add(target);
+      const copy: ModelEntry = {
+        ...source,
+        name: target,
+        copyFrom: name,
+        displayName: `${source.displayName || source.externalModelName || source.name} (${effort})`,
+        reasoningEffort: !declared || declared.includes(effort) ? effort : undefined,
+      };
+      if (format !== 'openai') {
+        const budget = EFFORT_BUDGETS[effort] ?? 4096;
+        const fallbackMaxOutput = source.contextWindow
+          ? Math.max(1, Math.min(16384, Math.floor(Number(source.contextWindow) / 2)))
+          : 16384;
+        copy.thinkingBudget = budget;
+        copy.maxOutputTokens = Math.max(Number(source.maxOutputTokens) || fallbackMaxOutput, budget + 1024);
+        if (source.contextWindow && Number(source.contextWindow) <= Number(copy.maxOutputTokens))
+          throw new Error(
+            'The configured context window is too small for these thinking budgets. Adjust the model limits first.',
+          );
+      }
+      const validation = validateCustomModel(copy);
+      if (!validation.valid) throw new Error(validation.error);
+      return copy;
+    });
   }
   function resolveGoogleAccount(input: { modelName?: string; accountId?: string; account?: GoogleAccount }) {
     const savedModel = input.modelName ? store.read().find((item) => item.name === input.modelName) : undefined;
@@ -805,6 +878,18 @@ export function createModelManager(
   return {
     store,
     saveModel,
+    saveModelAsync,
+    async deleteModelAsync(name: string) {
+      await store.deleteAsync(name);
+      return { success: true };
+    },
+    async importModelsAsync(payload: unknown) {
+      return { success: true, count: await store.importAsync(payload) };
+    },
+    async setReasoningEffortAsync(target: ReasoningEffortTarget, effort: string | undefined) {
+      await store.setReasoningEffortAsync(target, effort);
+      return { success: true };
+    },
     syncCatalog: () => {
       try {
         syncCustomModelCatalogFromDisk(directory);
@@ -815,60 +900,13 @@ export function createModelManager(
     presets: () => PROVIDERS,
     discoverModels,
     createEffortVariants(name: string) {
-      const source = store.list().find((model) => model.name === name);
-      if (!source) throw new Error('Original model no longer exists');
-      if (source.supportsThinking === false) throw new Error('This model is configured without reasoning support');
-      const names = new Set(store.list().map((model) => model.name));
-      const format = resolveApiFormat(source.provider, source.apiFormat as ProbeParams['apiFormat']);
-      const declared = Array.isArray(source.supportedReasoningEfforts)
-        ? source.supportedReasoningEfforts.filter((effort): effort is string => typeof effort === 'string')
-        : undefined;
-      let efforts: string[] = ['low', 'medium', 'high'];
-      if (declared) {
-        efforts = declared.filter((effort) => effort !== 'none');
-        if (efforts.length === 0)
-          throw new Error(
-            'This model does not declare any enabled reasoning effort. Add at least one supported level other than none before creating variants.',
-          );
-      }
-      const EFFORT_BUDGETS: Record<string, number> = {
-        minimal: 1024,
-        low: 1024,
-        medium: 4096,
-        high: 8192,
-        xhigh: 16384,
-        max: 32768,
-        ultra: 32768,
-      };
-      const copies = efforts.map((effort) => {
-        let target = `${name}-${effort}`;
-        let suffix = 2;
-        while (names.has(target)) target = `${name}-${effort}-${suffix++}`;
-        names.add(target);
-        const copy: ModelEntry = {
-          ...source,
-          name: target,
-          copyFrom: name,
-          displayName: `${source.displayName || source.externalModelName || source.name} (${effort})`,
-          reasoningEffort: !declared || declared.includes(effort) ? effort : undefined,
-        };
-        if (format !== 'openai') {
-          const budget = EFFORT_BUDGETS[effort] ?? 4096;
-          const fallbackMaxOutput = source.contextWindow
-            ? Math.max(1, Math.min(16384, Math.floor(Number(source.contextWindow) / 2)))
-            : 16384;
-          copy.thinkingBudget = budget;
-          copy.maxOutputTokens = Math.max(Number(source.maxOutputTokens) || fallbackMaxOutput, budget + 1024);
-          if (source.contextWindow && Number(source.contextWindow) <= Number(copy.maxOutputTokens))
-            throw new Error(
-              'The configured context window is too small for these thinking budgets. Adjust the model limits first.',
-            );
-        }
-        const validation = validateCustomModel(copy);
-        if (!validation.valid) throw new Error(validation.error);
-        return copy;
-      });
+      const copies = buildEffortVariants(name);
       for (const copy of copies) store.save(copy);
+      return { success: true, count: copies.length };
+    },
+    async createEffortVariantsAsync(name: string) {
+      const copies = buildEffortVariants(name);
+      for (const copy of copies) await store.saveAsync(copy);
       return { success: true, count: copies.length };
     },
     async googleLogin(options: GoogleLoginOptions) {

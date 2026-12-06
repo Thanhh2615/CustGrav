@@ -95,6 +95,7 @@ function fixture(fixed = true) {
       modelReasoningContent: new Map(),
     },
     './proxy/modelUtils': {},
+    './proxy/modelCache': {},
     './proxy/modelCatalog': {},
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,
@@ -104,7 +105,7 @@ function fixture(fixed = true) {
     './modelIdentity': {},
     './proxy/customRequest': { stopCustomRequests: vi.fn(), getProxyMetrics: () => ({ requests: 0 }) },
     './modelStore': {},
-    './cryptoStore': {},
+    './cryptoStore': { isEncryptionAvailable: () => false },
     // These are the production marker parser and listener, with only the socket mocked.
     './proxy/loopbackSecurity': loopbackSecurity,
     './proxy/listen': {

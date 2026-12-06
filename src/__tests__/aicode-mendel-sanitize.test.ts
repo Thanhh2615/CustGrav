@@ -12,6 +12,7 @@ import {
   sanitizeOutgoingGoogleRequestBody,
 } from '../proxy/thoughtSignatureSanitizer';
 import * as modelCatalog from '../proxy/modelCatalog';
+import * as modelCache from '../proxy/modelCache';
 import * as modelUtils from '../proxy/modelUtils';
 import * as modelIdentity from '../modelIdentity';
 import { validateCustomModel } from '../schemaValidator';
@@ -107,6 +108,7 @@ async function proxyFixture(upstream: string, models: Record<string, unknown>[])
     electron: { app: { getAppPath: () => path.resolve('scratch/aicode-fixture') } },
     'electron-log': log,
     './proxy/shared': { startCleanupInterval: vi.fn(), stopCleanupInterval: vi.fn(), recordOfficialQuota: vi.fn() },
+    './proxy/modelCache': modelCache,
     './proxy/modelUtils': modelUtils,
     './proxy/modelCatalog': modelCatalog,
     './proxy/thoughtSignatureSanitizer': thoughtSignatureSanitizer,

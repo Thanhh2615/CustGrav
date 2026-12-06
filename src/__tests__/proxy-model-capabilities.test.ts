@@ -18,6 +18,7 @@ import {
   nativeModelExperiments,
 } from '../proxy/modelUtils';
 import { validateCustomModel } from '../schemaValidator';
+import * as modelCache from '../proxy/modelCache';
 import * as modelCatalog from '../proxy/modelCatalog';
 import { runCustomModelRequest } from '../proxy/customRequest';
 import { stopCleanupInterval } from '../proxy/shared';
@@ -302,6 +303,7 @@ function requestModels(
     electron: { app: { getPath: () => '/fixture' } },
     'electron-log': { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     './proxy/shared': {},
+    './proxy/modelCache': modelCache,
     './proxy/modelUtils': { detectModelCapabilities, nativeCatalogCapabilities, nativeModelExperiments },
     './proxy/modelCatalog': modelCatalog,
     './proxy/subagentRouting': subagentRoutingModule,
@@ -315,7 +317,11 @@ function requestModels(
     },
     './proxy/customRequest': { runCustomModelRequest },
     './modelStore': { readModelConfig: () => models },
-    './cryptoStore': { decryptModels: (value: unknown) => value, removePlaintextBackup: () => false },
+    './cryptoStore': {
+      isEncryptionAvailable: () => false,
+      decryptModels: (value: unknown) => value,
+      removePlaintextBackup: () => false,
+    },
     './schemaValidator': { validateCustomModel },
     './proxy/loopbackSecurity': loopbackSecurity,
     './proxy/listen': {},

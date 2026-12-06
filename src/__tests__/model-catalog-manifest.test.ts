@@ -162,7 +162,7 @@ describe('Layer 2: Pricing schema, OpenRouter discovery, and zero-secret catalog
   });
 
   describe('atomic zero-secret custom_model_catalog.json lifecycle', () => {
-    it('writes exact schemaVersion 1 allowlist and never leaks secrets across save, effort update, delete, and list', () => {
+    it('writes exact schemaVersion 1 allowlist and never leaks secrets across save, effort update, delete, and list', async () => {
       const dir = makeDir();
       const manager = createModelManager(dir, codec, async () => {});
       const actions = createModelActions(manager);
@@ -228,7 +228,7 @@ describe('Layer 2: Pricing schema, OpenRouter discovery, and zero-secret catalog
       expect(typeof parsed.models[0].placeholderValue).toBe('number');
 
       // Effort change updates manifest immediately
-      actions['storage:set-model-reasoning-effort'](
+      await actions['storage:set-model-reasoning-effort'](
         {
           name: baseModel.name,
           provider: baseModel.provider,
@@ -241,7 +241,7 @@ describe('Layer 2: Pricing schema, OpenRouter discovery, and zero-secret catalog
       expect(afterEffort.models[0].reasoningEffort).toBe('high');
 
       // Delete updates manifest to empty models array
-      actions['storage:delete-custom-model'](baseModel.name);
+      await actions['storage:delete-custom-model'](baseModel.name);
       const afterDelete = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
       expect(afterDelete.models).toEqual([]);
     });

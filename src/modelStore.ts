@@ -6,6 +6,7 @@ import { validateCustomModel } from './schemaValidator';
 import { resolveApiFormat, type ApiFormat } from './providers';
 import { allocateModelIdentities, readModelIdentitiesSnapshot } from './modelIdentity';
 import {
+  acquireFileLockAsync,
   acquireFileLockSync,
   releaseFileLock,
   renameWithRetrySync,
@@ -209,6 +210,27 @@ export class ModelStore {
     }
   }
 
+  private async withWriteLockAsync<T>(operation: () => T | Promise<T>): Promise<T> {
+    return this.runSerialized(async () => {
+      const key = this.lockKey();
+      if (ModelStore.activeWrites.has(key)) {
+        throw new Error('Concurrent model store write is already in progress');
+      }
+      ModelStore.activeWrites.add(key);
+      const lockPath = `${this.filename}.lock`;
+      const token = randomUUID();
+      let acquired = false;
+      try {
+        await acquireFileLockAsync(lockPath, token, { label: 'model store' });
+        acquired = true;
+        return await operation();
+      } finally {
+        if (acquired) releaseFileLock(lockPath, token);
+        ModelStore.activeWrites.delete(key);
+      }
+    });
+  }
+
   runSerialized<T>(task: () => Promise<T> | T): Promise<T> {
     const key = this.lockKey();
     const previous = ModelStore.writeQueues.get(key) ?? Promise.resolve();
@@ -356,93 +378,122 @@ export class ModelStore {
     }
   }
 
+  private applySave(input: ModelEntry & { originalName?: string; copyFrom?: string }): void {
+    const models = this.read();
+    const target = input.name?.startsWith('models/') ? input.name : `models/${input.name}`;
+    const sourceName = input.originalName || input.copyFrom || target;
+    const existing = models.find((model) => model.name === sourceName);
+    if ((input.originalName || input.copyFrom) && !existing) throw new Error('Original model no longer exists');
+    if ((input.originalName || input.copyFrom) && sourceName !== target && models.some((m) => m.name === target)) {
+      throw new Error('A model with that name already exists');
+    }
+    const prepared = this.prepare({ ...input, name: target }, existing);
+    const replaceName = input.copyFrom ? target : sourceName;
+    const index = models.findIndex((model) => model.name === replaceName);
+    if (index < 0) models.push(prepared);
+    else models[index] = prepared;
+    if (input.originalName && sourceName !== target) {
+      for (const model of models) {
+        if (Array.isArray(model.fallbackModels))
+          model.fallbackModels = model.fallbackModels.map((name) => (name === sourceName ? target : name));
+      }
+    }
+    writeJsonAtomic(this.filename, { models });
+    this.syncCatalog(models);
+  }
+
   save(input: ModelEntry & { originalName?: string; copyFrom?: string }): void {
-    this.withWriteLock(() => {
-      const models = this.read();
-      const target = input.name?.startsWith('models/') ? input.name : `models/${input.name}`;
-      const sourceName = input.originalName || input.copyFrom || target;
-      const existing = models.find((model) => model.name === sourceName);
-      if ((input.originalName || input.copyFrom) && !existing) throw new Error('Original model no longer exists');
-      if ((input.originalName || input.copyFrom) && sourceName !== target && models.some((m) => m.name === target)) {
-        throw new Error('A model with that name already exists');
-      }
-      const prepared = this.prepare({ ...input, name: target }, existing);
-      const replaceName = input.copyFrom ? target : sourceName;
-      const index = models.findIndex((model) => model.name === replaceName);
-      if (index < 0) models.push(prepared);
-      else models[index] = prepared;
-      if (input.originalName && sourceName !== target) {
-        for (const model of models) {
-          if (Array.isArray(model.fallbackModels))
-            model.fallbackModels = model.fallbackModels.map((name) => (name === sourceName ? target : name));
-        }
-      }
-      writeJsonAtomic(this.filename, { models });
-      this.syncCatalog(models);
-    });
+    this.withWriteLock(() => this.applySave(input));
+  }
+
+  saveAsync(input: ModelEntry & { originalName?: string; copyFrom?: string }): Promise<void> {
+    return this.withWriteLockAsync(() => this.applySave(input));
+  }
+
+  private applyDelete(name: string): void {
+    const models = this.read().filter((model) => model.name !== name);
+    for (const model of models) {
+      if (Array.isArray(model.fallbackModels))
+        model.fallbackModels = model.fallbackModels.filter((item) => item !== name);
+    }
+    writeJsonAtomic(this.filename, { models });
+    this.syncCatalog(models);
   }
 
   delete(name: string): void {
-    this.withWriteLock(() => {
-      const models = this.read().filter((model) => model.name !== name);
-      for (const model of models) {
-        if (Array.isArray(model.fallbackModels))
-          model.fallbackModels = model.fallbackModels.filter((item) => item !== name);
-      }
-      writeJsonAtomic(this.filename, { models });
-      this.syncCatalog(models);
-    });
+    this.withWriteLock(() => this.applyDelete(name));
+  }
+
+  deleteAsync(name: string): Promise<void> {
+    return this.withWriteLockAsync(() => this.applyDelete(name));
+  }
+
+  private assertReasoningTarget(target: ReasoningEffortTarget): void {
+    if (!target || typeof target.name !== 'string') throw new Error('Invalid model target');
+  }
+
+  private applySetReasoningEffort(target: ReasoningEffortTarget, effort: string | undefined): void {
+    const models = this.read();
+    const index = models.findIndex((model) => model.name === target.name);
+    const model = models[index];
+    const format = model ? resolveApiFormat(model.provider, model.apiFormat as ApiFormat | undefined) : undefined;
+    const supportedFormat = format === 'openai' || format === 'anthropic' || format === 'google';
+    if (
+      !model ||
+      model.enabled === false ||
+      model.supportsThinking === false ||
+      model.provider !== target.provider ||
+      model.apiUrl !== target.apiUrl ||
+      model.externalModelName !== target.externalModelName ||
+      (model.apiFormat ?? undefined) !== (target.apiFormat ?? undefined) ||
+      !supportedFormat
+    ) {
+      throw new Error('The selected model changed or is unavailable');
+    }
+    const updated: ModelEntry = { ...model };
+    if (effort === undefined) delete updated.reasoningEffort;
+    else updated.reasoningEffort = effort;
+    const result = validateCustomModel(updated);
+    if (!result.valid) throw new Error(result.error);
+    models[index] = updated;
+    writeJsonAtomic(this.filename, { models });
+    this.syncCatalog(models);
   }
 
   setReasoningEffort(target: ReasoningEffortTarget, effort: string | undefined): void {
-    if (!target || typeof target.name !== 'string') throw new Error('Invalid model target');
-    this.withWriteLock(() => {
-      const models = this.read();
-      const index = models.findIndex((model) => model.name === target.name);
-      const model = models[index];
-      const format = model ? resolveApiFormat(model.provider, model.apiFormat as ApiFormat | undefined) : undefined;
-      const supportedFormat = format === 'openai' || format === 'anthropic' || format === 'google';
-      if (
-        !model ||
-        model.enabled === false ||
-        model.supportsThinking === false ||
-        model.provider !== target.provider ||
-        model.apiUrl !== target.apiUrl ||
-        model.externalModelName !== target.externalModelName ||
-        (model.apiFormat ?? undefined) !== (target.apiFormat ?? undefined) ||
-        !supportedFormat
-      ) {
-        throw new Error('The selected model changed or is unavailable');
-      }
-      const updated: ModelEntry = { ...model };
-      if (effort === undefined) delete updated.reasoningEffort;
-      else updated.reasoningEffort = effort;
-      const result = validateCustomModel(updated);
-      if (!result.valid) throw new Error(result.error);
-      models[index] = updated;
-      writeJsonAtomic(this.filename, { models });
-      this.syncCatalog(models);
-    });
+    this.assertReasoningTarget(target);
+    this.withWriteLock(() => this.applySetReasoningEffort(target, effort));
+  }
+
+  async setReasoningEffortAsync(target: ReasoningEffortTarget, effort: string | undefined): Promise<void> {
+    this.assertReasoningTarget(target);
+    return this.withWriteLockAsync(() => this.applySetReasoningEffort(target, effort));
+  }
+
+  private applyImport(payload: unknown): number {
+    const incoming = normalizeModelConfig(payload);
+    const models = this.read();
+    const seen = new Set<string>();
+    for (const item of incoming) {
+      const name = item.name?.startsWith('models/') ? item.name : `models/${item.name || ''}`;
+      if (seen.has(name)) throw new Error(`Duplicate model in import: ${name}`);
+      seen.add(name);
+      const index = models.findIndex((m) => m.name === name);
+      const prepared = this.prepare({ ...item, name }, models[index]);
+      if (index < 0) models.push(prepared);
+      else models[index] = prepared;
+    }
+    writeJsonAtomic(this.filename, { models });
+    this.syncCatalog(models);
+    return incoming.length;
   }
 
   import(payload: unknown): number {
-    return this.withWriteLock(() => {
-      const incoming = normalizeModelConfig(payload);
-      const models = this.read();
-      const seen = new Set<string>();
-      for (const item of incoming) {
-        const name = item.name?.startsWith('models/') ? item.name : `models/${item.name || ''}`;
-        if (seen.has(name)) throw new Error(`Duplicate model in import: ${name}`);
-        seen.add(name);
-        const index = models.findIndex((m) => m.name === name);
-        const prepared = this.prepare({ ...item, name }, models[index]);
-        if (index < 0) models.push(prepared);
-        else models[index] = prepared;
-      }
-      writeJsonAtomic(this.filename, { models });
-      this.syncCatalog(models);
-      return incoming.length;
-    });
+    return this.withWriteLock(() => this.applyImport(payload));
+  }
+
+  importAsync(payload: unknown): Promise<number> {
+    return this.withWriteLockAsync(() => this.applyImport(payload));
   }
 
   export(): { version: number; models: ModelEntry[] } {

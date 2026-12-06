@@ -24,6 +24,7 @@ const dependencies: Record<string, unknown> = {
   'electron-log': { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
   './proxy/shared': { startCleanupInterval: vi.fn(), stopCleanupInterval: vi.fn() },
   './proxy/modelUtils': {},
+  './proxy/modelCache': {},
   './proxy/cloudCodeRouting': {},
   './proxy/modelCatalog': {},
   './modelIdentity': {},
@@ -33,7 +34,7 @@ const dependencies: Record<string, unknown> = {
   './proxy/customRequest': { stopCustomRequests: vi.fn() },
   './proxy/subagentRouting': { subagentRouting: { clear: vi.fn() } },
   './modelStore': {},
-  './cryptoStore': {},
+  './cryptoStore': { isEncryptionAvailable: () => false },
   './proxy/loopbackSecurity': loopbackSecurity,
   './proxy/listen': listener,
 };

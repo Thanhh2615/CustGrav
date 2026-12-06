@@ -91,6 +91,7 @@ function rejectDuringShutdown(res) {
 // Shared cross-turn state
 const shared_1 = require("./proxy/shared");
 // Model configuration & capability detection
+const modelCache_1 = require("./proxy/modelCache");
 const modelUtils_1 = require("./proxy/modelUtils");
 const cloudCodeRouting_1 = require("./proxy/cloudCodeRouting");
 const modelCatalog_1 = require("./proxy/modelCatalog");
@@ -505,6 +506,11 @@ const checkedConfigBackups = new Set();
 // ─── Model Loading ────────────────────────────────────────────────────────
 function loadCustomModels(options = {}) {
     const filePath = getCustomModelsPath();
+    const includeDisabled = options.includeDisabled === true;
+    const encryptionAvailable = typeof cryptoStore.isEncryptionAvailable === 'function' ? cryptoStore.isEncryptionAvailable() : false;
+    return (0, modelCache_1.getCachedModels)(filePath, includeDisabled, encryptionAvailable, () => loadCustomModelsUncached(filePath, options));
+}
+function loadCustomModelsUncached(filePath, options = {}) {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { validateCustomModel } = require('./schemaValidator');
     if (!fs.existsSync(filePath)) {
@@ -1910,8 +1916,8 @@ function handleRequest(req, res) {
                 writeJsonError(res, 400, 'Invalid model URL encoding');
                 return;
             }
-            const customModels = loadCustomModels();
             const allConfiguredModels = loadCustomModels({ includeDisabled: true });
+            const customModels = allConfiguredModels.filter((m) => m.enabled !== false);
             const matched = matchCustomModel(customModels, decodedModelName);
             if (matched) {
                 res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1931,8 +1937,8 @@ function handleRequest(req, res) {
                 const reqJson = JSON.parse(bodyStr);
                 const modelName = reqJson.model;
                 const modelId = reqJson.modelId ?? reqJson.model_id;
-                const customModels = loadCustomModels();
                 const allConfiguredModels = loadCustomModels({ includeDisabled: true });
+                const customModels = allConfiguredModels.filter((m) => m.enabled !== false);
                 const matchedCustom = matchCustomModel(customModels, modelName, modelId);
                 if (matchedCustom) {
                     const countBody = (reqJson.request && typeof reqJson.request === 'object'
@@ -1963,8 +1969,8 @@ function handleRequest(req, res) {
                 const modelId = reqJson.modelId ?? reqJson.model_id;
                 electron_log_1.default.info(`[Proxy] Cloud Code generation request model: ${modelName}, modelId: ${modelId}, url: ${req.url}, bodyKeys: ${Object.keys(reqJson).join(',')}`);
                 {
-                    const customModels = loadCustomModels();
                     const allConfiguredModels = loadCustomModels({ includeDisabled: true });
+                    const customModels = allConfiguredModels.filter((m) => m.enabled !== false);
                     const actualGeminiBody = { ...(reqJson.request || reqJson) };
                     if (typeof reqJson.sessionId === 'string')
                         actualGeminiBody.sessionId = reqJson.sessionId;
@@ -2039,8 +2045,8 @@ function handleRequest(req, res) {
                 writeJsonError(res, 400, 'Invalid model URL encoding');
                 return;
             }
-            const customModels = loadCustomModels();
             const allConfiguredModels = loadCustomModels({ includeDisabled: true });
+            const customModels = allConfiguredModels.filter((m) => m.enabled !== false);
             if (standardAction === 'countTokens') {
                 try {
                     const parsedCountBody = JSON.parse(bodyStr);

@@ -13,6 +13,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import type { CustomModel } from '../proxy';
 import * as shared from '../proxy/shared';
+import * as modelCache from '../proxy/modelCache';
 import * as modelUtils from '../proxy/modelUtils';
 import * as modelCatalog from '../proxy/modelCatalog';
 import * as modelIdentity from '../modelIdentity';
@@ -74,6 +75,7 @@ async function fixture(models: CustomModel[]) {
     electron: { app: { getPath: () => directory, getAppPath: () => directory } },
     'electron-log': { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
     './proxy/shared': shared,
+    './proxy/modelCache': modelCache,
     './proxy/modelUtils': modelUtils,
     './proxy/modelCatalog': modelCatalog,
     './proxy/subagentRouting': subagentRoutingModule,
@@ -85,7 +87,11 @@ async function fixture(models: CustomModel[]) {
     './proxy/customRequest': customRequest,
     './modelStore': modelStore,
     './schemaValidator': schemaValidator,
-    './cryptoStore': { decryptModels: (value: unknown) => value, removePlaintextBackup: () => false },
+    './cryptoStore': {
+      isEncryptionAvailable: () => false,
+      decryptModels: (value: unknown) => value,
+      removePlaintextBackup: () => false,
+    },
     './proxy/loopbackSecurity': loopbackSecurity,
     './proxy/listen': {
       getRequiredProxyPort: () => undefined,

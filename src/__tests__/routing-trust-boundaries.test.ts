@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import * as modelCatalog from '../proxy/modelCatalog';
+import * as modelCache from '../proxy/modelCache';
 import * as modelUtils from '../proxy/modelUtils';
 import * as modelIdentity from '../modelIdentity';
 import { validateCustomModel } from '../schemaValidator';
@@ -87,6 +88,7 @@ async function proxyFixture(googleUpstream: string, models: Record<string, unkno
     electron: { app: { getAppPath: () => path.resolve('scratch/trust-boundaries-fixture') } },
     'electron-log': log,
     './proxy/shared': { startCleanupInterval: vi.fn(), stopCleanupInterval: vi.fn(), recordOfficialQuota: vi.fn() },
+    './proxy/modelCache': modelCache,
     './proxy/modelUtils': modelUtils,
     './proxy/modelCatalog': modelCatalog,
     './modelIdentity': modelIdentity,

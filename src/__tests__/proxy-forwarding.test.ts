@@ -82,6 +82,11 @@ async function fixture(
     electron: { app: { getAppPath: () => path.resolve('scratch/forwarding-fixture') } },
     'electron-log': log,
     './proxy/shared': { startCleanupInterval: vi.fn(), stopCleanupInterval: vi.fn(), recordOfficialQuota },
+    './proxy/modelCache': {
+      getCachedModels: (_f: string, _i: boolean, _e: boolean, loader: () => unknown[]) => loader(),
+      invalidateCustomModelsCache: () => {},
+      getCustomModelsCacheStats: () => ({ hits: 0, misses: 0 }),
+    },
     './proxy/modelUtils': modelUtils,
     './proxy/modelCatalog': modelCatalog,
     './modelIdentity': modelIdentity,
@@ -100,6 +105,7 @@ async function fixture(
     './modelStore': { readModelConfig: () => models },
     './schemaValidator': { validateCustomModel: () => ({ valid: true }) },
     './cryptoStore': {
+      isEncryptionAvailable: () => false,
       decryptModels: (models: unknown) => JSON.parse(JSON.stringify(models)),
       decryptString: (value: string) => value,
       removePlaintextBackup: () => false,

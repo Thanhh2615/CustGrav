@@ -10,6 +10,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import * as loopbackSecurity from '../proxy/loopbackSecurity';
 import * as shared from '../proxy/shared';
+import * as modelCache from '../proxy/modelCache';
 import * as modelUtils from '../proxy/modelUtils';
 import * as modelCatalog from '../proxy/modelCatalog';
 import * as modelIdentity from '../modelIdentity';
@@ -113,13 +114,18 @@ async function fixture(options: ProxyStartOptions = {}, overrides: Record<string
     electron: { app: { getAppPath: () => directory } },
     'electron-log': { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     './proxy/shared': shared,
+    './proxy/modelCache': modelCache,
     './proxy/modelUtils': modelUtils,
     './proxy/modelCatalog': modelCatalog,
     './modelIdentity': modelIdentity,
     './proxy/customRequest': customRequest,
     './modelStore': modelStore,
     './schemaValidator': schemaValidator,
-    './cryptoStore': { decryptModels: (models: unknown) => models, removePlaintextBackup: () => false },
+    './cryptoStore': {
+      isEncryptionAvailable: () => false,
+      decryptModels: (models: unknown) => models,
+      removePlaintextBackup: () => false,
+    },
     './proxy/subagentRouting': subagentRouting,
     './proxy/subagentModels': subagentModels,
     './proxy/googlePoolFailover': googlePoolFailover,

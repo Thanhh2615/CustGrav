@@ -148,7 +148,9 @@ function createModelActions(manager) {
             })
                 .sort((a, b) => rank(a.name) - rank(b.name));
         },
-        'storage:save-custom-model': manager.saveModel,
+        'storage:save-custom-model': (model) => typeof manager.saveModelAsync === 'function'
+            ? manager.saveModelAsync(model)
+            : manager.saveModel(model),
         'storage:set-model-reasoning-effort': (target, effort) => {
             if (!target || typeof target !== 'object' || Array.isArray(target)) {
                 throw new Error('Invalid model target');
@@ -157,7 +159,11 @@ function createModelActions(manager) {
                 throw new Error('Invalid reasoningEffort');
             }
             const normalizedEffort = typeof effort === 'string' ? effort : undefined;
-            manager.store.setReasoningEffort(target, normalizedEffort);
+            const typedTarget = target;
+            if (typeof manager.setReasoningEffortAsync === 'function') {
+                return manager.setReasoningEffortAsync(typedTarget, normalizedEffort);
+            }
+            manager.store.setReasoningEffort(typedTarget, normalizedEffort);
             return { success: true };
         },
         'storage:check-upstream-update': manager.checkUpstreamUpdate,
@@ -167,18 +173,28 @@ function createModelActions(manager) {
             return manager.openUpstreamUrl(url);
         },
         'storage:delete-custom-model': (name) => {
+            if (typeof manager.deleteModelAsync === 'function') {
+                return manager.deleteModelAsync(name);
+            }
             manager.store.delete(name);
             return { success: true };
         },
         'storage:test-model-connection': manager.testModel,
         'storage:test-model-generation': manager.testGeneration,
         'storage:test-model-tools': manager.testTools,
-        'storage:create-effort-variants': manager.createEffortVariants,
+        'storage:create-effort-variants': (name) => typeof manager.createEffortVariantsAsync === 'function'
+            ? manager.createEffortVariantsAsync(name)
+            : manager.createEffortVariants(name),
         'storage:get-provider-presets': manager.presets,
         'storage:discover-models': manager.discoverModels,
         'storage:discover-local': manager.discoverLocal,
         'storage:export-custom-models': () => manager.store.export(),
-        'storage:import-custom-models': (payload) => ({ success: true, count: manager.store.import(payload) }),
+        'storage:import-custom-models': (payload) => {
+            if (typeof manager.importModelsAsync === 'function') {
+                return manager.importModelsAsync(payload);
+            }
+            return { success: true, count: manager.store.import(payload) };
+        },
         'storage:get-gateway': manager.getGateway,
         'storage:save-gateway': manager.saveGateway,
         'storage:test-gateway': manager.testGateway,

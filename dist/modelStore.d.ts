@@ -46,18 +46,31 @@ export declare class ModelStore {
     constructor(filename: string, codec: SecretCodec, pendingAccount?: (id: string) => Record<string, unknown> | undefined);
     private lockKey;
     private withWriteLock;
+    private withWriteLockAsync;
     runSerialized<T>(task: () => Promise<T> | T): Promise<T>;
     read(): ModelEntry[];
     list(): ModelEntry[];
     private prepare;
     private syncCatalog;
+    private applySave;
     save(input: ModelEntry & {
         originalName?: string;
         copyFrom?: string;
     }): void;
+    saveAsync(input: ModelEntry & {
+        originalName?: string;
+        copyFrom?: string;
+    }): Promise<void>;
+    private applyDelete;
     delete(name: string): void;
+    deleteAsync(name: string): Promise<void>;
+    private assertReasoningTarget;
+    private applySetReasoningEffort;
     setReasoningEffort(target: ReasoningEffortTarget, effort: string | undefined): void;
+    setReasoningEffortAsync(target: ReasoningEffortTarget, effort: string | undefined): Promise<void>;
+    private applyImport;
     import(payload: unknown): number;
+    importAsync(payload: unknown): Promise<number>;
     export(): {
         version: number;
         models: ModelEntry[];

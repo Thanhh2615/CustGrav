@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import * as shared from '../proxy/shared';
+import * as modelCache from '../proxy/modelCache';
 import * as modelCatalog from '../proxy/modelCatalog';
 import * as modelUtils from '../proxy/modelUtils';
 import * as modelIdentity from '../modelIdentity';
@@ -281,6 +282,7 @@ function loadRealProxy(httpsOverride?: { request: typeof http.request }): Loaded
     },
     'electron-log': { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
     './proxy/shared': shared,
+    './proxy/modelCache': modelCache,
     './proxy/modelCatalog': modelCatalog,
     './proxy/modelUtils': modelUtils,
     './modelIdentity': modelIdentity,

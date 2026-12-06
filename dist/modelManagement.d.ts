@@ -1,4 +1,4 @@
-import { ModelStore, ModelEntry, SecretCodec } from './modelStore';
+import { ModelStore, ModelEntry, ReasoningEffortTarget, SecretCodec } from './modelStore';
 import type { CustomModelPricing } from './modelCatalogManifest';
 import { loginGoogleAccount, GoogleLoginOptions } from './googleOAuth';
 import { prepareGoogleAccount } from './googleOnboarding';
@@ -51,6 +51,19 @@ export declare function createModelManager(directory: string, codec: SecretCodec
     saveModel: (model: ModelEntry) => {
         success: boolean;
     };
+    saveModelAsync: (model: ModelEntry) => Promise<{
+        success: boolean;
+    }>;
+    deleteModelAsync(name: string): Promise<{
+        success: boolean;
+    }>;
+    importModelsAsync(payload: unknown): Promise<{
+        success: boolean;
+        count: number;
+    }>;
+    setReasoningEffortAsync(target: ReasoningEffortTarget, effort: string | undefined): Promise<{
+        success: boolean;
+    }>;
     syncCatalog: () => void;
     presets: () => readonly import("./providers").ProviderPreset[];
     discoverModels: (input: ProbeParams) => Promise<{
@@ -65,6 +78,10 @@ export declare function createModelManager(directory: string, codec: SecretCodec
         success: boolean;
         count: number;
     };
+    createEffortVariantsAsync(name: string): Promise<{
+        success: boolean;
+        count: number;
+    }>;
     googleLogin(options: GoogleLoginOptions): Promise<{
         success: boolean;
         account: GoogleAccount;

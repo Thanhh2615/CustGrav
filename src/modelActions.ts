@@ -133,7 +133,10 @@ export function createModelActions(
         })
         .sort((a, b) => rank(a.name) - rank(b.name));
     },
-    'storage:save-custom-model': manager.saveModel,
+    'storage:save-custom-model': (model: unknown) =>
+      typeof manager.saveModelAsync === 'function'
+        ? manager.saveModelAsync(model as Parameters<typeof manager.saveModel>[0])
+        : manager.saveModel(model as Parameters<typeof manager.saveModel>[0]),
     'storage:set-model-reasoning-effort': (target: unknown, effort: unknown) => {
       if (!target || typeof target !== 'object' || Array.isArray(target)) {
         throw new Error('Invalid model target');
@@ -142,10 +145,11 @@ export function createModelActions(
         throw new Error('Invalid reasoningEffort');
       }
       const normalizedEffort = typeof effort === 'string' ? effort : undefined;
-      manager.store.setReasoningEffort(
-        target as Parameters<typeof manager.store.setReasoningEffort>[0],
-        normalizedEffort,
-      );
+      const typedTarget = target as Parameters<typeof manager.store.setReasoningEffort>[0];
+      if (typeof manager.setReasoningEffortAsync === 'function') {
+        return manager.setReasoningEffortAsync(typedTarget, normalizedEffort);
+      }
+      manager.store.setReasoningEffort(typedTarget, normalizedEffort);
       return { success: true };
     },
     'storage:check-upstream-update': manager.checkUpstreamUpdate,
@@ -153,19 +157,30 @@ export function createModelActions(
       if (typeof url !== 'string' || !url.trim()) throw new Error('Invalid upstream URL');
       return manager.openUpstreamUrl(url);
     },
-    'storage:delete-custom-model': (name: string) => {
-      manager.store.delete(name);
+    'storage:delete-custom-model': (name: unknown) => {
+      if (typeof manager.deleteModelAsync === 'function') {
+        return manager.deleteModelAsync(name as string);
+      }
+      manager.store.delete(name as string);
       return { success: true };
     },
     'storage:test-model-connection': manager.testModel,
     'storage:test-model-generation': manager.testGeneration,
     'storage:test-model-tools': manager.testTools,
-    'storage:create-effort-variants': manager.createEffortVariants,
+    'storage:create-effort-variants': (name: unknown) =>
+      typeof manager.createEffortVariantsAsync === 'function'
+        ? manager.createEffortVariantsAsync(name as string)
+        : manager.createEffortVariants(name as string),
     'storage:get-provider-presets': manager.presets,
     'storage:discover-models': manager.discoverModels,
     'storage:discover-local': manager.discoverLocal,
     'storage:export-custom-models': () => manager.store.export(),
-    'storage:import-custom-models': (payload) => ({ success: true, count: manager.store.import(payload) }),
+    'storage:import-custom-models': (payload: unknown) => {
+      if (typeof manager.importModelsAsync === 'function') {
+        return manager.importModelsAsync(payload);
+      }
+      return { success: true, count: manager.store.import(payload) };
+    },
     'storage:get-gateway': manager.getGateway,
     'storage:save-gateway': manager.saveGateway,
     'storage:test-gateway': manager.testGateway,
