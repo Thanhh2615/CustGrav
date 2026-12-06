@@ -45,6 +45,7 @@ exports.setLanguageServerPortResolver = setLanguageServerPortResolver;
 exports.toProtoInt32 = toProtoInt32;
 exports.resolveModelProviderForCatalog = resolveModelProviderForCatalog;
 exports.catalogThinkingConfig = catalogThinkingConfig;
+exports.getUnreadableEncryptedModels = getUnreadableEncryptedModels;
 exports.loadCustomModels = loadCustomModels;
 exports.resolveFileData = resolveFileData;
 exports.readVarint = readVarint;
@@ -503,17 +504,27 @@ function getAdvertisedModelCapabilities(model) {
 }
 /** Configuration files whose leftover backup has already been looked at in this process. */
 const checkedConfigBackups = new Set();
-// ─── Model Loading ────────────────────────────────────────────────────────
+const unreadableEncryptedModelsByKey = new Map();
+let activeUnreadableKey = '';
+function makeUnreadableLoadKey(filePath, encryptionAvailable) {
+    return `${path.resolve(filePath)}\0${encryptionAvailable ? '1' : '0'}`;
+}
+function getUnreadableEncryptedModels() {
+    return (unreadableEncryptedModelsByKey.get(activeUnreadableKey) ?? []).map((entry) => ({ ...entry }));
+}
 function loadCustomModels(options = {}) {
     const filePath = getCustomModelsPath();
     const includeDisabled = options.includeDisabled === true;
     const encryptionAvailable = typeof cryptoStore.isEncryptionAvailable === 'function' ? cryptoStore.isEncryptionAvailable() : false;
-    return (0, modelCache_1.getCachedModels)(filePath, includeDisabled, encryptionAvailable, () => loadCustomModelsUncached(filePath, options));
+    activeUnreadableKey = makeUnreadableLoadKey(filePath, encryptionAvailable);
+    return (0, modelCache_1.getCachedModels)(filePath, includeDisabled, encryptionAvailable, () => loadCustomModelsUncached(filePath, options, encryptionAvailable));
 }
-function loadCustomModelsUncached(filePath, options = {}) {
+function loadCustomModelsUncached(filePath, options = {}, encryptionAvailable = false) {
+    const loadKey = makeUnreadableLoadKey(filePath, encryptionAvailable);
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { validateCustomModel } = require('./schemaValidator');
     if (!fs.existsSync(filePath)) {
+        unreadableEncryptedModelsByKey.set(loadKey, []);
         const defaultModels = {
             models: [
                 {
@@ -620,14 +631,27 @@ function loadCustomModelsUncached(filePath, options = {}) {
             cryptoStore.removePlaintextBackup(filePath);
         }
         const decrypted = cryptoStore.decryptModels(models);
+        const unreadableReasons = new Map();
+        const recordUnreadable = (modelName, value) => {
+            const key = modelName || 'unknown';
+            const reason = value === 'DECRYPTION_FAILED_STORAGE_UNAVAILABLE' ||
+                (!encryptionAvailable && typeof value === 'string' && value.startsWith('enc:'))
+                ? 'SAFE_STORAGE_UNAVAILABLE'
+                : 'DECRYPTION_FAILED';
+            if (unreadableReasons.get(key) !== 'SAFE_STORAGE_UNAVAILABLE') {
+                unreadableReasons.set(key, reason);
+            }
+        };
         for (const model of decrypted) {
             if (/^(DECRYPTION_FAILED|enc:|fallback:|local-gcm:)/.test(model.apiKey || '')) {
                 model.enabled = false;
+                recordUnreadable(model.name, model.apiKey);
                 electron_log_1.default.warn('[Proxy] Skipping a model whose API key could not be decrypted');
                 continue;
             }
             if (model.googleAccounts) {
                 const hadAccounts = model.googleAccounts.length > 0;
+                let googleUnreadableValue;
                 model.googleAccounts = model.googleAccounts.flatMap((account) => {
                     const decryptedAccount = { ...account };
                     for (const field of ['accessToken', 'refreshToken', 'clientSecret']) {
@@ -638,6 +662,7 @@ function loadCustomModelsUncached(filePath, options = {}) {
                             decryptedAccount[field] = cryptoStore.decryptString(value);
                         }
                         if (/^(DECRYPTION_FAILED|enc:|fallback:|local-gcm:)/.test(decryptedAccount[field] || '')) {
+                            googleUnreadableValue = decryptedAccount[field];
                             electron_log_1.default.warn('[Proxy] Skipping a Google account whose credentials could not be decrypted');
                             return [];
                         }
@@ -646,6 +671,7 @@ function loadCustomModelsUncached(filePath, options = {}) {
                 });
                 if (hadAccounts && model.googleAccounts.length === 0) {
                     model.enabled = false;
+                    recordUnreadable(model.name, googleUnreadableValue);
                     electron_log_1.default.warn('[Proxy] Disabling a model because all Google accounts failed decryption');
                 }
                 model.encryptedGoogleAccounts = false;
@@ -656,6 +682,7 @@ function loadCustomModelsUncached(filePath, options = {}) {
                     const decryptedHeader = model.encryptedHeaders || hasPrefix ? cryptoStore.decryptString(value) : value;
                     if (/^(DECRYPTION_FAILED|enc:|fallback:|local-gcm:)/.test(decryptedHeader || '')) {
                         model.enabled = false;
+                        recordUnreadable(model.name, decryptedHeader);
                         electron_log_1.default.warn('[Proxy] Skipping a model whose custom header could not be decrypted');
                         return [key, ''];
                     }
@@ -663,6 +690,14 @@ function loadCustomModelsUncached(filePath, options = {}) {
                 }));
                 model.encryptedHeaders = false;
             }
+        }
+        const unreadableList = [...unreadableReasons.entries()].map(([name, reason]) => ({
+            name,
+            reason,
+        }));
+        unreadableEncryptedModelsByKey.set(loadKey, unreadableList);
+        if (unreadableList.length > 0) {
+            electron_log_1.default.warn(`[Proxy] Model credentials require Desktop safeStorage or portable migration | count=${unreadableList.length}`);
         }
         // Validate all models
         const validModels = [];
@@ -688,6 +723,7 @@ function loadCustomModelsUncached(filePath, options = {}) {
         return validModels;
     }
     catch (e) {
+        unreadableEncryptedModelsByKey.set(loadKey, []);
         electron_log_1.default.error('[Proxy] Failed to parse custom_models.json', e);
         return [];
     }
@@ -1802,8 +1838,12 @@ function handleRequest(req, res) {
         return;
     }
     if (req.method === 'GET' && requestUrl.pathname === '/metrics') {
+        const modelsFile = getCustomModelsPath();
+        if (fs.existsSync(modelsFile) && typeof modelCache_1.getCachedModels === 'function') {
+            loadCustomModels();
+        }
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify((0, customRequest_1.getProxyMetrics)()));
+        res.end(JSON.stringify({ ...(0, customRequest_1.getProxyMetrics)(), unreadableEncryptedModels: getUnreadableEncryptedModels() }));
         return;
     }
     // P0-4: Enforce maximum request body size to prevent memory exhaustion DoS while
@@ -2305,6 +2345,8 @@ function stopProxy() {
         stopUpstreams();
         // Final native responses may create routing markers while shutdown drains.
         subagentRouting_1.subagentRouting.clear();
+        unreadableEncryptedModelsByKey.clear();
+        activeUnreadableKey = '';
         aicodeMendelActive = false;
         aicodeOrigin = DEFAULT_AICODE_ORIGIN;
         server = null;

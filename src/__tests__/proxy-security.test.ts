@@ -143,6 +143,8 @@ async function fixture(options: ProxyStartOptions = {}, overrides: Record<string
       startProxy(options: ProxyStartOptions): Promise<number>;
       stopProxy(): Promise<void>;
       setLanguageServerPortResolver(resolve: () => number): void;
+      loadCustomModels(options?: { includeDisabled?: boolean }): unknown[];
+      getUnreadableEncryptedModels(): Array<{ name: string; reason: string }>;
     },
   };
   runInNewContext(compiled, {
@@ -389,6 +391,66 @@ describe('stored credential upkeep', () => {
     expect(saved.customHeaders['X-Extra']).toMatch(/^local-gcm:/);
     expect(cryptoStore.decryptString(saved.customHeaders['X-Extra'])).toBe('retired-form-header');
     expect(fs.existsSync(`${file}.bak`)).toBe(false);
+  });
+
+  it('tracks unreadable safeStorage-encrypted models across cache hits, exposes them in /metrics, and clears on reload', async () => {
+    const app = await fixture({}, { './cryptoStore': cryptoStore });
+    cryptoStore.configureCredentialDirectory(app.directory);
+    const file = path.join(app.directory, 'custom_models.json');
+    const baseModel = JSON.parse(fs.readFileSync(file, 'utf8')).models[0];
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        models: [
+          {
+            ...baseModel,
+            name: 'models/desktop-only',
+            apiKey: 'enc:c2VjcmV0',
+            encrypted: true,
+            enabled: true,
+          },
+        ],
+      }),
+    );
+
+    // First load (cache miss) + second load (cache hit) must both report the unreadable model accurately.
+    app.loadCustomModels();
+    expect(app.getUnreadableEncryptedModels()).toEqual([
+      { name: 'models/desktop-only', reason: 'SAFE_STORAGE_UNAVAILABLE' },
+    ]);
+    app.loadCustomModels();
+    expect(app.getUnreadableEncryptedModels()).toEqual([
+      { name: 'models/desktop-only', reason: 'SAFE_STORAGE_UNAVAILABLE' },
+    ]);
+
+    const metricsRes = await request(app.port, '/metrics', {}, undefined, 'GET');
+    expect(metricsRes.status).toBe(200);
+    const metrics = JSON.parse(metricsRes.body) as {
+      unreadableEncryptedModels?: Array<{ name: string; reason: string }>;
+    };
+    expect(metrics.unreadableEncryptedModels).toEqual([
+      { name: 'models/desktop-only', reason: 'SAFE_STORAGE_UNAVAILABLE' },
+    ]);
+
+    // After migrating to a portable local-gcm key, reload clears unreadableEncryptedModels.
+    const portableKey = cryptoStore.encryptString('portable-secret');
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        models: [
+          {
+            ...baseModel,
+            name: 'models/desktop-only',
+            apiKey: portableKey,
+            encrypted: true,
+            enabled: true,
+          },
+        ],
+      }),
+    );
+    modelCache.invalidateCustomModelsCache(file);
+    app.loadCustomModels();
+    expect(app.getUnreadableEncryptedModels()).toEqual([]);
   });
 });
 

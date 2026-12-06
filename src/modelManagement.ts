@@ -28,6 +28,7 @@ import { loginGoogleAccount, GoogleLoginOptions } from './googleOAuth';
 import { prepareGoogleAccount } from './googleOnboarding';
 import { runGenerationProbe, runToolCallingProbe, type ToolProbeOptions } from './generationProbe';
 import { validateCustomModel } from './schemaValidator';
+import { getCredentialStorageMode, type CredentialStorageMode } from './cryptoStore';
 import type { CustomModel } from './proxy';
 import {
   GoogleAccount,
@@ -954,6 +955,45 @@ export function createModelManager(
     },
     googlePoolStatus() {
       return { success: true, accounts: getGooglePoolStatus() };
+    },
+    getCredentialDiagnostics(): {
+      mode: CredentialStorageMode;
+      unreadableEncryptedModels: Array<{ name: string; reason: string }>;
+    } {
+      const reasons = new Map<string, string>();
+      const inspectSecret = (modelName: string, raw: unknown, isEncrypted: boolean) => {
+        if (typeof raw !== 'string' || !raw || raw === 'none') return;
+        if (!isEncrypted && !/^(enc:|fallback:|local-gcm:)/.test(raw)) return;
+        const decoded = decodeSecret(raw, codec);
+        if (!/^(DECRYPTION_FAILED|enc:|fallback:|local-gcm:)/.test(decoded)) return;
+        const reason =
+          decoded === 'DECRYPTION_FAILED_STORAGE_UNAVAILABLE'
+            ? 'SAFE_STORAGE_UNAVAILABLE'
+            : 'DECRYPTION_FAILED';
+        if (reasons.get(modelName) !== 'SAFE_STORAGE_UNAVAILABLE') {
+          reasons.set(modelName, reason);
+        }
+      };
+      for (const model of store.read()) {
+        const name = model.name || 'unknown';
+        inspectSecret(name, model.apiKey, Boolean(model.encrypted));
+        if (model.customHeaders && typeof model.customHeaders === 'object') {
+          for (const value of Object.values(model.customHeaders as Record<string, unknown>)) {
+            inspectSecret(name, value, Boolean(model.encryptedHeaders));
+          }
+        }
+        if (Array.isArray(model.googleAccounts)) {
+          for (const account of model.googleAccounts as GoogleAccount[]) {
+            inspectSecret(name, account.accessToken, Boolean(model.encryptedGoogleAccounts));
+            inspectSecret(name, account.refreshToken, Boolean(model.encryptedGoogleAccounts));
+            inspectSecret(name, account.clientSecret, Boolean(model.encryptedGoogleAccounts));
+          }
+        }
+      }
+      return {
+        mode: getCredentialStorageMode(),
+        unreadableEncryptedModels: [...reasons.entries()].map(([name, reason]) => ({ name, reason })),
+      };
     },
     googleLinkAccount(input: { modelName: string; accountId: string; replaceAccountId?: string }) {
       const account = pendingAccount(input.accountId);

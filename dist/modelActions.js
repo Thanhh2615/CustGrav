@@ -210,14 +210,21 @@ function createModelActions(manager) {
         'storage:google-remove-account': manager.googleRemoveAccount,
         'storage:get-diagnostics': diagnostics_1.getDiagnostics,
         'storage:clear-diagnostics': diagnostics_1.clearDiagnostics,
-        'storage:get-overview': () => ({
-            success: true,
-            uptimeSec: (0, customRequest_1.getProxyUptimeSec)(),
-            metrics: (0, customRequest_1.getProxyMetrics)(),
-            diagnostics: (0, diagnostics_1.getDiagnostics)(),
-            models: toOverviewModels(manager.store.list()),
-            googlePool: manager.googlePoolStatus(),
-        }),
+        'storage:get-overview': () => {
+            const credentialDiagnostics = typeof manager.getCredentialDiagnostics === 'function'
+                ? manager.getCredentialDiagnostics()
+                : { mode: 'auto', unreadableEncryptedModels: [] };
+            return {
+                success: true,
+                uptimeSec: (0, customRequest_1.getProxyUptimeSec)(),
+                metrics: (0, customRequest_1.getProxyMetrics)(),
+                diagnostics: (0, diagnostics_1.getDiagnostics)(),
+                models: toOverviewModels(manager.store.list()),
+                googlePool: manager.googlePoolStatus(),
+                credentialMode: credentialDiagnostics.mode,
+                unreadableEncryptedModels: credentialDiagnostics.unreadableEncryptedModels,
+            };
+        },
         'storage:reset-circuits': () => ({ success: true, ...(0, customRequest_1.resetCircuitBreakers)() }),
         'storage:get-chat-context-usage': (payload) => (0, chatContext_1.getContextInformation)(payload, path.dirname(manager.store.filename), manager.store.list()),
     };

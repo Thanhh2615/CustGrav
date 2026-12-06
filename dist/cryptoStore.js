@@ -37,11 +37,13 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.configureCredentialDirectory = configureCredentialDirectory;
+exports.getCredentialStorageMode = getCredentialStorageMode;
 exports.removePlaintextBackup = removePlaintextBackup;
 exports.isEncryptionAvailable = isEncryptionAvailable;
 exports.encryptString = encryptString;
 exports.decryptString = decryptString;
 exports.protectStoredSecret = protectStoredSecret;
+exports.migrateModelSecretsToPortable = migrateModelSecretsToPortable;
 exports.encryptModels = encryptModels;
 exports.decryptModels = decryptModels;
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -63,11 +65,54 @@ let credentialDirectory;
 function configureCredentialDirectory(directory) {
     credentialDirectory = path.resolve(directory);
 }
+class CredentialSymlinkError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = 'CredentialSymlinkError';
+    }
+}
+function getCredentialStorageMode() {
+    const raw = typeof process !== 'undefined' && process.env && typeof process.env.CUSTGRAV_CREDENTIAL_MODE === 'string'
+        ? process.env.CUSTGRAV_CREDENTIAL_MODE.trim().toLowerCase()
+        : '';
+    if (raw === 'portable')
+        return 'portable';
+    if (raw === 'safe-storage')
+        return 'safe-storage';
+    return 'auto';
+}
+function assertNotSymlinkPath(targetPath, requireRegularFile) {
+    let stat;
+    try {
+        stat = fs.lstatSync(targetPath);
+    }
+    catch (error) {
+        if (error.code === 'ENOENT')
+            return;
+        throw error;
+    }
+    if (stat.isSymbolicLink()) {
+        throw new CredentialSymlinkError('Refusing to use symlinked credential key path');
+    }
+    if (requireRegularFile && !stat.isFile()) {
+        throw new CredentialSymlinkError('Refusing to use non-regular credential key file');
+    }
+}
+function assertSafeKeyLocation(directory, filename, checkGeminiParent) {
+    if (checkGeminiParent) {
+        assertNotSymlinkPath(path.dirname(directory), false);
+    }
+    assertNotSymlinkPath(directory, false);
+    assertNotSymlinkPath(filename, true);
+}
 function localKey(create) {
+    const usingCustomDirectory = Boolean(credentialDirectory);
     const directory = credentialDirectory || path.join(app?.getPath('home') || os.homedir(), '.gemini', 'antigravity');
     const filename = path.join(directory, '.model-credentials-key');
+    assertSafeKeyLocation(directory, filename, !usingCustomDirectory);
     if (create && !fs.existsSync(filename)) {
         fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+        assertSafeKeyLocation(directory, filename, !usingCustomDirectory);
         try {
             fs.writeFileSync(filename, (0, crypto_1.randomBytes)(32), { mode: 0o600, flag: 'wx' });
         }
@@ -76,6 +121,7 @@ function localKey(create) {
                 throw error;
         }
     }
+    assertSafeKeyLocation(directory, filename, !usingCustomDirectory);
     const key = fs.readFileSync(filename);
     if (key.length !== 32)
         throw new Error('Invalid local credential encryption key');
@@ -137,6 +183,23 @@ function isEncryptionAvailable() {
 function encryptString(plainText) {
     if (!plainText || plainText === 'none')
         return plainText;
+    const mode = getCredentialStorageMode();
+    if (mode === 'portable') {
+        return encryptLocal(plainText);
+    }
+    if (mode === 'safe-storage') {
+        if (!isEncryptionAvailable()) {
+            throw new Error('OS safeStorage is unavailable in safe-storage credential mode');
+        }
+        try {
+            const buffer = safeStorage.encryptString(plainText);
+            return 'enc:' + buffer.toString('base64');
+        }
+        catch {
+            electron_log_1.default.error('[CryptoStore] safeStorage encryption failed in safe-storage mode.');
+            throw new Error('OS safeStorage encryption failed');
+        }
+    }
     if (isEncryptionAvailable()) {
         try {
             const buffer = safeStorage.encryptString(plainText);
@@ -166,7 +229,9 @@ function decryptString(encryptedText) {
             cipher.setAuthTag(bytes.subarray(12, 28));
             return Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString('utf8');
         }
-        catch {
+        catch (error) {
+            if (error instanceof CredentialSymlinkError)
+                throw error;
             electron_log_1.default.error('[CryptoStore] Local credentials could not be decrypted. Check the credential key or re-enter the key.');
             return 'DECRYPTION_FAILED';
         }
@@ -209,6 +274,71 @@ function protectStoredSecret(value) {
         return encryptString(value);
     const plain = decryptString(value);
     return plain === 'DECRYPTION_FAILED' ? value : encryptString(plain);
+}
+function migrateSecretFieldToPortable(value) {
+    if (typeof value !== 'string' || !value || value === 'none' || value.startsWith('local-gcm:')) {
+        return { value, migrated: false };
+    }
+    const plain = value.startsWith('enc:') || value.startsWith('fallback:') ? decryptString(value) : value;
+    if (!plain || plain === 'DECRYPTION_FAILED' || plain === 'DECRYPTION_FAILED_STORAGE_UNAVAILABLE') {
+        return { value, migrated: false };
+    }
+    return { value: encryptLocal(plain), migrated: true };
+}
+function migrateModelSecretsToPortable(models) {
+    if (!models || !Array.isArray(models))
+        return { models: [], migratedCount: 0 };
+    let migratedCount = 0;
+    const migratedModels = models.map((model) => {
+        const next = { ...model };
+        const apiKeyResult = migrateSecretFieldToPortable(next.apiKey);
+        if (apiKeyResult.migrated) {
+            next.apiKey = apiKeyResult.value;
+            next.encrypted = true;
+            migratedCount += 1;
+        }
+        if (next.customHeaders && typeof next.customHeaders === 'object' && !Array.isArray(next.customHeaders)) {
+            let headersChanged = false;
+            const nextHeaders = {};
+            for (const [key, value] of Object.entries(next.customHeaders)) {
+                const headerResult = migrateSecretFieldToPortable(value);
+                nextHeaders[key] = headerResult.value;
+                if (headerResult.migrated) {
+                    headersChanged = true;
+                    migratedCount += 1;
+                }
+            }
+            if (headersChanged) {
+                next.customHeaders = nextHeaders;
+                next.encryptedHeaders = true;
+            }
+        }
+        if (Array.isArray(next.googleAccounts)) {
+            let accountsChanged = false;
+            const nextAccounts = next.googleAccounts.map((account) => {
+                if (!account || typeof account !== 'object')
+                    return account;
+                const copy = { ...account };
+                let accountChanged = false;
+                for (const field of ['accessToken', 'refreshToken', 'clientSecret']) {
+                    const fieldResult = migrateSecretFieldToPortable(copy[field]);
+                    if (fieldResult.migrated) {
+                        copy[field] = fieldResult.value;
+                        accountChanged = true;
+                        accountsChanged = true;
+                        migratedCount += 1;
+                    }
+                }
+                return accountChanged ? copy : account;
+            });
+            if (accountsChanged) {
+                next.googleAccounts = nextAccounts;
+                next.encryptedGoogleAccounts = true;
+            }
+        }
+        return next;
+    });
+    return { models: migratedModels, migratedCount };
 }
 /**
  * Iterates through a list of custom models and encrypts their API keys.

@@ -10,18 +10,29 @@ const source = ts.transpileModule(fs.readFileSync(path.resolve('src/cryptoStore.
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 const directories: string[] = [];
-function fixture(available = false, failEncryption = false, failDecryption = false) {
+function fixture(
+  available = false,
+  failEncryption = false,
+  failDecryption = false,
+  options: { env?: Record<string, string | undefined>; fsOverride?: typeof fs } = {},
+) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-crypto-'));
   directories.push(directory);
   const logs: unknown[][] = [];
   const api = {} as {
+    configureCredentialDirectory(dir: string): void;
+    getCredentialStorageMode(): 'auto' | 'portable' | 'safe-storage';
     encryptString(value: string): string;
     decryptString(value: string): string;
     protectStoredSecret(value: string): string;
     removePlaintextBackup(filePath: string): boolean;
+    migrateModelSecretsToPortable(models: Record<string, unknown>[]): {
+      models: Record<string, unknown>[];
+      migratedCount: number;
+    };
   };
   const dependencies: Record<string, unknown> = {
-    fs,
+    fs: options.fsOverride ?? fs,
     path,
     crypto,
     'node:os': os,
@@ -48,6 +59,7 @@ function fixture(available = false, failEncryption = false, failDecryption = fal
       return dependencies[id];
     },
     Buffer,
+    process: { env: options.env ?? {} },
     console: { log() {}, error() {} },
   });
   return { ...api, logs, directory, keyPath: path.join(directory, '.gemini', 'antigravity', '.model-credentials-key') };
@@ -118,6 +130,107 @@ describe('credential encryption', () => {
     expect(codec.protectStoredSecret('enc:AA==')).toBe('enc:AA==');
     expect(codec.protectStoredSecret('none')).toBe('none');
     expect(codec.protectStoredSecret('')).toBe('');
+  });
+
+  it('refuses to read or write .model-credentials-key when the file or parent path is a symlink', () => {
+    // 1) Parent directory symlink/junction (real filesystem test on both POSIX and Windows)
+    const parentCodec = fixture(false);
+    const realTargetDir = path.join(parentCodec.directory, 'real-dir');
+    const linkDir = path.join(parentCodec.directory, 'linked-dir');
+    fs.mkdirSync(realTargetDir, { recursive: true });
+    fs.symlinkSync(realTargetDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+    parentCodec.configureCredentialDirectory(linkDir);
+    expect(() => parentCodec.encryptString('secret')).toThrow(/symlink/i);
+    expect(() => parentCodec.decryptString('local-gcm:' + Buffer.alloc(32).toString('base64'))).toThrow(/symlink/i);
+
+    // 2) Key file symlink (real symlink when OS allows, deterministic lstatSync guard fallback on Windows EPERM)
+    const fileCodecBase = fixture(false);
+    const keyDir = path.dirname(fileCodecBase.keyPath);
+    fs.mkdirSync(keyDir, { recursive: true });
+    const outsideKey = path.join(fileCodecBase.directory, 'outside-key');
+    fs.writeFileSync(outsideKey, crypto.randomBytes(32));
+    let usedRealFileSymlink = false;
+    try {
+      fs.symlinkSync(outsideKey, fileCodecBase.keyPath, 'file');
+      usedRealFileSymlink = true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'EPERM' && code !== 'EACCES') throw error;
+    }
+
+    if (usedRealFileSymlink) {
+      expect(() => fileCodecBase.encryptString('secret')).toThrow(/symlink/i);
+      expect(() => fileCodecBase.decryptString('local-gcm:' + Buffer.alloc(32).toString('base64'))).toThrow(/symlink/i);
+    } else {
+      const fakeSymlinkFs = {
+        ...fs,
+        lstatSync: (target: fs.PathLike, ...rest: unknown[]) => {
+          if (path.basename(String(target)) === '.model-credentials-key') {
+            return {
+              isSymbolicLink: () => true,
+              isFile: () => false,
+            } as unknown as fs.Stats;
+          }
+          return (fs.lstatSync as (...args: unknown[]) => fs.Stats)(target, ...rest);
+        },
+      } as typeof fs;
+      const guardedCodec = fixture(false, false, false, { fsOverride: fakeSymlinkFs });
+      expect(() => guardedCodec.encryptString('secret')).toThrow(/symlink/i);
+      expect(() => guardedCodec.decryptString('local-gcm:' + Buffer.alloc(32).toString('base64'))).toThrow(/symlink/i);
+    }
+  });
+
+  it('encrypts with local-gcm: when CUSTGRAV_CREDENTIAL_MODE=portable even when safeStorage is available, and migrates secrets cleanly', () => {
+    const desktopPortable = fixture(true, false, false, { env: { CUSTGRAV_CREDENTIAL_MODE: 'portable' } });
+    expect(desktopPortable.getCredentialStorageMode()).toBe('portable');
+    const portableCipher = desktopPortable.encryptString('cross-runtime-secret');
+    expect(portableCipher).toMatch(/^local-gcm:/);
+
+    // Standalone Node (safeStorage unavailable) reading the same credential directory decrypts cleanly
+    const standaloneNode = fixture(false);
+    standaloneNode.configureCredentialDirectory(path.dirname(desktopPortable.keyPath));
+    expect(standaloneNode.decryptString(portableCipher)).toBe('cross-runtime-secret');
+
+    // Default auto mode with safeStorage available still uses enc: without creating keyfile
+    const desktopAuto = fixture(true);
+    expect(desktopAuto.getCredentialStorageMode()).toBe('auto');
+    const osCipher = desktopAuto.encryptString('os-only-secret');
+    expect(osCipher).toMatch(/^enc:/);
+    expect(fs.existsSync(desktopAuto.keyPath)).toBe(false);
+
+    // migrateModelSecretsToPortable converts enc: secrets across apiKey, customHeaders, and googleAccounts into local-gcm:
+    const inputModels = [
+      {
+        name: 'models/a',
+        apiKey: desktopAuto.encryptString('key-a'),
+        encrypted: true,
+        customHeaders: { 'X-Token': desktopAuto.encryptString('hdr-a') },
+        encryptedHeaders: true,
+        googleAccounts: [
+          {
+            id: 'acc-1',
+            accessToken: desktopAuto.encryptString('tok-a'),
+            refreshToken: desktopAuto.encryptString('ref-a'),
+            clientSecret: desktopAuto.encryptString('sec-a'),
+          },
+        ],
+        encryptedGoogleAccounts: true,
+      },
+    ];
+    const snapshot = structuredClone(inputModels);
+    const migrated = desktopAuto.migrateModelSecretsToPortable(inputModels);
+    expect(migrated.migratedCount).toBe(5);
+    expect(inputModels).toEqual(snapshot);
+    const out = migrated.models[0] as Record<string, unknown>;
+    expect(out.apiKey).toMatch(/^local-gcm:/);
+    expect((out.customHeaders as Record<string, string>)['X-Token']).toMatch(/^local-gcm:/);
+    const acc = (out.googleAccounts as Record<string, string>[])[0];
+    expect(acc.accessToken).toMatch(/^local-gcm:/);
+    expect(acc.refreshToken).toMatch(/^local-gcm:/);
+    expect(acc.clientSecret).toMatch(/^local-gcm:/);
+    expect(desktopAuto.decryptString(out.apiKey as string)).toBe('key-a');
+    expect(desktopAuto.decryptString((out.customHeaders as Record<string, string>)['X-Token'])).toBe('hdr-a');
+    expect(desktopAuto.decryptString(acc.refreshToken)).toBe('ref-a');
   });
 });
 describe('leftover configuration backup', () => {

@@ -1,5 +1,7 @@
 /** Set before reading credentials when running the owned Node proxy service. */
 export declare function configureCredentialDirectory(directory: string): void;
+export type CredentialStorageMode = 'auto' | 'portable' | 'safe-storage';
+export declare function getCredentialStorageMode(): CredentialStorageMode;
 /**
  * Earlier releases copied the configuration to "<file>.bak" before encrypting it.
  * Remove that copy while it still holds a readable credential; leave any other file alone.
@@ -19,12 +21,20 @@ export declare function encryptString(plainText: string): string;
 export declare function decryptString(encryptedText: string): string;
 /** Re-protect a stored secret kept in clear or in the retired base64 form; other values are returned unchanged. */
 export declare function protectStoredSecret(value: string): string;
-interface ModelWithKey {
+export interface ModelWithKey {
     apiKey?: string;
     encrypted?: boolean;
     provider?: string;
+    customHeaders?: Record<string, string>;
+    encryptedHeaders?: boolean;
+    googleAccounts?: Array<Record<string, unknown>>;
+    encryptedGoogleAccounts?: boolean;
     [key: string]: unknown;
 }
+export declare function migrateModelSecretsToPortable(models: ModelWithKey[] | null): {
+    models: ModelWithKey[];
+    migratedCount: number;
+};
 /**
  * Iterates through a list of custom models and encrypts their API keys.
  */
@@ -33,5 +43,4 @@ export declare function encryptModels(models: ModelWithKey[] | null): ModelWithK
  * Iterates through a list of custom models and decrypts their API keys for in-memory use.
  */
 export declare function decryptModels(models: ModelWithKey[] | null): ModelWithKey[];
-export {};
 //# sourceMappingURL=cryptoStore.d.ts.map

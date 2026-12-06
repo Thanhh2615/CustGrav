@@ -98,6 +98,11 @@ export declare function setLanguageServerPortResolver(resolve: () => number | un
 export declare function toProtoInt32(value: unknown, fallback: number): number;
 export declare function resolveModelProviderForCatalog(model: CustomModel): string;
 export declare function catalogThinkingConfig(model: CustomModel, cap: ModelCapabilities): Record<string, unknown>;
+export interface UnreadableEncryptedModel {
+    name: string;
+    reason: string;
+}
+export declare function getUnreadableEncryptedModels(): UnreadableEncryptedModel[];
 export declare function loadCustomModels(options?: {
     includeDisabled?: boolean;
 }): CustomModel[];

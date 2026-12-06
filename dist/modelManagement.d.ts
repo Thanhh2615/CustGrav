@@ -4,6 +4,7 @@ import { type ApiFormat } from './providers';
 import { loginGoogleAccount, GoogleLoginOptions } from './googleOAuth';
 import { prepareGoogleAccount } from './googleOnboarding';
 import { type ToolProbeOptions } from './generationProbe';
+import { type CredentialStorageMode } from './cryptoStore';
 import { GoogleAccount, GooglePoolOptions, refreshGoogleAccount, fetchGoogleQuota } from './googleAccounts';
 export interface ProbeParams {
     name?: string;
@@ -117,6 +118,13 @@ export declare function createModelManager(directory: string, codec: SecretCodec
             quotaExhausted: boolean;
             quota: import("./googleAccounts").GoogleQuotaSnapshot;
         }[];
+    };
+    getCredentialDiagnostics(): {
+        mode: CredentialStorageMode;
+        unreadableEncryptedModels: Array<{
+            name: string;
+            reason: string;
+        }>;
     };
     googleLinkAccount(input: {
         modelName: string;
