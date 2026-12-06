@@ -4788,7 +4788,12 @@ function __load(id) {
   if (!factory) throw new Error('Unknown preload module: ' + id);
   const mod = { exports: {} };
   __cache[id] = mod;
-  factory(mod.exports, mod);
+  try {
+    factory(mod.exports, mod);
+  } catch (err) {
+    delete __cache[id];
+    throw err;
+  }
   return mod.exports;
 }
 __load('./index');

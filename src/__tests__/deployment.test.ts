@@ -775,5 +775,155 @@ describe('preload bundle sandbox and orphan-file invariants', () => {
     );
     expect(patched.get('dist/preload.js')).toBeTruthy();
     expect(fs.existsSync(path.resolve('dist/preload'))).toBe(false);
+    expect(fs.readFileSync(path.resolve('dist/customPreload.js'), 'utf8')).toBe(source);
+  });
+
+  it('rejects TypeScript type errors and forbidden AST forms in buildPreloadSource and patchPreload', async () => {
+    const { buildPreloadSource } = await import('../../scripts/bundle-preload.mjs');
+    const { planRuntimePatch } = await import('../../scripts/runtime-patch.mjs');
+
+    // Type-check failure must throw from buildPreloadSource directly
+    const typesSrc = fs.readFileSync(path.resolve('src/preload/types.ts'), 'utf8');
+    expect(() =>
+      buildPreloadSource({
+        fileOverrides: {
+          'types.ts': `${typesSrc}\nexport const brokenTypeCount: number = 'fixture';\n`,
+        },
+      }),
+    ).toThrow(/TypeScript|type 'string' is not assignable/i);
+
+    // Forbidden TS constructs must be rejected before transpilation
+    const forbiddenSnippets = [
+      "const req = require; void req('fs');",
+      "void (require)('fs');",
+      "void import('./types');",
+      "declare const contextBridge: Record<string, unknown>; (contextBridge['exposeInMainWorld'] as () => void)();",
+      "export function shadowedRequire(require: (id: string) => unknown) { return require('electron'); }",
+    ];
+    for (const snippet of forbiddenSnippets) {
+      expect(() =>
+        buildPreloadSource({
+          fileOverrides: {
+            'types.ts': `${typesSrc}\n${snippet}\n`,
+          },
+        }),
+      ).toThrow();
+    }
+
+    // patchPreload AST guard must also reject computed exposeInMainWorld and indirect/aliased require
+    const vendorFiles: Record<string, string> = {
+      'dist/main.js':
+        "const electron_1 = require('electron');\nelectron_1.app.whenReady().then(async () => { /* boot */ });\n",
+      'dist/languageServer.js':
+        "function startLanguageServer(port, csrf, options = {}) { const { headless, wsl } = options; return new Promise((resolve) => { const args = ['--https_server_port', String(port), '--api_server_url', 'https://generativelanguage.googleapis.com', '--cloud_code_endpoint', 'https://daily-cloudcode-pa.googleapis.com']; resolve({ port, args }); }); }\n",
+      'dist/preload.js':
+        "const electron_1 = require('electron');\nelectron_1.contextBridge.exposeInMainWorld('wsl', {});\n",
+    };
+    const badBundles = [
+      "const e = require('electron'); e.contextBridge['exposeInMainWorld']('evil', {});",
+      "const r = require; r('fs');",
+      "(require)('fs');",
+      "const { exposeInMainWorld } = require('electron').contextBridge; exposeInMainWorld('evil', {});",
+    ];
+    for (const bad of badBundles) {
+      const buildFiles: Record<string, string> = {
+        'customPreload.js': bad,
+        'contextUsagePreload.js': '',
+      };
+      expect(() =>
+        planRuntimePatch(
+          (name: string) => Buffer.from(vendorFiles[name]),
+          (name: string) => Buffer.from(buildFiles[name]),
+          'antigravity',
+        ),
+      ).toThrow(/UNSUPPORTED_RUNTIME/);
+    }
+  });
+
+  it('produces byte-identical LF output across LF and CRLF sources, clears failed loader cache entries, and refuses overwriting output before validation', async () => {
+    const { buildPreloadSource, emitPreloadBundle, watchPreloadBundle } =
+      await import('../../scripts/bundle-preload.mjs');
+    const { runInNewContext } = await import('node:vm');
+
+    const indexSrc = fs.readFileSync(path.resolve('src/preload/index.ts'), 'utf8');
+    const lfBundle = buildPreloadSource({
+      fileOverrides: { 'index.ts': indexSrc.replace(/\r\n/g, '\n') },
+    });
+    const crlfBundle = buildPreloadSource({
+      fileOverrides: { 'index.ts': indexSrc.replace(/\r?\n/g, '\r\n') },
+    });
+    expect(crlfBundle).toBe(lfBundle);
+    expect(lfBundle).not.toContain('\r\n');
+
+    // Cache cleanup on module throw: second __load must throw again, not return partial exports
+    const loaderMatch = lfBundle.match(
+      /const __cache = Object\.create\(null\);[\s\S]*?function __load\(id\) \{[\s\S]*?\n\}/,
+    );
+    expect(loaderMatch).toBeTruthy();
+    const vmScope: Record<string, unknown> = {
+      __modules: {
+        './boom': (exportsObj: Record<string, unknown>) => {
+          exportsObj.partial = true;
+          throw new Error('boom-init');
+        },
+      },
+    };
+    runInNewContext(`${loaderMatch![0]}\nglobalThis.testLoad = __load;`, vmScope);
+    const testLoad = vmScope.testLoad as (id: string) => unknown;
+    expect(() => testLoad('./boom')).toThrow('boom-init');
+    expect(() => testLoad('./boom')).toThrow('boom-init');
+
+    // emitPreloadBundle must NOT overwrite existing outputFile when orphanDir exists
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'custgrav-preload-emit-'));
+    try {
+      const fakeOut = path.join(tempDir, 'customPreload.js');
+      const fakeOrphan = path.join(tempDir, 'preload');
+      fs.writeFileSync(fakeOut, '// previous valid artifact\n', 'utf8');
+      fs.mkdirSync(fakeOrphan, { recursive: true });
+      expect(() => emitPreloadBundle({ outputFile: fakeOut, orphanDir: fakeOrphan })).toThrow(/Orphaned directory/);
+      expect(fs.readFileSync(fakeOut, 'utf8')).toBe('// previous valid artifact\n');
+
+      // watchPreloadBundle rebuilds outputFile when a file inside preloadDir changes
+      fs.rmSync(fakeOrphan, { recursive: true, force: true });
+      const watchOut = path.join(tempDir, 'watchedPreload.js');
+      const watchSrcDir = path.join(tempDir, 'src-preload');
+      fs.cpSync(path.resolve('src/preload'), watchSrcDir, { recursive: true });
+      let rebuildCount = 0;
+      const watcher = watchPreloadBundle({
+        preloadDir: watchSrcDir,
+        outputFile: watchOut,
+        orphanDir: fakeOrphan,
+        debounceMs: 40,
+        onBuild: () => {
+          rebuildCount += 1;
+        },
+      });
+      try {
+        expect(rebuildCount).toBe(1);
+        expect(fs.existsSync(watchOut)).toBe(true);
+        const markerComment = '\n// watch-rebuild-marker\n';
+        fs.appendFileSync(path.join(watchSrcDir, 'index.ts'), markerComment, 'utf8');
+        await new Promise<void>((resolve, reject) => {
+          const deadline = Date.now() + 5000;
+          const poll = () => {
+            if (rebuildCount >= 2) return resolve();
+            if (Date.now() > deadline) return reject(new Error('watchPreloadBundle did not rebuild after file edit'));
+            setTimeout(poll, 50);
+          };
+          poll();
+        });
+        expect(rebuildCount).toBeGreaterThanOrEqual(2);
+      } finally {
+        watcher.close();
+      }
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+
+    // package.json dev script must wire preload watch alongside tsc watch
+    const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8')) as {
+      scripts: Record<string, string>;
+    };
+    expect(pkg.scripts.dev).toContain('bundle-preload.mjs');
   });
 });

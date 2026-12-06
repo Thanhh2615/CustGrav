@@ -11,8 +11,8 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "build": "npx tsc && npx tsc -p tsconfig.preload.json --noEmit && node scripts/bundle-preload.mjs",
-    "dev": "npx tsc --watch",
+    "build": "npx tsc && node scripts/bundle-preload.mjs",
+    "dev": "node scripts/bundle-preload.mjs --watch-dev",
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "npx eslint src/**/*.ts",

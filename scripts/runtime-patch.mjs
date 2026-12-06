@@ -411,26 +411,87 @@ function patchLanguageServer(bytes, readVendorFile) {
   return applyEdits(file, source, edits);
 }
 
+function staticPropertyText(node) {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+  return undefined;
+}
+
+function isNonValuePropertyName(node) {
+  const parent = node.parent;
+  if (!parent) return false;
+  if (ts.isPropertyAccessExpression(parent) && parent.name === node) return true;
+  if (ts.isPropertyAssignment(parent) && parent.name === node) return true;
+  if (ts.isMethodDeclaration(parent) && parent.name === node) return true;
+  if (ts.isGetAccessorDeclaration(parent) && parent.name === node) return true;
+  if (ts.isSetAccessorDeclaration(parent) && parent.name === node) return true;
+  if (ts.isLabeledStatement(parent) && parent.label === node) return true;
+  if ((ts.isBreakStatement(parent) || ts.isContinueStatement(parent)) && parent.label === node) return true;
+  return false;
+}
+
+function isAllowedElectronRequire(node) {
+  const parent = node.parent;
+  if (!parent || !ts.isCallExpression(parent) || parent.expression !== node) return false;
+  if (parent.arguments.length !== 1) return false;
+  return staticPropertyText(parent.arguments[0]) === 'electron';
+}
+
+/**
+ * Shared sandbox AST guard for bundled preload scripts.
+ * Rejects dynamic import(), every direct/computed/destructured exposeInMainWorld access,
+ * and every require reference other than a direct require('electron') call.
+ */
+export function validatePreloadSandboxAst(name, tree, onViolation = unsupported) {
+  const walk = (node) => {
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      onViolation(name, 'custom preload must not use dynamic import()');
+    }
+    if (ts.isPropertyAccessExpression(node) && node.name.text === 'exposeInMainWorld') {
+      onViolation(name, 'custom preload must not redeclare vendor bridges');
+    }
+    if (ts.isElementAccessExpression(node)) {
+      const prop = staticPropertyText(node.argumentExpression);
+      if (prop === 'exposeInMainWorld') {
+        onViolation(name, 'custom preload must not redeclare vendor bridges');
+      }
+      if (prop === 'require') {
+        onViolation(name, 'sandboxed custom preload may only require electron');
+      }
+    }
+    if (ts.isBindingElement(node)) {
+      const boundProp = node.propertyName
+        ? ts.isIdentifier(node.propertyName)
+          ? node.propertyName.text
+          : staticPropertyText(node.propertyName)
+        : ts.isIdentifier(node.name)
+          ? node.name.text
+          : undefined;
+      if (boundProp === 'exposeInMainWorld') {
+        onViolation(name, 'custom preload must not redeclare vendor bridges');
+      }
+      if (boundProp === 'require') {
+        onViolation(name, 'sandboxed custom preload may only require electron');
+      }
+    }
+    if (ts.isIdentifier(node) && !isNonValuePropertyName(node)) {
+      if (node.text === 'exposeInMainWorld') {
+        onViolation(name, 'custom preload must not redeclare vendor bridges');
+      }
+      if (node.text === 'require' && !isAllowedElectronRequire(node)) {
+        onViolation(name, 'sandboxed custom preload may only require electron');
+      }
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(tree);
+}
+
 function patchPreload(vendorBytes, augmentations) {
   const file = 'dist/preload.js';
   const { source } = parse(file, vendorBytes);
   const additions = augmentations.map(({ name, bytes }) => {
     const custom = parse(name, bytes);
-    for (const node of matching(custom.tree, (node) => ts.isCallExpression(node))) {
-      if (
-        ts.isIdentifier(node.expression) &&
-        node.expression.text === 'require' &&
-        (node.arguments.length !== 1 || !ts.isStringLiteral(node.arguments[0]) || node.arguments[0].text !== 'electron')
-      ) {
-        unsupported(name, 'sandboxed custom preload may only require electron');
-      }
-      if (
-        (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'exposeInMainWorld') ||
-        node.expression.kind === ts.SyntaxKind.ImportKeyword
-      ) {
-        unsupported(name, 'custom preload must not redeclare vendor bridges or import other modules');
-      }
-    }
+    validatePreloadSandboxAst(name, custom.tree, unsupported);
     return `\n(() => {\nconst exports = {};\n${custom.source}\n})();\n`;
   });
   return applyEdits(file, source, [
