@@ -976,6 +976,92 @@ describe('Anthropic thinking and tool_choice compatibility', () => {
     expect(result.tool_choice).toEqual({ type: 'auto' });
   });
 
+  it.each([
+    'claude-sonnet-4-6',
+    'claude-opus-4-7',
+    'claude-opus-4-8',
+    'claude-opus-4-9',
+    'claude-sonnet-5-5',
+    'claude-opus-5-5',
+    'c2a/claude-sonnet-5-5-thinking',
+    'c2a/claude-sonnet-5-5-xhigh',
+    'claude-haiku-5-5',
+    'fable-5',
+    'anthropic.claude-sonnet-4-6-v1:0',
+    'claude-fable-5',
+  ])('emits adaptive thinking and output_config.effort for %s', (externalModelName) => {
+    const result = applyRequestOptions(
+      { model: externalModelName, messages: [], max_tokens: 8000, temperature: 0.5, top_p: 0.9, top_k: 20, tool_choice: { type: 'any' } },
+      model({ externalModelName, reasoningEffort: 'high' }),
+      'anthropic',
+      false,
+    );
+    expect(result.thinking).toEqual({ type: 'adaptive' });
+    expect(result.output_config).toEqual({ effort: 'high' });
+    expect(result.temperature).toBeUndefined();
+    expect(result.top_p).toBeUndefined();
+    expect(result.top_k).toBeUndefined();
+    expect(result.tool_choice).toEqual({ type: 'auto' });
+  });
+
+  it.each(['claude-sonnet-4-5', 'claude-haiku-4-5', 'claude-3-7-sonnet'])(
+    'keeps legacy budget thinking for %s',
+    (externalModelName) => {
+      const result = applyRequestOptions(
+        { model: externalModelName, messages: [], max_tokens: 8000 },
+        model({ externalModelName, reasoningEffort: 'medium' }),
+        'anthropic',
+        false,
+      );
+      expect(result.thinking).toEqual({ type: 'enabled', budget_tokens: 4096 });
+      expect(result.output_config).toBeUndefined();
+    },
+  );
+
+  it.each([
+    'no-think/c2a/claude-sonnet-5-5-thinking',
+    'nothink/claude-opus-5-5',
+    'NO-THINK/claude-sonnet-4-6',
+  ])('omits adaptive and budget thinking for %s unless explicitly overridden', (externalModelName) => {
+    const result = applyRequestOptions(
+      { model: externalModelName, messages: [], max_tokens: 8000, temperature: 0.7, tool_choice: { type: 'any' } },
+      model({ externalModelName, reasoningEffort: 'high' }),
+      'anthropic',
+      false,
+    );
+    expect(result.thinking).toBeUndefined();
+    expect(result.output_config).toBeUndefined();
+    expect(result.temperature).toBe(0.7);
+    expect(result.tool_choice).toEqual({ type: 'any' });
+  });
+
+  it('honors explicit overrides on no-think/ prefixed Anthropic models', () => {
+    const withBudget = applyRequestOptions(
+      { model: 'no-think/c2a/claude-sonnet-5-5-thinking', messages: [], max_tokens: 8000 },
+      model({ externalModelName: 'no-think/c2a/claude-sonnet-5-5-thinking', thinkingBudget: 2048, reasoningEffort: 'high' }),
+      'anthropic',
+      false,
+    );
+    expect(withBudget.thinking).toEqual({ type: 'enabled', budget_tokens: 2048 });
+
+    const withForcedSupport = applyRequestOptions(
+      { model: 'no-think/c2a/claude-sonnet-5-5-thinking', messages: [], max_tokens: 8000 },
+      model({ externalModelName: 'no-think/c2a/claude-sonnet-5-5-thinking', supportsThinking: true, reasoningEffort: 'low' }),
+      'anthropic',
+      false,
+    );
+    expect(withForcedSupport.thinking).toEqual({ type: 'enabled', budget_tokens: 1024 });
+
+    const withPerRequestOverride = applyRequestOptions(
+      { model: 'no-think/c2a/claude-sonnet-5-5-thinking', messages: [], max_tokens: 8000 },
+      model({ externalModelName: 'no-think/c2a/claude-sonnet-5-5-thinking', reasoningEffort: 'high' }),
+      'anthropic',
+      false,
+      'low',
+    );
+    expect(withPerRequestOverride.thinking).toEqual({ type: 'enabled', budget_tokens: 1024 });
+  });
+
   it('flushes separate signed thinking blocks instead of concatenating pendingSignature', () => {
     const result = mapGeminiToAnthropic(
       {

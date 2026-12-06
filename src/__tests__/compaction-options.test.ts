@@ -248,6 +248,49 @@ describe('compaction provider options', () => {
   });
 
   it.each([
+    ['claude-sonnet-5-5', 'low', 'low'],
+    ['claude-opus-4-8', 'medium', 'medium'],
+    ['fable-5', 'high', 'high'],
+    ['c2a/claude-sonnet-5-5-thinking', 'xhigh', 'max'],
+  ] as const)(
+    'applies adaptive compactionReasoningEffort on %s (%s -> %s)',
+    (externalModelName, compactionEffort, expectedEffort) => {
+      const result = applyRequestOptions(
+        { max_tokens: 1024, temperature: 0.3, top_p: 0.9, top_k: 20, tool_choice: { type: 'any' } },
+        model({ externalModelName }),
+        'anthropic',
+        false,
+        compactionEffort,
+      );
+      expect(result).toEqual({
+        max_tokens: 1024,
+        stream: false,
+        thinking: { type: 'adaptive' },
+        output_config: { effort: expectedEffort },
+        tool_choice: { type: 'auto' },
+      });
+    },
+  );
+
+  it('omits thinking and output_config.effort on adaptive Anthropic models when compactionReasoningEffort is none', () => {
+    const config = model({
+      externalModelName: 'claude-sonnet-5-5',
+      extraBody: {
+        thinking: { type: 'enabled', budget_tokens: 4096 },
+        output_config: { effort: 'high', format: { type: 'json' } },
+      },
+    });
+    const result = applyRequestOptions({ max_tokens: 2048, temperature: 0.2 }, config, 'anthropic', false, 'none');
+    expect(result).toEqual({
+      max_tokens: 2048,
+      stream: false,
+      temperature: 0.2,
+      output_config: { format: { type: 'json' } },
+    });
+    expect(result).not.toHaveProperty('thinking');
+  });
+
+  it.each([
     ['gemini-2.5-flash', 'none', { thinkingBudget: 0 }],
     ['gemini-2.5-flash', 'low', { thinkingBudget: 1024 }],
     ['gemini-2.5-pro', 'none', { thinkingBudget: 128 }],

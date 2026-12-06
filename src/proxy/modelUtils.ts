@@ -115,7 +115,7 @@ const GENERAL_THINKING_PATTERN =
   /thinking|reasoning|reasoner|(?:^|[^a-z0-9])(?:o1|o3|o4|r1|gpt-[5-9]|codex|gemini-(?:2\.5|[34](?:\.\d+)?)|deepseek-v3[.-][2-9]|glm-(?:4[.-][5-9]|[5-9](?:[.-]\d+)?)|qwen[-_]?3(?![.\d]))(?=$|[^a-z0-9])/i;
 const LEGACY_THINKING_VERSION_PATTERN = /3-7|4-7|3\.7|4\.7/i;
 const ADAPTIVE_ANTHROPIC_PATTERN =
-  /(?:^|\/)(?:(?:(?:claude-)?(?:opus|sonnet|haiku)-|claude-)(?:4[.-][6-9]|[5-9])|fable-[5-9])(?=$|[^0-9])/i;
+  /(?:^|[/.])(?:(?:claude-)?(?:opus|sonnet|haiku|fable)-|claude-)(?:4[.-][6-9]|[5-9])(?=$|[^0-9])/i;
 const DEEPSEEK_PATTERN = /deepseek/i;
 const CLAUDE_PATTERN = /(?:claude|opus|sonnet|(?:^|[^a-z0-9])(?:haiku|fable)(?=$|[^a-z0-9]))/i;
 const IMAGE_SUPPORT_PATTERN =

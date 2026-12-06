@@ -3,6 +3,7 @@ import {
   detectModelCapabilities,
   detectModelCapabilitiesByName,
   hasNoThinkPrefix,
+  isAdaptiveAnthropicModelName,
 } from '../proxy/modelUtils';
 
 describe('detectModelCapabilities', () => {
@@ -336,5 +337,41 @@ describe('detectModelCapabilitiesByName', () => {
     const result = detectModelCapabilitiesByName('');
     expect(result.isClaudeThinkingModel).toBe(false);
     expect(result.isThinkingModel).toBe(false);
+  });
+});
+
+describe('isAdaptiveAnthropicModelName', () => {
+  it.each([
+    'claude-sonnet-4-6',
+    'claude-opus-4-7',
+    'claude-opus-4-8',
+    'claude-opus-4-9',
+    'claude-sonnet-5-5',
+    'claude-opus-5-5',
+    'c2a/claude-sonnet-5-5-thinking',
+    'c2a/claude-sonnet-5-5-xhigh',
+    'claude-haiku-5-5',
+    'fable-5',
+    'claude-fable-5',
+    'anthropic.claude-sonnet-4-6-v1:0',
+    'us.anthropic.claude-opus-4-7-v1:0',
+  ])('matches adaptive Anthropic model %s', (modelName) => {
+    expect(isAdaptiveAnthropicModelName(modelName)).toBe(true);
+  });
+
+  it.each([
+    'claude-sonnet-4-5',
+    'claude-haiku-4-5',
+    'claude-opus-4-5',
+    'claude-3-7-sonnet',
+    'claude-3-5-sonnet',
+    'claude-opus-4',
+    'affable-5',
+    'no-think/c2a/claude-sonnet-5-5-thinking',
+    'NOTHINK/claude-opus-5-5',
+    'models/no-think/claude-sonnet-5-5',
+    '',
+  ])('does not match non-adaptive or no-think model %s', (modelName) => {
+    expect(isAdaptiveAnthropicModelName(modelName)).toBe(false);
   });
 });

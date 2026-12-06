@@ -1,5 +1,6 @@
 import type { CustomModel } from '../proxy';
 import type { ApiFormat } from '../providers';
+import { hasNoThinkPrefix, isAdaptiveAnthropicModelName } from './modelUtils';
 
 export interface GeminiBody {
   contents?: { role?: string; parts?: { functionResponse?: unknown; [key: string]: unknown }[] }[];
@@ -236,9 +237,15 @@ function downgradeAnthropicToolChoiceForThinking(result: Record<string, unknown>
   }
 }
 
+function isNoThinkAnthropicModel(model: CustomModel): boolean {
+  const extName = (model.externalModelName || '').trim().replace(/^models\//i, '');
+  const rawName = (model.name || '').trim().replace(/^models\//i, '');
+  return hasNoThinkPrefix(extName) || hasNoThinkPrefix(rawName);
+}
+
 function isAdaptiveAnthropicModel(model: CustomModel): boolean {
-  const name = (model.externalModelName || model.name).toLowerCase();
-  return /(?:^|\/)(?:claude-)?(?:(?:opus|sonnet)-4[.-](?:6|7)|claude-4[.-](?:6|7))/i.test(name);
+  if (isNoThinkAnthropicModel(model)) return false;
+  return isAdaptiveAnthropicModelName(model.externalModelName || model.name);
 }
 
 function stripAnthropicIncompatibleSampling(result: Record<string, unknown>): void {
@@ -255,10 +262,12 @@ function applyAnthropicEffort(
 ): void {
   stripCompetingReasoningKnobs(result);
   if (effort === 'none') {
-    result.thinking = { type: 'disabled' };
+    if (!isAdaptiveAnthropicModel(model) && !isNoThinkAnthropicModel(model)) {
+      result.thinking = { type: 'disabled' };
+    }
     return;
   }
-  if (!isCompaction && isAdaptiveAnthropicModel(model)) {
+  if (isAdaptiveAnthropicModel(model)) {
     const adaptiveEffort =
       effort === 'minimal' || effort === 'low'
         ? 'low'
@@ -644,7 +653,10 @@ export function applyRequestOptions(
       stripAnthropicIncompatibleSampling(result);
       downgradeAnthropicToolChoiceForThinking(result);
     }
-  } else if (model.reasoningEffort !== undefined) {
+  } else if (
+    model.reasoningEffort !== undefined &&
+    (!isNoThinkAnthropicModel(model) || model.supportsThinking === true)
+  ) {
     applyAnthropicEffort(result, model, model.reasoningEffort, false);
   }
 
