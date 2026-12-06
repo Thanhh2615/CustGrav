@@ -14,7 +14,9 @@ vi.mock('node:fs', async (importOriginal) => {
 });
 import {
   allocateModelIdentities,
+  EXTENDED_NATIVE_MODEL_CAPACITY,
   getIdentityMemoStats,
+  isOwnedCustomPlaceholder,
   legacyPlaceholderId,
   NATIVE_MODEL_CAPACITY,
   placeholderIndex,
@@ -162,10 +164,82 @@ describe('persistent native model identities', () => {
   });
 
   it('accepts only verified enum values', () => {
+    expect(NATIVE_MODEL_CAPACITY).toBe(651);
+    expect(EXTENDED_NATIVE_MODEL_CAPACITY).toBe(1651);
     expect(placeholderIndex('MODEL_PLACEHOLDER_M650')).toBe(650);
     expect(placeholderIndex(1650)).toBe(650);
-    for (const input of [999, 1651, 1000.5, 'MODEL_PLACEHOLDER_M651', '1000', null])
+    expect(placeholderIndex('MODEL_PLACEHOLDER_M651')).toBe(651);
+    expect(placeholderIndex(1651)).toBe(651);
+    expect(placeholderIndex('MODEL_PLACEHOLDER_M1650')).toBe(1650);
+    expect(placeholderIndex(2650)).toBe(1650);
+    for (const input of [999, 2651, 1000.5, 'MODEL_PLACEHOLDER_M1651', 'MODEL_PLACEHOLDER_M-1', '1000', null])
       expect(placeholderIndex(input)).toBeUndefined();
+    expect(placeholderIndex('MODEL_PLACEHOLDER_M650', NATIVE_MODEL_CAPACITY)).toBe(650);
+    for (const input of [1651, 'MODEL_PLACEHOLDER_M651', 2650, 'MODEL_PLACEHOLDER_M1650'])
+      expect(placeholderIndex(input, NATIVE_MODEL_CAPACITY)).toBeUndefined();
+  });
+
+  it('exhausts 0..650 before spilling into 651..1650 and caps at EXTENDED_NATIVE_MODEL_CAPACITY', () => {
+    const dir = directory();
+    const models656 = Array.from({ length: NATIVE_MODEL_CAPACITY + 5 }, (_, index) =>
+      model(`ext-${index}`, `Ext ${index}`),
+    );
+    const allocated = allocateModelIdentities(dir, models656, undefined, {
+      capacity: EXTENDED_NATIVE_MODEL_CAPACITY,
+    });
+    const indices = allocated.map((item) => placeholderIndex(item.placeholderId));
+    expect(indices.every((idx) => idx !== undefined)).toBe(true);
+    expect(new Set(indices).size).toBe(NATIVE_MODEL_CAPACITY + 5);
+
+    const legacySlots = new Set(indices.filter((idx): idx is number => idx !== undefined && idx < NATIVE_MODEL_CAPACITY));
+    const extendedSlots = indices.filter((idx): idx is number => idx !== undefined && idx >= NATIVE_MODEL_CAPACITY);
+    expect(legacySlots.size).toBe(NATIVE_MODEL_CAPACITY);
+    expect(extendedSlots).toHaveLength(5);
+    expect(extendedSlots.every((idx) => idx >= NATIVE_MODEL_CAPACITY && idx < EXTENDED_NATIVE_MODEL_CAPACITY)).toBe(true);
+
+    const capDir = directory();
+    const models1652 = Array.from({ length: EXTENDED_NATIVE_MODEL_CAPACITY + 1 }, (_, index) =>
+      model(`cap-${index}`, `Cap ${index}`),
+    );
+    const capped = allocateModelIdentities(capDir, models1652, undefined, {
+      capacity: EXTENDED_NATIVE_MODEL_CAPACITY,
+    });
+    const assigned = capped.filter((item) => item.placeholderId !== undefined);
+    const overflow = capped.filter((item) => item.placeholderId === undefined);
+    expect(assigned).toHaveLength(EXTENDED_NATIVE_MODEL_CAPACITY);
+    expect(overflow).toHaveLength(1);
+    expect(overflow[0]?.catalogId).toBeTruthy();
+  });
+
+  it('auto-upgrades capacity when upstream reserves M651..M1650 and preserves extended capacity offline', () => {
+    const dir = directory();
+    const upstream238 = {
+      models: {
+        nativeExtA: { model: 'MODEL_PLACEHOLDER_M700' },
+        nativeExtB: { model: 2650 },
+      },
+    };
+    const models653 = Array.from({ length: NATIVE_MODEL_CAPACITY + 2 }, (_, index) =>
+      model(`up-${index}`, `Up ${index}`),
+    );
+    const allocated = allocateModelIdentities(dir, models653, upstream238);
+    expect(allocated.every((item) => item.placeholderId !== undefined)).toBe(true);
+    const indices = allocated.map((item) => placeholderIndex(item.placeholderId)!);
+    expect(new Set(indices).size).toBe(NATIVE_MODEL_CAPACITY + 2);
+    expect(indices).not.toContain(700);
+    expect(indices).not.toContain(1650);
+    expect(indices.filter((idx) => idx < NATIVE_MODEL_CAPACITY)).toHaveLength(NATIVE_MODEL_CAPACITY);
+    expect(indices.filter((idx) => idx >= NATIVE_MODEL_CAPACITY)).toHaveLength(2);
+    expect(isOwnedCustomPlaceholder(dir, 'MODEL_PLACEHOLDER_M700')).toBe(false);
+    expect(isOwnedCustomPlaceholder(dir, 'MODEL_PLACEHOLDER_M1650')).toBe(false);
+
+    const offlineAdded = allocateModelIdentities(dir, [...models653, model('offline-extra', 'Offline Extra')]);
+    const extra = offlineAdded.find((item) => item.name === 'models/offline-extra');
+    const extraIdx = placeholderIndex(extra?.placeholderId);
+    expect(extraIdx).toBeGreaterThanOrEqual(NATIVE_MODEL_CAPACITY);
+    expect(extraIdx).toBeLessThan(EXTENDED_NATIVE_MODEL_CAPACITY);
+    expect(extraIdx).not.toBe(700);
+    expect(extraIdx).not.toBe(1650);
   });
 
   it('memoizes repeated unchanged identity reads without acquiring the lock file, while failing closed on lock or file change', () => {

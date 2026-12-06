@@ -4,7 +4,11 @@ import { getDiagnostics, clearDiagnostics, getRecentModelNames } from './diagnos
 import { getProxyMetrics, getProxyUptimeSec, resetCircuitBreakers } from './proxy/customRequest';
 import { resolveApiFormat } from './providers';
 import * as path from 'node:path';
-import { allocateModelIdentities } from './modelIdentity';
+import {
+  allocateModelIdentities,
+  NATIVE_MODEL_CAPACITY,
+  resolveNativeModelCapacity,
+} from './modelIdentity';
 import { writeCustomModelCatalog, type CatalogSourceModel } from './modelCatalogManifest';
 import { nativeCatalogCapabilities, nativeModelExperiments, type CustomModelConfig } from './proxy/modelUtils';
 import { getContextInformation } from './chatContext';
@@ -67,6 +71,7 @@ function toOverviewModels(models: OverviewSourceModel[]) {
 
 export function createModelActions(
   manager: ReturnType<typeof createModelManager>,
+  options?: { nativeModelCapacity?: number },
 ): Record<string, (...args: unknown[]) => unknown> {
   return {
     'storage:get-custom-models': () => {
@@ -81,13 +86,18 @@ export function createModelActions(
       }
       // The proxy and both management transports share the same persistent
       // native identity registry. Do not regenerate enum IDs in the renderer.
+      const identityDir = path.dirname(manager.store.filename);
+      const identityOptions =
+        options?.nativeModelCapacity !== undefined ? { capacity: options.nativeModelCapacity } : undefined;
       let identities: ReturnType<typeof allocateModelIdentities> = [];
       let identityError: string | undefined;
+      let activeCapacity = NATIVE_MODEL_CAPACITY;
       try {
-        identities = allocateModelIdentities(path.dirname(manager.store.filename), uniqueModels);
+        identities = allocateModelIdentities(identityDir, uniqueModels, undefined, identityOptions);
+        activeCapacity = resolveNativeModelCapacity(identityDir, undefined, identityOptions);
         try {
           writeCustomModelCatalog(
-            path.dirname(manager.store.filename),
+            identityDir,
             uniqueModels as CatalogSourceModel[],
             identities,
           );
@@ -128,7 +138,7 @@ export function createModelActions(
               : !isFirstOccurrence
                 ? 'Duplicate model name in configuration; only the first entry is active in the native picker.'
                 : identityError ||
-                  'Native model picker capacity reached; direct API alias remains available. 651 supported slots include native reservations and retained deleted models.',
+                  `Native model picker capacity reached; direct API alias remains available. ${activeCapacity} supported slots include native reservations and retained deleted models.`,
           };
         })
         .sort((a, b) => rank(a.name) - rank(b.name));

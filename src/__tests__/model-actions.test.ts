@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { createModelManager } from '../modelManagement';
 import { createModelActions } from '../modelActions';
-import { allocateModelIdentities, NATIVE_MODEL_CAPACITY } from '../modelIdentity';
+import { allocateModelIdentities, EXTENDED_NATIVE_MODEL_CAPACITY, NATIVE_MODEL_CAPACITY } from '../modelIdentity';
 import type { ModelEntry } from '../modelStore';
 import { fallbackModelDisplayName } from '../proxy/modelCatalog';
 
@@ -170,7 +170,29 @@ describe('shared management model identity responses', () => {
     expect(available).toHaveLength(NATIVE_MODEL_CAPACITY);
     expect(new Set(available.map((model) => model.nativeModelId)).size).toBe(NATIVE_MODEL_CAPACITY);
     expect(response.filter((model) => !model.nativePickerAvailable)).toMatchObject([{ nativeModelId: undefined }]);
-    expect(response.find((model) => !model.nativePickerAvailable)?.nativePickerError).toContain('capacity reached');
+    expect(response.find((model) => !model.nativePickerAvailable)?.nativePickerError).toContain(
+      `${NATIVE_MODEL_CAPACITY} supported slots`,
+    );
+  });
+
+  it('reports extended capacity dynamically in nativePickerError when 1651-slot registry is active', () => {
+    const f = fixture();
+    allocateModelIdentities(f.directory, [], { models: { upstream238: { model: 'MODEL_PLACEHOLDER_M700' } } });
+    f.manager.store.import({
+      models: Array.from({ length: EXTENDED_NATIVE_MODEL_CAPACITY }, (_, index) => ({
+        ...example,
+        name: `models/ext-entry-${index}`,
+        displayName: `Ext Model ${index}`,
+      })),
+    });
+    const response = f.list();
+    expect(response).toHaveLength(EXTENDED_NATIVE_MODEL_CAPACITY);
+    const available = response.filter((model) => model.nativePickerAvailable);
+    const overflow = response.filter((model) => !model.nativePickerAvailable);
+    expect(available).toHaveLength(EXTENDED_NATIVE_MODEL_CAPACITY - 1);
+    expect(overflow).toHaveLength(1);
+    expect(overflow[0]?.nativePickerError).toMatch(new RegExp(`\\b${EXTENDED_NATIVE_MODEL_CAPACITY} supported slots\\b`));
+    expect(overflow[0]?.nativePickerError).not.toMatch(/\b651 supported slots\b/);
   });
 });
 

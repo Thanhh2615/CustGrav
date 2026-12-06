@@ -39,6 +39,7 @@ import {
   type CustomModel,
 } from '../proxy';
 import {
+  EXTENDED_NATIVE_MODEL_CAPACITY,
   NATIVE_MODEL_CAPACITY,
   allocateModelIdentities,
   isOwnedCustomPlaceholder,
@@ -443,6 +444,64 @@ describe('proxy-core deterministic property-based tests (180 trials w/ shrinking
             assignedPlaceholders.add(item.placeholderId);
             expect(isOwnedCustomPlaceholder(tmpBase, item.placeholderId)).toBe(true);
             expect(isOwnedCustomPlaceholder(tmpBase, `models/${item.placeholderId}`)).toBe(true);
+          }
+          for (const natIdx of reservedSet) {
+            expect(isOwnedCustomPlaceholder(tmpBase, `MODEL_PLACEHOLDER_M${natIdx}`)).toBe(false);
+          }
+        },
+      );
+
+      forAll<{ models: IdentityModel[]; nativeReserved: number[]; explicitExtended: boolean }>(
+        'modelIdentity.extendedCapacity238',
+        0x5e6f7082,
+        180,
+        (rng) => {
+          const mCount = rng.int(1, 6);
+          const models: IdentityModel[] = Array.from({ length: mCount }, (_, i) => ({
+            name: `models/pbt-ext-${i}-${rng.string(2, 6, 'abcdef0123')}`,
+            displayName: rng.string(3, 12, 'abcdef0123 '),
+          }));
+          const rCount = rng.int(1, 6);
+          const nativeReserved = [
+            rng.int(NATIVE_MODEL_CAPACITY, EXTENDED_NATIVE_MODEL_CAPACITY - 1),
+            ...Array.from({ length: rCount - 1 }, () => rng.int(0, EXTENDED_NATIVE_MODEL_CAPACITY - 1)),
+          ];
+          return { models, nativeReserved, explicitExtended: rng.bool() };
+        },
+        (c) => shrinkArray(c.models).map((models) => ({ ...c, models })),
+        ({ models, nativeReserved, explicitExtended }) => {
+          fs.rmSync(path.join(tmpBase, 'custom_model_identities.json'), { force: true });
+          const upstream = {
+            models: Object.fromEntries(
+              nativeReserved.map((idx, k) => [`native-${k}`, { model: `MODEL_PLACEHOLDER_M${idx}` }]),
+            ),
+          };
+          const allocated = allocateModelIdentities(
+            tmpBase,
+            models,
+            upstream,
+            explicitExtended ? { capacity: EXTENDED_NATIVE_MODEL_CAPACITY } : undefined,
+          );
+          expect(allocated).toHaveLength(models.length);
+          const reservedSet = new Set(nativeReserved);
+          const assignedPlaceholders = new Set<string>();
+          for (const item of allocated) {
+            if (!item.placeholderId) continue;
+            const idx = placeholderIndex(item.placeholderId, EXTENDED_NATIVE_MODEL_CAPACITY)!;
+            expect(idx).toBeGreaterThanOrEqual(0);
+            expect(idx).toBeLessThan(EXTENDED_NATIVE_MODEL_CAPACITY);
+            expect(placeholderIndex(item.placeholderValue, EXTENDED_NATIVE_MODEL_CAPACITY)).toBe(idx);
+            expect(reservedSet.has(idx)).toBe(false);
+            expect(assignedPlaceholders.has(item.placeholderId)).toBe(false);
+            assignedPlaceholders.add(item.placeholderId);
+            expect(isOwnedCustomPlaceholder(tmpBase, item.placeholderId)).toBe(true);
+            if (idx >= NATIVE_MODEL_CAPACITY) {
+              for (let legacyIdx = 0; legacyIdx < NATIVE_MODEL_CAPACITY; legacyIdx++) {
+                expect(
+                  reservedSet.has(legacyIdx) || assignedPlaceholders.has(`MODEL_PLACEHOLDER_M${legacyIdx}`),
+                ).toBe(true);
+              }
+            }
           }
           for (const natIdx of reservedSet) {
             expect(isOwnedCustomPlaceholder(tmpBase, `MODEL_PLACEHOLDER_M${natIdx}`)).toBe(false);
