@@ -5,7 +5,7 @@ import {
   acquireGoogleAccount,
   googleAccountEndpoint,
   recordGoogleAccountFailure,
-  resolveGoogleAccountIdByToken,
+  resolveGoogleAccountIdsByToken,
   type GoogleAccountLease,
 } from '../googleAccounts';
 import { classifyGoogleRateLimit } from '../googlePoolPolicy';
@@ -100,30 +100,41 @@ export async function attemptGooglePoolFailover(
   const originalToken = String(req.headers.authorization || '')
     .replace(/^Bearer\s+/i, '')
     .trim();
-  let failingAccount = originalToken
-    ? pool.googleAccounts!.find((account) => account.accessToken === originalToken)
-    : undefined;
-  if (!failingAccount && originalToken) {
-    const leasedAccountId = resolveGoogleAccountIdByToken(originalToken);
-    if (leasedAccountId) {
-      failingAccount = pool.googleAccounts!.find((account) => account.id === leasedAccountId);
+  const trimmedBodyProject = typeof body.project === 'string' ? body.project.trim() : '';
+  const failingAccountsById = new Map<string, NonNullable<PoolModel['googleAccounts']>[number]>();
+  if (originalToken) {
+    for (const account of pool.googleAccounts!) {
+      if (account.accessToken?.trim() === originalToken) {
+        failingAccountsById.set(account.id, account);
+      }
+    }
+    const leasedIds = new Set(resolveGoogleAccountIdsByToken(originalToken));
+    if (leasedIds.size > 0) {
+      for (const account of pool.googleAccounts!) {
+        if (leasedIds.has(account.id)) {
+          failingAccountsById.set(account.id, account);
+        }
+      }
     }
   }
-  if (!failingAccount && typeof body.project === 'string' && body.project.trim()) {
-    const requestProject = body.project.trim();
+  if (failingAccountsById.size === 0 && trimmedBodyProject) {
     const projectMatches = pool.googleAccounts!.filter(
-      (account) => typeof account.project === 'string' && account.project.trim() === requestProject,
+      (account) => typeof account.project === 'string' && account.project.trim() === trimmedBodyProject,
     );
     if (projectMatches.length === 1) {
-      failingAccount = projectMatches[0];
+      failingAccountsById.set(projectMatches[0].id, projectMatches[0]);
     }
   }
   const decision = classifyGoogleRateLimit(errorBody, errorRes.headers['retry-after']);
-  if (failingAccount)
+  for (const failingAccount of failingAccountsById.values()) {
+    const effectiveProject =
+      trimmedBodyProject && failingAccount.project?.trim() === trimmedBodyProject
+        ? failingAccount.project
+        : trimmedBodyProject || undefined;
     recordGoogleAccountFailure(
       {
         ...failingAccount,
-        project: typeof body.project === 'string' ? body.project : undefined,
+        project: effectiveProject,
         cloudCodeEndpoint: undefined,
       },
       errorRes.statusCode!,
@@ -132,8 +143,9 @@ export async function attemptGooglePoolFailover(
       decision.reason,
       cloudCodeOrigin,
     );
+  }
   let candidates = pool.googleAccounts!.filter(
-    (account) => account.enabled !== false && account.id !== failingAccount?.id,
+    (account) => account.enabled !== false && !failingAccountsById.has(account.id),
   );
   if (!candidates.length) return false;
   const identity =

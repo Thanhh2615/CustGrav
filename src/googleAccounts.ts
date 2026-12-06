@@ -107,10 +107,12 @@ export class GoogleAccountError extends Error {
 }
 
 const tokenCache = new Map<string, GoogleAccount>();
-const refreshing = new Map<string, Promise<GoogleAccount>>();
+const refreshing = new Map<string, { accountId: string; epoch: number; promise: Promise<GoogleAccount> }>();
 const poolStates = new Map<string, PoolState>();
 const sticky = new Map<string, { accountKey: string; accountId?: string; at: number; count: number }>();
-const accessTokenLeases = new Map<string, { accountId: string; expiresAt: number }>();
+const accessTokenLeases = new Map<string, { accountIds: Set<string>; expiresAt: number }>();
+let globalResetEpoch = 0;
+const accountResetEpochs = new Map<string, number>();
 let selectionOrder = 0;
 const MEASUREMENT_TTL_MS = 10 * 60_000;
 const DEFAULT_STICKY_LIMIT = 3;
@@ -121,22 +123,24 @@ let persistAccount:
   | ((modelName: string, account: GoogleAccount, previousAccount: GoogleAccount) => Promise<void> | void)
   | undefined;
 
+function currentResetEpoch(accountId: string): number {
+  return Math.max(globalResetEpoch, accountResetEpochs.get(accountId) ?? 0);
+}
+
 function tokenLeaseHash(accessToken: string): string {
   return createHash('sha256').update(accessToken, 'utf8').digest('hex');
 }
 
 function resolveStickyLimit(options: GooglePoolOptions): number | undefined {
   const isRoundRobin = options.strategy === undefined || options.strategy === 'round-robin';
-  if (options.stickyLimit === undefined) {
-    return isRoundRobin ? DEFAULT_STICKY_LIMIT : undefined;
-  }
-  if (!Number.isFinite(options.stickyLimit)) {
-    return isRoundRobin ? DEFAULT_STICKY_LIMIT : undefined;
+  if (!isRoundRobin) return undefined;
+  if (options.stickyLimit === undefined || !Number.isFinite(options.stickyLimit)) {
+    return DEFAULT_STICKY_LIMIT;
   }
   return Math.max(1, Math.min(MAX_STICKY_LIMIT, Math.floor(options.stickyLimit)));
 }
 
-/** Track rotated access tokens by SHA-256 hash so failover can still identify the failing account without storing raw tokens as map keys. */
+/** Track rotated access tokens by SHA-256 hash so failover can still identify all matching failing accounts without storing raw tokens as map keys. */
 export function recordGoogleAccessTokenLease(
   accessToken: string,
   accountId: string,
@@ -151,26 +155,36 @@ export function recordGoogleAccessTokenLease(
   const effectiveTtl =
     Number.isFinite(ttlMs) && ttlMs > 0 ? Math.min(ttlMs, 24 * 60 * 60_000) : DEFAULT_TOKEN_LEASE_TTL_MS;
   const key = tokenLeaseHash(normalizedToken);
-  if (accessTokenLeases.has(key)) accessTokenLeases.delete(key);
+  const existing = accessTokenLeases.get(key);
+  const accountIds = existing ? existing.accountIds : new Set<string>();
+  accountIds.delete(accountId);
+  accountIds.add(accountId);
+  const expiresAt = Math.max(existing?.expiresAt ?? 0, now + effectiveTtl);
+  if (existing) accessTokenLeases.delete(key);
   while (accessTokenLeases.size >= MAX_TOKEN_LEASES) {
     const oldest = accessTokenLeases.keys().next().value;
     if (!oldest) break;
     accessTokenLeases.delete(oldest);
   }
-  accessTokenLeases.set(key, { accountId, expiresAt: now + effectiveTtl });
+  accessTokenLeases.set(key, { accountIds, expiresAt });
+}
+
+export function resolveGoogleAccountIdsByToken(accessToken: string): string[] {
+  const normalizedToken = typeof accessToken === 'string' ? accessToken.trim() : '';
+  if (!normalizedToken) return [];
+  const key = tokenLeaseHash(normalizedToken);
+  const entry = accessTokenLeases.get(key);
+  if (!entry) return [];
+  if (entry.expiresAt <= Date.now()) {
+    accessTokenLeases.delete(key);
+    return [];
+  }
+  return [...entry.accountIds];
 }
 
 export function resolveGoogleAccountIdByToken(accessToken: string): string | undefined {
-  const normalizedToken = typeof accessToken === 'string' ? accessToken.trim() : '';
-  if (!normalizedToken) return undefined;
-  const key = tokenLeaseHash(normalizedToken);
-  const entry = accessTokenLeases.get(key);
-  if (!entry) return undefined;
-  if (entry.expiresAt <= Date.now()) {
-    accessTokenLeases.delete(key);
-    return undefined;
-  }
-  return entry.accountId;
+  const ids = resolveGoogleAccountIdsByToken(accessToken);
+  return ids.length ? ids[ids.length - 1] : undefined;
 }
 
 export function configureGoogleAccountPersistence(callback?: typeof persistAccount): void {
@@ -442,9 +456,10 @@ export async function refreshGoogleAccount(
       401,
     );
   }
+  const epoch = currentResetEpoch(account.id);
   const active = refreshing.get(key);
-  if (active) {
-    const updated = await active;
+  if (active && active.epoch === epoch) {
+    const updated = await active.promise;
     // Sharing a token refresh must not replace this model's prepared project or service route.
     return {
       ...account,
@@ -478,12 +493,16 @@ export async function refreshGoogleAccount(
     const expiresIn = typeof data.expires_in === 'number' && data.expires_in > 0 ? data.expires_in : 3600;
     const updated = { ...account, accessToken: data.access_token, expiresAt: Date.now() + expiresIn * 1000 };
     if (typeof data.refresh_token === 'string' && data.refresh_token) updated.refreshToken = data.refresh_token;
-    tokenCache.set(key, updated);
-    tokenCache.set(accountKey(updated), updated);
-    recordGoogleAccessTokenLease(updated.accessToken, updated.id, expiresIn * 1000 + 300_000);
+    if (currentResetEpoch(account.id) === epoch) {
+      tokenCache.set(key, updated);
+      tokenCache.set(accountKey(updated), updated);
+      recordGoogleAccessTokenLease(updated.accessToken, updated.id, expiresIn * 1000 + 300_000);
+    }
     return updated;
-  })().finally(() => refreshing.delete(key));
-  refreshing.set(key, refresh);
+  })().finally(() => {
+    if (refreshing.get(key)?.promise === refresh) refreshing.delete(key);
+  });
+  refreshing.set(key, { accountId: account.id, epoch, promise: refresh });
   return refresh;
 }
 
@@ -835,10 +854,15 @@ export async function acquireGoogleAccount(
       stickyCandidate && stateFor(stickyCandidate).consecutiveFailures === 0 && !stateFor(stickyCandidate).authState
         ? stickyCandidate
         : undefined;
+    const rotatedCandidates =
+      stickyExpiredByCount && stick
+        ? candidates.filter((account) => poolKey(account) !== stick.accountKey)
+        : candidates;
+    const selectionPool = rotatedCandidates.length > 0 ? rotatedCandidates : candidates;
     const selected =
       candidates.find((account) => account.id === options.preferredAccountId) ||
       eligibleSticky ||
-      (options.strategy === 'adaptive' ? selectAdaptive(candidates, cooldownScope, endpoint) : candidates[0]);
+      (options.strategy === 'adaptive' ? selectAdaptive(selectionPool, cooldownScope, endpoint) : selectionPool[0]);
     if (!selected)
       throw new GoogleAccountError(
         'No Google account is currently eligible: check authentication, quota, cooldown and concurrency limits.',
@@ -846,12 +870,20 @@ export async function acquireGoogleAccount(
       );
     const key = poolKey(selected),
       state = stateFor(selected);
+    const acquireEpoch = currentResetEpoch(selected.id);
+    const previousSticky = identityKey ? sticky.get(identityKey) : undefined;
+    let reservedSticky: { accountKey: string; accountId?: string; at: number; count: number } | undefined;
+    if (identityKey) {
+      const nextCount = stick && stick.accountKey === key && !stickyExpiredByCount ? stick.count + 1 : 1;
+      reservedSticky = { accountKey: key, accountId: selected.id, at: Date.now(), count: nextCount };
+      sticky.set(identityKey, reservedSticky);
+    }
     attempted.add(key);
     state.inFlight += 1;
     state.lastUsed = ++selectionOrder;
     try {
       const updated = await refreshGoogleAccount(selected);
-      if (updated.accessToken) {
+      if (updated.accessToken && currentResetEpoch(selected.id) === acquireEpoch) {
         recordGoogleAccessTokenLease(
           updated.accessToken,
           selected.id,
@@ -864,10 +896,6 @@ export async function acquireGoogleAccount(
         updated.expiresAt !== selected.expiresAt
       ) {
         await persistAccount?.(modelName, updated, selected);
-      }
-      if (identityKey) {
-        const nextCount = stick && stick.accountKey === key && !stickyExpiredByCount ? stick.count + 1 : 1;
-        sticky.set(identityKey, { accountKey: key, accountId: selected.id, at: Date.now(), count: nextCount });
       }
       state.requests++;
       let released = false;
@@ -933,6 +961,10 @@ export async function acquireGoogleAccount(
       };
     } catch (error) {
       state.inFlight = Math.max(0, state.inFlight - 1);
+      if (identityKey && reservedSticky && sticky.get(identityKey) === reservedSticky) {
+        if (previousSticky && previousSticky.accountKey !== key) sticky.set(identityKey, previousSticky);
+        else sticky.delete(identityKey);
+      }
       if (error instanceof GoogleAccountError && [401, 403].includes(error.status))
         state.authState = error.status === 401 ? 'unauthorized' : 'forbidden';
       else state.cooldownUntil = Date.now() + (options.cooldownMs ?? 60_000);
@@ -1024,15 +1056,23 @@ export function resetGoogleAccountState(id?: string): void {
   for (const [key, state] of poolStates) if (!id || state.id === id) poolStates.delete(key);
   for (const [key, account] of tokenCache) if (!id || account.id === id) tokenCache.delete(key);
   if (!id) {
+    globalResetEpoch += 1;
+    accountResetEpochs.clear();
+    refreshing.clear();
     tokenCache.clear();
     sticky.clear();
     accessTokenLeases.clear();
   } else {
+    accountResetEpochs.set(id, currentResetEpoch(id) + 1);
+    for (const [key, entry] of refreshing) {
+      if (entry.accountId === id) refreshing.delete(key);
+    }
     for (const [key, entry] of sticky) {
       if (entry.accountId === id || entry.accountKey === id) sticky.delete(key);
     }
     for (const [key, entry] of accessTokenLeases) {
-      if (entry.accountId === id) accessTokenLeases.delete(key);
+      entry.accountIds.delete(id);
+      if (entry.accountIds.size === 0) accessTokenLeases.delete(key);
     }
   }
 }

@@ -111,10 +111,59 @@ describe('Google fleet account actions', () => {
     });
     const login = await manager.googleLogin({ clientId: relinkWithoutSecrets.clientId });
     manager.googleLinkAccount({ modelName: googleEntry.name, accountId: login.account.id, replaceAccountId: 'saved-id' });
-    const stored = (manager.store.read()[0].googleAccounts as GoogleAccount[])[0];
-    expect(codec.decryptString(stored.accessToken!)).toBe('fresh-access-only');
-    expect(codec.decryptString(stored.refreshToken!)).toBe('original-refresh-secret');
-    expect(codec.decryptString(stored.clientSecret!)).toBe('original-client-secret');
+    const savedModels = manager.store.read();
+    const accounts = Array.isArray(savedModels[0]?.googleAccounts)
+      ? (savedModels[0].googleAccounts as GoogleAccount[])
+      : [];
+    const stored = accounts[0];
+    expect(stored).toBeDefined();
+    expect(typeof stored?.accessToken === 'string' ? codec.decryptString(stored.accessToken) : '').toBe(
+      'fresh-access-only',
+    );
+    expect(typeof stored?.refreshToken === 'string' ? codec.decryptString(stored.refreshToken) : '').toBe(
+      'original-refresh-secret',
+    );
+    expect(typeof stored?.clientSecret === 'string' ? codec.decryptString(stored.clientSecret) : '').toBe(
+      'original-client-secret',
+    );
+  });
+  it('does not preserve previous refreshToken or clientSecret when re-linking with a different OAuth clientId', async () => {
+    const { directory } = setup();
+    const relinkDifferentClient = {
+      id: 'pending-new-client',
+      email: 'same@example.com',
+      accessToken: 'fresh-access-new-client',
+      clientId: 'different-client.apps.googleusercontent.com',
+      expiresAt: Date.now() + 3600000,
+    };
+    const manager = createModelManager(directory, codec, async () => {}, {
+      loginGoogleAccount: async () => relinkDifferentClient,
+    });
+    manager.saveModel({
+      ...googleEntry,
+      googleAccounts: [
+        {
+          id: 'saved-id',
+          email: 'same@example.com',
+          label: 'Work account',
+          accessToken: 'old-access',
+          refreshToken: 'old-client-refresh',
+          clientId: 'original-client.apps.googleusercontent.com',
+          clientSecret: 'old-client-secret',
+          expiresAt: Date.now() + 3600000,
+        },
+      ],
+    });
+    const login = await manager.googleLogin({ clientId: relinkDifferentClient.clientId });
+    manager.googleLinkAccount({ modelName: googleEntry.name, accountId: login.account.id, replaceAccountId: 'saved-id' });
+    const savedModels = manager.store.read();
+    const accounts = Array.isArray(savedModels[0]?.googleAccounts)
+      ? (savedModels[0].googleAccounts as GoogleAccount[])
+      : [];
+    const stored = accounts[0];
+    expect(stored?.clientId).toBe('different-client.apps.googleusercontent.com');
+    expect(stored?.refreshToken).toBeFalsy();
+    expect(stored?.clientSecret).toBeFalsy();
   });
   it('deduplicates matching emails and scopes preference and removal to the selected pool', async () => {
     const { directory } = setup();

@@ -12,6 +12,7 @@ import {
   acquireGoogleAccount,
   getGooglePoolStatus,
   recordGoogleAccessTokenLease,
+  refreshGoogleAccount,
   resetGoogleAccountState,
   resolveGoogleAccountIdByToken,
 } from '../googleAccounts';
@@ -442,5 +443,167 @@ describe('native Google account failover', () => {
       lease.release({ status: 200 });
     }
     expect(picked).toEqual(['rr-a', 'rr-a', 'rr-a', 'rr-b', 'rr-b', 'rr-b', 'rr-a']);
+  });
+
+  it('enforces stickyLimit under concurrent acquires, interleaved sessions, and only for round-robin', async () => {
+    const accounts = [
+      { id: 'rr-a', accessToken: 'ya29.a', expiresAt: Date.now() + 3_600_000 },
+      { id: 'rr-b', accessToken: 'ya29.b', expiresAt: Date.now() + 3_600_000 },
+    ];
+    // Concurrent burst of 4 acquires with stickyLimit: 3 must not exceed 3 on rr-a.
+    const burst = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        acquireGoogleAccount(
+          'models/rr-conc',
+          accounts,
+          { strategy: 'round-robin', stickyLimit: 3, maxConcurrency: 10 },
+          'conv-concurrent',
+        ),
+      ),
+    );
+    expect(burst.map((lease) => lease.account.id)).toEqual(['rr-a', 'rr-a', 'rr-a', 'rr-b']);
+    for (const lease of burst) lease.release({ status: 200 });
+
+    resetGoogleAccountState();
+    // Interleaved session bumping rr-b's lastUsed must not cause conv-1 to stay on rr-a on turn 4.
+    const seq: string[] = [];
+    for (let turn = 0; turn < 3; turn++) {
+      const lease = await acquireGoogleAccount(
+        'models/rr-interleaved',
+        accounts,
+        { strategy: 'round-robin', stickyLimit: 3 },
+        'conv-1',
+      );
+      seq.push(lease.account.id);
+      lease.release({ status: 200 });
+    }
+    const otherSession = await acquireGoogleAccount(
+      'models/rr-interleaved',
+      accounts,
+      { strategy: 'round-robin', stickyLimit: 3 },
+      'conv-2',
+    );
+    expect(otherSession.account.id).toBe('rr-b');
+    otherSession.release({ status: 200 });
+    const fourth = await acquireGoogleAccount(
+      'models/rr-interleaved',
+      accounts,
+      { strategy: 'round-robin', stickyLimit: 3 },
+      'conv-1',
+    );
+    seq.push(fourth.account.id);
+    fourth.release({ status: 200 });
+    expect(seq).toEqual(['rr-a', 'rr-a', 'rr-a', 'rr-b']);
+
+    resetGoogleAccountState();
+    // Non-round-robin strategies (e.g. least-loaded) do not enforce stickyLimit rotation.
+    const leastLoadedPicked: string[] = [];
+    for (let turn = 0; turn < 4; turn++) {
+      const lease = await acquireGoogleAccount(
+        'models/ll-sticky',
+        accounts,
+        { strategy: 'least-loaded', stickyLimit: 2 },
+        'conv-ll',
+      );
+      leastLoadedPicked.push(lease.account.id);
+      lease.release({ status: 200 });
+    }
+    expect(leastLoadedPicked).toEqual(['rr-a', 'rr-a', 'rr-a', 'rr-a']);
+  });
+
+  it('does not resurface an access-token lease when resetGoogleAccountState runs during an in-flight refresh', async () => {
+    const tokenServer = await serve((_req, res) => {
+      setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ access_token: 'ya29.in-flight-token', expires_in: 3600 }));
+      }, 30);
+    });
+    const pendingRefresh = refreshGoogleAccount(
+      {
+        id: 'acct-reset',
+        refreshToken: 'rt-1',
+        clientId: 'cid-1',
+      },
+      `${tokenServer}/token`,
+    );
+    resetGoogleAccountState('acct-reset');
+    await pendingRefresh;
+    expect(resolveGoogleAccountIdByToken('ya29.in-flight-token')).toBeUndefined();
+  });
+
+  it('records trimmed project cooldown so the cooled-down account cannot be immediately re-acquired', async () => {
+    const attempted: string[] = [];
+    const upstream = await serve((req, res) => {
+      attempted.push(req.headers.authorization!);
+      res.end('recovered-trimmed-proj');
+    });
+    const configured = pool(upstream);
+    configured.googleAccounts = [
+      { id: 'acct-trim-1', accessToken: 'ya29.trim-1', project: 'proj-trimmed', expiresAt: Date.now() + 3_600_000 },
+      { id: 'acct-trim-2', accessToken: 'ya29.trim-2', project: 'proj-other-2', expiresAt: Date.now() + 3_600_000 },
+    ];
+    const fixture = await gateway([configured]);
+    let req!: http.ClientRequest;
+    const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      req = http.request(
+        `${fixture.origin}/v1internal:streamGenerateContent?alt=sse`,
+        {
+          method: 'POST',
+          headers: { authorization: 'Bearer ya29.untracked-trim' },
+        },
+        resolve,
+      );
+      req.on('error', reject);
+      req.end(JSON.stringify({ model: 'gemini-pro', project: '  proj-trimmed  ' }));
+      clients.push(req);
+    });
+    expect(await text(response)).toBe('recovered-trimmed-proj');
+    expect(attempted).toEqual(['Bearer ya29.trim-2']);
+    await expect(
+      acquireGoogleAccount(
+        'models/custom-google',
+        [configured.googleAccounts[0]],
+        {},
+        undefined,
+        'gemini-pro',
+        'https://daily-cloudcode-pa.googleapis.com',
+      ),
+    ).rejects.toThrow(/No Google account is currently eligible/);
+  });
+
+  it('excludes and cools down all pool account IDs sharing a rotated access token', async () => {
+    const attempted: string[] = [];
+    const upstream = await serve((req, res) => {
+      attempted.push(req.headers.authorization!);
+      res.end('recovered-clean-account');
+    });
+    const configured = pool(upstream);
+    configured.googleAccounts = [
+      { id: 'dup-1', accessToken: 'ya29.old-dup', project: 'p1', expiresAt: Date.now() + 3_600_000 },
+      { id: 'dup-2', accessToken: 'ya29.old-dup', project: 'p2', expiresAt: Date.now() + 3_600_000 },
+      { id: 'clean-3', accessToken: 'ya29.clean-3', project: 'p3', expiresAt: Date.now() + 3_600_000 },
+    ];
+    recordGoogleAccessTokenLease('ya29.shared-rotated', 'dup-1');
+    recordGoogleAccessTokenLease('ya29.shared-rotated', 'dup-2');
+    const fixture = await gateway([configured]);
+    let req!: http.ClientRequest;
+    const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      req = http.request(
+        `${fixture.origin}/v1internal:streamGenerateContent?alt=sse`,
+        {
+          method: 'POST',
+          headers: { authorization: 'Bearer ya29.shared-rotated' },
+        },
+        resolve,
+      );
+      req.on('error', reject);
+      req.end(JSON.stringify({ model: 'gemini-pro', project: 'unrelated' }));
+      clients.push(req);
+    });
+    expect(await text(response)).toBe('recovered-clean-account');
+    expect(attempted).toEqual(['Bearer ya29.clean-3']);
+    const status = getGooglePoolStatus();
+    expect(status.find((a) => a.id === 'dup-1')).toMatchObject({ failed: 1, status: 'cooldown' });
+    expect(status.find((a) => a.id === 'dup-2')).toMatchObject({ failed: 1, status: 'cooldown' });
   });
 });

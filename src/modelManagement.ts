@@ -1021,10 +1021,12 @@ export function createModelManager(
             throw new Error('The signed-in email does not match this account. Add it as a separate account instead.');
           // The renderer receives masked secrets. Resolve the fresh credentials
           // using the pending login ID before preserving the saved account ID.
+          const sameOAuthClient =
+            !previous.clientId || !account.clientId || previous.clientId === account.clientId;
           accounts[index] = {
             ...account,
-            refreshToken: account.refreshToken || previous.refreshToken || '',
-            clientSecret: account.clientSecret || previous.clientSecret || '',
+            refreshToken: account.refreshToken || (sameOAuthClient ? previous.refreshToken || '' : ''),
+            clientSecret: account.clientSecret || (sameOAuthClient ? previous.clientSecret || '' : ''),
             id: previous.id,
             label: previous.label || account.label,
             enabled: previous.enabled,

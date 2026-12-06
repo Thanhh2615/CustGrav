@@ -40,6 +40,9 @@ const fs = __importStar(require("node:fs"));
 const os = __importStar(require("node:os"));
 const path = __importStar(require("node:path"));
 const SUPPORTED_IDE_VERSIONS = new Set(['2.5.5', '2.6.0', '2.7.0', '2.9.0']);
+const PINNED_COMMIT_BY_VERSION = {
+    '2.5.5': 'ecfbad74d93962fc8ca485d93ab9b4f3d4cb6cf8',
+};
 const EXTENSION_LAYOUTS = [
     { relativePath: 'extensions/antigravity/package.json', name: 'antigravity' },
     { relativePath: 'extensions/agy/package.json', name: 'google-antigravity' },
@@ -103,6 +106,9 @@ function inspect(app) {
     const pkg = JSON.parse(readFile(path.join(app, 'package.json'), 256 * 1024));
     const product = JSON.parse(readFile(path.join(app, 'product.json'), 1024 * 1024));
     readRecognizedExtension(app);
+    const pinnedCommit = typeof product.ideVersion === 'string' ? PINNED_COMMIT_BY_VERSION[product.ideVersion] : undefined;
+    const validCommit = typeof product.commit === 'string' &&
+        (pinnedCommit ? product.commit === pinnedCommit : /^[a-f0-9]{7,64}$/i.test(product.commit));
     if (pkg.name !== 'Antigravity IDE' ||
         typeof pkg.version !== 'string' ||
         !/^\d+\.\d+\.\d+/.test(pkg.version) ||
@@ -112,8 +118,7 @@ function inspect(app) {
         product.applicationName !== 'antigravity-ide' ||
         typeof product.ideVersion !== 'string' ||
         !SUPPORTED_IDE_VERSIONS.has(product.ideVersion) ||
-        typeof product.commit !== 'string' ||
-        !/^[a-f0-9]{7,64}$/i.test(product.commit))
+        !validCommit)
         throw new Error(UNAVAILABLE);
     const source = readFile(path.join(app, 'out/main.js'), 64 * 1024 * 1024);
     const start = source.indexOf(MODULE_MARKER);

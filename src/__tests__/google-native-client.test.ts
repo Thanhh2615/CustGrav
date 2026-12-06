@@ -217,5 +217,14 @@ describe('native Antigravity public OAuth profile', () => {
     expect(() => resolveGoogleNativeClient({ resources: unsupportedVersion.resources })).toThrow(
       'supported Antigravity IDE',
     );
+
+    const wrongCommit255 = fixture();
+    fs.writeFileSync(
+      path.join(wrongCommit255.app, 'product.json'),
+      JSON.stringify({ ...wrongCommit255.product, ideVersion: '2.5.5', commit: 'a'.repeat(40) }),
+    );
+    expect(() => resolveGoogleNativeClient({ resources: wrongCommit255.resources })).toThrow(
+      'supported Antigravity IDE',
+    );
   });
 });

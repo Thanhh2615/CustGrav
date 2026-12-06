@@ -71,8 +71,9 @@ export declare class GoogleAccountError extends Error {
     constructor(message: string, status?: number);
 }
 declare let persistAccount: ((modelName: string, account: GoogleAccount, previousAccount: GoogleAccount) => Promise<void> | void) | undefined;
-/** Track rotated access tokens by SHA-256 hash so failover can still identify the failing account without storing raw tokens as map keys. */
+/** Track rotated access tokens by SHA-256 hash so failover can still identify all matching failing accounts without storing raw tokens as map keys. */
 export declare function recordGoogleAccessTokenLease(accessToken: string, accountId: string, ttlMs?: number): void;
+export declare function resolveGoogleAccountIdsByToken(accessToken: string): string[];
 export declare function resolveGoogleAccountIdByToken(accessToken: string): string | undefined;
 export declare function configureGoogleAccountPersistence(callback?: typeof persistAccount): void;
 export declare function quotaFamily(name: string): 'third-party' | 'gemini' | undefined;
