@@ -875,15 +875,15 @@ describe('custom model settings in the preserved vendor preload', () => {
     expect(f.document.querySelector('[role="dialog"]')!.textContent).toContain('HTTP 401');
   });
 
-  it('filters disabled models from response injection and honors model limits', async () => {
+  it('filters disabled models from picker cache and leaves window.fetch untouched', async () => {
     const f = await fixture(undefined, [
       { ...model, contextWindow: 32000, maxOutputTokens: 2048 },
-      { ...model, name: 'models/disabled', externalModelName: 'disabled', enabled: false },
+      { ...model, name: 'models/disabled', displayName: 'Disabled Model', externalModelName: 'disabled', enabled: false },
     ]);
-    const response = await f.dom.window.fetch('http://127.0.0.1:50999/fetchAvailableModels');
-    const result = await response.json();
-    expect(result.models['custom-model-a']).toMatchObject({ maxTokens: 32000, maxOutputTokens: 2048 });
-    expect(result.models['custom-disabled']).toBeUndefined();
+    await settle();
+    expect(f.dom.window.fetch).toBe(f.nativeFetch);
+    const cached = JSON.parse(f.dom.window.sessionStorage.getItem('agy_custom_models_picker_cache_v1') || '[]') as Array<{ name: string }>;
+    expect(cached.map((entry) => entry.name)).toEqual([model.name]);
   });
 
   it('edits a Google account pool without revealing persisted secrets', async () => {
@@ -2458,23 +2458,8 @@ describe('Google fleet and native picker search', () => {
     );
     await settle();
 
-    // Feed native + disambiguated custom catalog through fetch so preload sees the collision
-    const catalogPayload = {
-      models: {
-        native_opus: { displayName: 'Claude Opus 4.5', model: 'MODEL_NATIVE_OPUS' },
-      },
-    };
-    f.nativeFetch.mockResolvedValueOnce(
-      new Response(JSON.stringify(catalogPayload), { headers: { 'content-type': 'application/json' } }),
-    );
-    const catalogRes = await (await f.dom.window.fetch('http://127.0.0.1:50999/fetchAvailableModels')).json();
-    expect(catalogRes.models['custom-claude-opus-4-5'].displayName).toBe('Claude Opus 4.5 (my-opus)');
-
-    // Native trigger MUST NOT display .agy-trigger-effort even before opening the menu
+    // Open menu containing BOTH native row and proxy-disambiguated custom row so DOM observer learns the collision
     const trigger = f.document.querySelector<HTMLElement>('[data-testid="model-selector-trigger"]')!;
-    expect(trigger.querySelector('.agy-trigger-effort')).toBeNull();
-
-    // Trigger open menu containing BOTH native row and disambiguated custom row
     const menu = f.document.createElement('div');
     menu.setAttribute('role', 'menu');
     menu.setAttribute('data-state', 'open');
@@ -2492,6 +2477,8 @@ describe('Google fleet and native picker search', () => {
       const customRow = rows.find((r) => r.textContent?.includes('Claude Opus 4.5 (my-opus)'))!;
       expect(nativeRow.querySelector('.agy-reasoning-control')).toBeNull();
       expect(customRow.querySelector('.agy-reasoning-value')?.textContent).toBe('High');
+      // Native trigger MUST NOT display .agy-trigger-effort once collision is detected in the picker
+      expect(trigger.querySelector('.agy-trigger-effort')).toBeNull();
     });
 
     // Disambiguated custom trigger DOES display .agy-trigger-effort
@@ -2551,15 +2538,12 @@ describe('Google fleet and native picker search', () => {
     highBtn.click();
     await vi.waitFor(() => expect(row.querySelector('.agy-reasoning-value')?.textContent).toBe('High'));
 
-    // Fetch fallback must NOT use stripped pickerModels (must fetch full richModel from IPC!)
-    const resp = await f.dom.window.fetch('http://127.0.0.1:50999/fetchAvailableModels');
-    const json = await resp.json();
-    expect(json.models['custom-cold-rich']).toMatchObject({
-      maxTokens: 128000,
-      maxOutputTokens: 16384,
-      supportsImages: true,
-      supportsThinking: true,
-    });
+    // Cold save must keep sessionStorage updated without monkey-patching window.fetch
+    expect(f.dom.window.fetch).toBe(f.nativeFetch);
+    const updatedPickerCache = JSON.parse(
+      f.dom.window.sessionStorage.getItem('agy_custom_models_picker_cache_v1') || '[]',
+    ) as Array<{ name: string; reasoningEffort?: string }>;
+    expect(updatedPickerCache.find((entry) => entry.name === richModel.name)?.reasoningEffort).toBe('high');
 
     // Now simulate stale-target error from backend -> surfaces exact error and refreshes models
     const callsBeforeStale = f.invoke.mock.calls.filter(([ch]) => ch === 'storage:get-custom-models').length;

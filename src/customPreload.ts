@@ -318,13 +318,6 @@ window.addEventListener('DOMContentLoaded', () => {
   const LEGACY_ANTHROPIC_PROVIDERS = new Set(['deepseek', 'kimi', 'fireworks', 'lmstudio', 'llamacpp']);
   const STATIC_ANTHROPIC_PROVIDERS = new Set(['anthropic', 'minimax', 'wafer', 'zai', ...LEGACY_ANTHROPIC_PROVIDERS]);
   const STATIC_GOOGLE_PROVIDERS = new Set(['google', 'google-cloudcode']);
-  const THINKING_NAME_PATTERN =
-    /thinking|reasoning|reasoner|(?:^|[^a-z0-9])(?:o[134]|r1|gpt-[5-9]|codex|gemini-(?:2\.5|[34])|qwen[-_]?3(?![.\d]))(?=$|[^a-z0-9])|opus-[45]|sonnet-[45]|claude-[45]|3-7|4-7|3\.7|4\.7/i;
-  const IMAGE_NAME_PATTERN =
-    /gpt-4o|gpt-4-turbo|claude|gemini|vision|llava|qwenvl|pixtral|yi-vision|cogvlm|kimi|moonshot|(?:^|[^a-z0-9])(?:gpt-5|o3|o4)(?=$|[^a-z0-9])/i;
-  const TEXT_ONLY_IMAGE_PATTERN = /audio|embedding|embed-|(?:^|[^a-z0-9])o3-mini(?=$|[^a-z0-9])/i;
-  const DEEPSEEK_IMAGE_PATTERN =
-    /(?:^|[\s/])(?:deepseek[-_ ]?vl2?|janus(?:[-_ ]?pro)?|deepseek-flash|deepseek-v4\.1-flash)(?=$|[-_:/\s])/i;
   const REASONING_EFFORT_DISPLAY: Record<string, string> = {
     '': 'Default',
     none: 'None',
@@ -3848,98 +3841,6 @@ window.addEventListener('DOMContentLoaded', () => {
     const format = resolveModelApiFormat(model);
     return format === 'openai' || format === 'openai-responses' || format === 'anthropic' || format === 'google';
   }
-  function hasExplicitPreloadThinkingConfig(model: Partial<CustomModelEntry>): boolean {
-    if (typeof model.thinkingBudget === 'number' && Number.isFinite(model.thinkingBudget) && model.thinkingBudget > 0) {
-      return true;
-    }
-    const activeEffort = (value: unknown) => typeof value === 'string' && value.trim() !== '' && value.trim() !== 'none';
-    if (activeEffort(model.reasoningEffort) || activeEffort(model.defaultReasoningEffort)) {
-      return true;
-    }
-    return (
-      Array.isArray(model.supportedReasoningEfforts) && model.supportedReasoningEfforts.some(activeEffort)
-    );
-  }
-  function detectPreloadCapabilities(model: Partial<CustomModelEntry>) {
-    const format = resolveModelApiFormat(model);
-    const nameLower = String(model.name || '').toLowerCase();
-    const extLower = String(model.externalModelName || '').toLowerCase();
-    const displayLower = String(model.displayName || '').toLowerCase();
-    const allNames = `${nameLower} ${extLower} ${displayLower}`;
-    const isDeepSeek = /deepseek/i.test(allNames);
-    const isClaude = model.provider === 'anthropic' || /claude|opus|sonnet/i.test(`${nameLower} ${extLower}`);
-    const supportsThinking =
-      typeof model.supportsThinking === 'boolean'
-        ? model.supportsThinking
-        : hasExplicitPreloadThinkingConfig(model) ||
-          model.provider === 'anthropic' ||
-          model.provider === 'openai' ||
-          model.provider === 'openai-responses' ||
-          format === 'openai-responses' ||
-          model.provider === 'openrouter' ||
-          THINKING_NAME_PATTERN.test(allNames);
-    const positiveTokenLimit = (value: unknown): number => {
-      if (typeof value !== 'number' && typeof value !== 'string') return 0;
-      if (typeof value === 'string' && !value.trim()) return 0;
-      const parsed = Number(value);
-      return Number.isFinite(parsed) && parsed >= 1 ? Math.min(2_147_483_647, Math.floor(parsed)) : 0;
-    };
-    const supportsImages =
-      typeof model.supportsImages === 'boolean'
-        ? model.supportsImages
-        : typeof model.supportsVision === 'boolean'
-          ? model.supportsVision
-          : model.provider === 'anthropic' ||
-            format === 'google' ||
-            model.provider === 'google-cloudcode' ||
-            (!TEXT_ONLY_IMAGE_PATTERN.test(allNames) && IMAGE_NAME_PATTERN.test(allNames)) ||
-            DEEPSEEK_IMAGE_PATTERN.test(allNames);
-    const supportsPdf = format === 'anthropic' || format === 'google';
-    const maxTokens =
-      positiveTokenLimit(model.nativeContextWindow) ||
-      positiveTokenLimit(model.contextWindow) ||
-      (isClaude ? 200_000 : 1_048_576);
-    const maxOutputTokens =
-      positiveTokenLimit(model.nativeMaxOutputTokens) ||
-      positiveTokenLimit(model.maxOutputTokens) ||
-      (isDeepSeek || supportsThinking ? 32_768 : 16_384);
-    const nativeGoogle = !model.gateway && format === 'google';
-    const supportedMimeTypes: Record<string, boolean> = {
-      ...(supportsImages
-        ? {
-            'image/png': true,
-            'image/jpeg': true,
-            'image/webp': true,
-            'image/gif': true,
-            ...(nativeGoogle ? { 'image/heic': true, 'image/heif': true } : {}),
-          }
-        : {}),
-      'text/plain': true,
-      'text/markdown': true,
-      'text/html': true,
-      'text/css': true,
-      'text/xml': true,
-      'text/csv': true,
-      'application/json': true,
-      ...(supportsPdf ? { 'application/pdf': true } : {}),
-      'text/javascript': true,
-      'text/x-typescript': true,
-      'text/x-python': true,
-      'application/x-javascript': true,
-      'application/x-typescript': true,
-      'application/x-python-code': true,
-      'application/x-ipynb+json': true,
-    };
-    return {
-      format,
-      supportsImages,
-      supportsThinking,
-      supportsPdf,
-      maxTokens,
-      maxOutputTokens,
-      supportedMimeTypes,
-    };
-  }
   function legacyModelSlug(model: Partial<CustomModelEntry>): string {
     return (
       'custom-' +
@@ -5294,99 +5195,13 @@ window.addEventListener('DOMContentLoaded', () => {
     );
   }
 
-  // --- Network Interceptor for Model Injection --------------------------
+  // --- Cached Custom Models for Picker Observer -------------------------
+  // Catalog injection happens authoritatively in src/proxy.ts; under Electron
+  // contextIsolation: true the preload never monkey-patches window.fetch or XHR.
 
-  function isSafeToIntercept(url: string): boolean {
-    // Never touch the internal Connect-RPC LanguageServerService channel —
-    // those responses are protocol-framed, not plain JSON, and rewriting
-    // them corrupts the renderer's RPC client / store hydration.
-    if (url.includes('exa.language_server_pb.')) return false;
-    if (url.includes('/LanguageServerService/')) return false;
-    return true;
-  }
+  const customModelsCache: { models: CustomModelEntry[]; ts: number } = { models: [], ts: 0 };
 
-  function isJsonResponse(contentType: string | null): boolean {
-    return contentType?.split(';', 1)[0].trim().toLowerCase() === 'application/json';
-  }
-
-  const customModelsCache: { models: any[]; ts: number } = { models: [], ts: 0 };
-
-  function injectMissingCustomModels(parsed: Record<string, unknown>, customModels: any[]): boolean {
-    const key = ['models', 'availableModels', 'available_models'].find((name) => parsed[name] !== undefined) || 'models';
-    const collection = parsed[key];
-    // Preserve list/protocol shapes we do not own; the proxy handles array catalogs.
-    if (collection !== undefined && (!collection || typeof collection !== 'object' || Array.isArray(collection))) return false;
-    const modelsObj = (collection || {}) as Record<string, any>;
-    const usedLabels = new Set(Object.values(modelsObj).map((entry) => entry?.displayName).filter((label) => typeof label === 'string'));
-    const customSpecs = customModels.map((model) => {
-      const authoritative = typeof model.nativeCatalogId === 'string' && typeof model.nativeModelId === 'string';
-      const slug = authoritative ? model.nativeCatalogId : legacyModelSlug(model);
-      const placeholder = authoritative
-        ? model.nativeModelId
-        : 'MODEL_PLACEHOLDER_M' +
-          (400 + (hashCodeStr(String(model.displayName || model.name || 'custom-model').toLowerCase()) % 200));
-      return { model, authoritative, slug, placeholder };
-    });
-    const customSlugs = new Set(customSpecs.map((spec) => spec.slug));
-    for (const [id, entry] of Object.entries(modelsObj)) {
-      if (!entry || typeof entry !== 'object') continue;
-      const matchedSpec = customSpecs.find(
-        (spec) => spec.slug === id || (id.startsWith('custom-') && entry.model === spec.placeholder),
-      );
-      if (matchedSpec) {
-        if (typeof entry.displayName === 'string' && entry.displayName.trim()) {
-          customCatalogLabels.set(matchedSpec.model.name, entry.displayName.trim());
-        }
-      } else if (!customSlugs.has(id) && !id.startsWith('custom-') && typeof entry.displayName === 'string') {
-        const nativeLabel = entry.displayName.trim();
-        if (nativeLabel) knownNativeLabels.add(nativeLabel);
-      }
-    }
-    let changed = false;
-    for (const { model, authoritative, slug, placeholder } of customSpecs) {
-      if (model.nativePickerAvailable === false) continue;
-      // Compatibility with older IPC: never guess a shared external alias for effort variants.
-      if (!authoritative && customModels.filter((other) => legacyModelSlug(other) === slug).length !== 1) continue;
-      const baseLabel = model.displayName || model.name;
-      // The proxy is authoritative. Reinjection must not overwrite its capabilities or add a legacy duplicate.
-      if (Object.prototype.hasOwnProperty.call(modelsObj, slug) || Object.entries(modelsObj).some(([id, entry]) =>
-        id.startsWith('custom-') && entry?.model === placeholder && entry.displayName === baseLabel,
-      )) continue;
-      let displayName = baseLabel;
-      if (usedLabels.has(displayName) || customModels.filter((entry) => (entry.displayName || entry.name) === baseLabel).length > 1)
-        displayName = `${baseLabel} (${String(model.name).replace(/^models\//, '')})`;
-      let suffix = 2;
-      while (usedLabels.has(displayName)) displayName = `${baseLabel} (${String(model.name).replace(/^models\//, '')} #${suffix++})`;
-      usedLabels.add(displayName);
-      if (typeof model.name === 'string') customCatalogLabels.set(model.name, displayName);
-      const cap = detectPreloadCapabilities(model);
-      modelsObj[slug] = {
-        displayName,
-        recommended: true,
-        supportsImages: cap.supportsImages,
-        supportsThinking: cap.supportsThinking,
-        supportsThoughtCirculation: Boolean(cap.supportsThinking),
-        supportsPdf: cap.supportsPdf,
-        supportsVideo: false,
-        supportedMimeTypes: cap.supportedMimeTypes,
-        supportsEstimateTokenCounter: true,
-        ...(cap.format === 'openai' ? { requiresImageOutputOutsideFunctionResponses: true } : {}),
-        maxTokens: cap.maxTokens,
-        maxOutputTokens: cap.maxOutputTokens,
-        tokenizerType: 'LLAMA_WITH_SPECIAL',
-        model: placeholder,
-        apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
-        modelProvider: 'MODEL_PROVIDER_GOOGLE',
-        ...(authoritative && model.nativeModelExperiments ? { modelExperiments: model.nativeModelExperiments } : {}),
-      };
-      changed = true;
-    }
-    if (changed) parsed[key] = modelsObj;
-    syncModelTriggerEffort(customModels);
-    return changed;
-  }
-
-  async function getCustomModelsForInjection(): Promise<any[]> {
+  async function getCustomModelsForInjection(): Promise<CustomModelEntry[]> {
     if (Date.now() - customModelsCache.ts < 30000) return customModelsCache.models;
     if (document.hidden && customModelsCache.models.length > 0) return customModelsCache.models;
     try {
@@ -5396,119 +5211,6 @@ window.addEventListener('DOMContentLoaded', () => {
       /* ignore */
     }
     return customModelsCache.models;
-  }
-
-  // Intercept XHR to inject custom models into GetAvailableModels responses
-  const origXHROpen = XMLHttpRequest.prototype.open;
-  XMLHttpRequest.prototype.open = function (
-    method: string,
-    url: string | URL,
-    async?: boolean,
-    username?: string | null,
-    password?: string | null,
-  ) {
-    (this as any)._agy_url = typeof url === 'string' ? url : url.toString();
-    (this as any)._agy_method = method;
-    (this as any)._agy_async = async !== false;
-    return origXHROpen.call(this, method, url, async !== false, username, password);
-  };
-
-  const origXHRSend = XMLHttpRequest.prototype.send;
-  XMLHttpRequest.prototype.send = function (body?: Document | XMLHttpRequestBodyInit | null) {
-    const url: string = (this as any)._agy_url || '';
-
-    if ((url.includes('GetAvailableModels') || url.includes('fetchAvailableModels')) && isSafeToIntercept(url)) {
-      // Warm the cache without delaying native XHR events. If it is not ready by
-      // DONE, leave the response alone; load/readystatechange ordering must survive.
-      if ((this as any)._agy_async) void getCustomModelsForInjection();
-      const origOnReady = this.onreadystatechange;
-      this.onreadystatechange = (ev: Event) => {
-        if (
-          this.readyState === 4 &&
-          this.status === 200 &&
-          (this.responseType === '' || this.responseType === 'text') &&
-          isJsonResponse(this.getResponseHeader('content-type'))
-        ) {
-          const customModels = customModelsCache.models;
-          if (customModels && customModels.length > 0) {
-            try {
-              const responseText = this.responseText;
-              if (responseText && responseText.length > 10) {
-                const parsed = JSON.parse(responseText) as Record<string, unknown>;
-                if (injectMissingCustomModels(parsed, customModels)) {
-                  // Override only a changed response; keep native event ordering intact.
-                  Object.defineProperty(this, 'responseText', { value: JSON.stringify(parsed), writable: true });
-                  Object.defineProperty(this, 'response', { value: JSON.stringify(parsed), writable: true });
-                }
-              }
-            } catch {
-              /* ignore parse errors */
-            }
-          }
-        }
-        if (origOnReady) origOnReady.call(this, ev);
-      };
-    }
-    return origXHRSend.call(this, body);
-  };
-
-  // Intercept fetch responses for model endpoints
-  const origFetch = window.fetch;
-  window.fetch = async function (input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    const response = await origFetch.call(window, input, init);
-
-    if (
-      (url.includes('GetAvailableModels') || url.includes('fetchAvailableModels')) &&
-      isSafeToIntercept(url) &&
-      response.ok
-    ) {
-      if (!isJsonResponse(response.headers.get('content-type'))) {
-        return response;
-      }
-      const customModels = await getCustomModelsForInjection();
-      if (customModels && customModels.length > 0) {
-        try {
-          const cloned = response.clone();
-          const text = await cloned.text();
-          if (text && text.length > 10) {
-            const parsed = JSON.parse(text) as Record<string, unknown>;
-            if (!injectMissingCustomModels(parsed, customModels)) return response;
-            let headers: HeadersInit;
-            if (typeof Headers === 'function') {
-              const nextHeaders = new Headers(response.headers);
-              nextHeaders.delete('content-length');
-              nextHeaders.delete('content-encoding');
-              headers = nextHeaders;
-            } else {
-              const filtered: [string, string][] = [];
-              response.headers.forEach((value, key) => {
-                const lower = key.toLowerCase();
-                if (lower !== 'content-length' && lower !== 'content-encoding') filtered.push([key, value]);
-              });
-              headers = filtered;
-            }
-            return new Response(JSON.stringify(parsed), {
-              status: response.status,
-              statusText: response.statusText,
-              headers,
-            });
-          }
-        } catch {
-          /* ignore parse errors */
-        }
-      }
-    }
-    return response;
-  };
-
-  function hashCodeStr(s: string): number {
-    let h = 5381;
-    for (let i = 0; i < s.length; i++) {
-      h = (h << 5) + h + s.charCodeAt(i);
-      h = h & h;
-    }
-    return Math.abs(h);
   }
 
   // Start the observer

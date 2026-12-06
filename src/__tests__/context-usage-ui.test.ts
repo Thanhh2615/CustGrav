@@ -85,15 +85,27 @@ describe('reactive context ring', () => {
     expect(f.ring().title).toContain('42,000');
   });
 
-  it('never treats arbitrary React UUIDs or last-used storage as the open conversation', async () => {
+  it('never reads __reactFiber/__reactInternalInstance or last-used storage as the open conversation', async () => {
     const f = await fixture(composer, '/');
-    const box = f.dom.window.document.querySelector('[data-testid="agent-input-box"]') as any;
-    box.__reactFiberFixture = { memoizedProps: { toolId: idA, item: { id: idB } } };
+    const box = f.dom.window.document.querySelector('[data-testid="agent-input-box"]') as unknown as Record<string, unknown>;
+    box.__reactFiberFixture = {
+      memoizedProps: {
+        conversationId: idA,
+        cascadeId: idB,
+        conversationTitle: 'Fiber Title',
+        toolId: idA,
+        item: { id: idB },
+      },
+    };
+    box.__reactInternalInstanceFixture = {
+      memoizedProps: { conversationId: idB, cascadeTitle: 'Internal Title' },
+    };
     f.dom.window.localStorage.setItem(`antigravity-multi-conversation-layout-v3-${idA}`, idA);
     f.dom.window.dispatchEvent(new f.dom.window.Event('focus'));
     await settle();
     expect(f.requests).toHaveLength(1);
     expect(f.requests[0].payload.conversationId).toBeUndefined();
+    expect(f.requests[0].payload.title).toBeUndefined();
     expect(f.ring().title).toContain('could not be identified');
     f.requests[0].resolve({ conversationId: '', source: 'unavailable' });
     await settle();
@@ -105,16 +117,19 @@ describe('reactive context ring', () => {
     expect(f.requests.every((request) => request.payload.conversationId === undefined)).toBe(true);
   });
 
-  it('uses named native composer conversation properties in multiple panes', async () => {
+  it('uses explicit DOM data attributes for conversation identity and title in multiple panes', async () => {
     const f = await fixture(composer + composer, '/');
-    const boxes = [...f.dom.window.document.querySelectorAll('[data-testid="agent-input-box"]')] as any[];
-    boxes[0].__reactFiberFixture = { memoizedProps: { conversationId: idA } };
-    boxes[1].__reactFiberFixture = { memoizedProps: { cascadeId: idB } };
+    const boxes = [...f.dom.window.document.querySelectorAll<HTMLElement>('[data-testid="agent-input-box"]')];
+    boxes[0].setAttribute('data-conversation-id', idA);
+    boxes[0].setAttribute('data-conversation-title', 'Pane A');
+    boxes[1].setAttribute('data-cascade-id', idB);
+    boxes[1].setAttribute('data-cascade-title', 'Pane B');
     f.dom.window.dispatchEvent(new f.dom.window.Event('focus'));
     f.requests[0].resolve({ conversationId: '', source: 'unavailable' });
     f.requests[1].resolve({ conversationId: '', source: 'unavailable' });
     await settle();
     expect(f.requests.slice(2).map((request) => request.payload.conversationId)).toEqual([idA, idB]);
+    expect(f.requests.slice(2).map((request) => request.payload.title)).toEqual(['Pane A', 'Pane B']);
     f.dom.window.dispatchEvent(new f.dom.window.Event('pagehide'));
     expect(f.dom.window.document.querySelector('[data-agy-context-ring]')).toBeNull();
   });
@@ -144,8 +159,8 @@ describe('reactive context ring', () => {
     expect(f.ring().parentElement?.hasAttribute('data-agy-context-toolbar')).toBe(true);
     expect(f.dom.window.getComputedStyle(f.ring().parentElement!).display).toBe('inline-flex');
     expect(f.dom.window.getComputedStyle(f.ring().parentElement!).alignItems).toBe('center');
-    const input = f.dom.window.document.querySelector('[role="combobox"]') as any;
-    input.__reactFiberFixture = { memoizedProps: { conversationId: idB } };
+    const input = f.dom.window.document.querySelector<HTMLElement>('[role="combobox"]')!;
+    input.setAttribute('data-conversation-id', idB);
     f.dom.window.dispatchEvent(new f.dom.window.Event('focus'));
     f.requests[0].resolve({ conversationId: idA, source: 'estimated', currentTokens: 100 });
     await settle();

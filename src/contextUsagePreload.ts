@@ -23,12 +23,6 @@ window.addEventListener('DOMContentLoaded', () => {
     maxTokens?: number;
     limitSource?: 'configured' | 'public-catalog';
   };
-  type ConversationProps = {
-    conversationId?: unknown; cascadeId?: unknown; activeConversationId?: unknown; currentConversationId?: unknown;
-    conversationTitle?: unknown; cascadeTitle?: unknown;
-    conversation?: { id?: unknown; title?: unknown }; cascade?: { id?: unknown; title?: unknown };
-  };
-  type ConversationFiber = { memoizedProps?: ConversationProps; return?: ConversationFiber };
   type Target = { trigger: HTMLElement; conversationId?: string; title?: string; modelName: string; key: string };
   type State = {
     composer: HTMLElement;
@@ -105,27 +99,6 @@ window.addEventListener('DOMContentLoaded', () => {
       const id = idFrom(element.getAttribute(attr));
       if (id) return id;
     }
-    // Under contextIsolation:true, own enumerable keys on native DOM nodes are empty [],
-    // so skip immediately when absent while retaining support for test/same-world fiber props.
-    const ownKeys = Object.keys(element);
-    if (!ownKeys.length) return undefined;
-    try {
-      const key = ownKeys.find((name) => name.startsWith('__reactFiber') || name.startsWith('__reactInternalInstance'));
-      let fiber = key ? (element as unknown as Record<string, ConversationFiber>)[key] : undefined;
-      for (let depth = 0; fiber && depth < 80; depth++, fiber = fiber.return) {
-        const props = fiber.memoizedProps;
-        if (!props || typeof props !== 'object') continue;
-        for (const value of [
-          props.conversationId, props.cascadeId, props.activeConversationId, props.currentConversationId,
-          props.conversation?.id, props.cascade?.id,
-        ]) {
-          const id = idFrom(value);
-          if (id) return id;
-        }
-      }
-    } catch {
-      /* Unknown React layout: leave identity unavailable. */
-    }
     return undefined;
   }
 
@@ -133,20 +106,6 @@ window.addEventListener('DOMContentLoaded', () => {
     for (const attr of ['data-conversation-title', 'data-cascade-title']) {
       const value = titleFrom(element.getAttribute(attr));
       if (value) return value;
-    }
-    try {
-      const key = Object.keys(element).find((name) => name.startsWith('__reactFiber') || name.startsWith('__reactInternalInstance'));
-      let fiber = key ? (element as unknown as Record<string, ConversationFiber>)[key] : undefined;
-      for (let depth = 0; fiber && depth < 80; depth++, fiber = fiber.return) {
-        const props = fiber.memoizedProps;
-        if (!props || typeof props !== 'object') continue;
-        for (const value of [props.conversationTitle, props.cascadeTitle, props.conversation?.title, props.cascade?.title]) {
-          const title = titleFrom(value);
-          if (title) return title;
-        }
-      }
-    } catch {
-      /* Unknown React layout: leave title unavailable. */
     }
     return undefined;
   }
