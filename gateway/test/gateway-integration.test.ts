@@ -15,7 +15,7 @@ const basic = 'Basic ' + Buffer.from(`admin:${password}`).toString('base64');
 let generation = '', dashboard = '', upstream: http.Server, instance: any;
 let requested: { url: string; body: any; authorization?: string }[] = [];
 let broken = false, midstream = false, mockTools = false, mockRealUsage = false;
-let responseMode: 'normal' | 'empty-primary-sse' | 'empty-primary-json' | 'all-empty' | 'error-primary' | 'partial-error' = 'normal';
+let responseMode: 'normal' | 'empty-primary-sse' | 'empty-primary-json' | 'all-empty' | 'error-primary' | 'partial-error' | 'raw05-primary' = 'normal';
 const setup = { _routing_mode: 'priority-chain', _provider_models: { demo: { openai: 'model-primary', nvidia: 'model-secondary' } }, _compaction_enabled: false };
 
 before(async () => {
@@ -30,6 +30,18 @@ before(async () => {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     if (responseMode === 'all-empty' || (primary && responseMode === 'empty-primary-sse')) { res.end('data: [DONE]\n\n'); return; }
     if (primary && responseMode === 'error-primary') { res.end('data: {"error":{"message":"private-upstream-details"}}\n\n'); return; }
+    if (primary && responseMode === 'raw05-primary') {
+      res.end([
+        'data: {"id":"chatcmpl-keepalive","object":"chat.completion.chunk","created":0,"model":"keepalive","choices":[]}',
+        'data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0}],"created":1796566195,"id":"chatcmpl-5301dbff5a014678b3569bba","model":"claude-sonnet-5-5","object":"chat.completion.chunk"}',
+        'data: {"choices":[{"delta":{},"finish_reason":"stop","index":0}],"created":1796566195,"id":"chatcmpl-5301dbff5a014678b3569bba","model":"claude-sonnet-5-5","object":"chat.completion.chunk"}',
+        'data: {"choices":[],"created":1796566195,"id":"chatcmpl-5301dbff5a014678b3569bba","model":"claude-sonnet-5-5","object":"chat.completion.chunk","usage":{"prompt_tokens":769,"completion_tokens":0,"total_tokens":769}}',
+        'data: [DONE]',
+        'data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"error"}],"error":{"message":"Provider returned empty content","type":"server_error","code":"server_error"}}',
+        'data: [DONE]',
+      ].join('\n\n') + '\n\n');
+      return;
+    }
     res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Hello ' } }] })}\n\n`);
     if (responseMode === 'partial-error') { res.end('data: {"error":{"message":"private-upstream-details"}}\n\n'); return; }
     if (midstream) { setTimeout(() => res.destroy(), 25); return; }
@@ -565,7 +577,7 @@ test('real upstream usage and finish_reason propagate to Gemini JSON and SSE res
     assert.equal(body.candidates[0].finishReason, 'MAX_TOKENS');
     assert.deepEqual(body.usageMetadata, {
       promptTokenCount: 321,
-      candidatesTokenCount: 64,
+      candidatesTokenCount: 55,
       totalTokenCount: 385,
       cachedContentTokenCount: 12,
       thoughtsTokenCount: 9,
@@ -577,7 +589,9 @@ test('real upstream usage and finish_reason propagate to Gemini JSON and SSE res
     const last = chunks.at(-1);
     assert.equal(last.candidates[0].finishReason, 'MAX_TOKENS');
     assert.equal(last.usageMetadata.promptTokenCount, 321);
-    assert.equal(last.usageMetadata.candidatesTokenCount, 64);
+    assert.equal(last.usageMetadata.candidatesTokenCount, 55);
+    assert.equal(last.usageMetadata.thoughtsTokenCount, 9);
+    assert.equal(last.usageMetadata.totalTokenCount, 385);
 
     // requestStore / SQLite must persist finish_reason alongside real usage tokens
     const db = new DatabaseSync(path.join(process.env.AG_GATEWAY_DATA_DIR!, 'data', 'gateway.db'), { readOnly: true });
@@ -585,7 +599,7 @@ test('real upstream usage and finish_reason propagate to Gemini JSON and SSE res
       const row = db.prepare("SELECT finish_reason, prompt_tokens, output_tokens FROM requests WHERE direction = 'outgoing' ORDER BY timestamp DESC LIMIT 1").get() as any;
       assert.equal(row.finish_reason, 'MAX_TOKENS');
       assert.equal(row.prompt_tokens, 321);
-      assert.equal(row.output_tokens, 64);
+      assert.equal(row.output_tokens, 55);
     } finally {
       db.close();
     }
@@ -594,7 +608,7 @@ test('real upstream usage and finish_reason propagate to Gemini JSON and SSE res
     const { generateResponse } = await import('../src/engine.js');
     const direct = await generateResponse({ messages: [{ role: 'user', content: 'direct test' }] } as any, 'demo');
     assert.equal(direct.finishReason, 'MAX_TOKENS');
-    assert.deepEqual(direct.usage, { inputTokens: 321, outputTokens: 64, cachedTokens: 12, thoughtTokens: 9, totalTokens: 385 });
+    assert.deepEqual(direct.usage, { inputTokens: 321, outputTokens: 55, cachedTokens: 12, thoughtTokens: 9, totalTokens: 385 });
   } finally {
     mockRealUsage = false;
   }
@@ -610,4 +624,24 @@ test('fallback prompt token estimate does not double-count system instructions a
   const body = await res.json() as any;
   // 4000 chars / 4 = 1000 tokens; double-counting would exceed 2000 tokens!
   assert.ok(body.usageMetadata.promptTokenCount < 1600, `expected single-counted system tokens, got ${body.usageMetadata.promptTokenCount}`);
+});
+
+test('D3: server usage helper avoids thoughtTokens double-count (100/30/20 -> 150) and raw_05 fails over to secondary', async () => {
+  const { buildGeminiUsageMetadata } = await import('../src/server.js');
+  assert.deepEqual(
+    buildGeminiUsageMetadata({ inputTokens: 100, outputTokens: 30, thoughtTokens: 20 }, 0, 0),
+    { promptTokenCount: 100, candidatesTokenCount: 30, thoughtsTokenCount: 20, totalTokenCount: 150 },
+  );
+  responseMode = 'raw05-primary';
+  const before = requested.length;
+  try {
+    const res = await generate(false);
+    assert.equal(res.status, 200);
+    const body = await res.json() as any;
+    assert.equal(body.modelVersion, 'model-secondary');
+    assert.equal(body.candidates[0].content.parts[0].text, 'Hello world');
+    assert.equal(requested.length - before, 2);
+  } finally {
+    responseMode = 'normal';
+  }
 });

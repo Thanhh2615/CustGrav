@@ -9,6 +9,122 @@ import { openAIEndpoint, workersAIBaseUrl } from '../provider-endpoints.js';
 const OPEN_THINK = '<think>';
 const CLOSE_THINK = '</think>';
 
+export const COMPAT_OPT_OUT_MAX = 256;
+
+export interface ToolCallBuffer {
+  id?: string;
+  name?: string;
+  arguments: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function safeTokenCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
+}
+
+function hasNoThinkPrefix(modelName: string): boolean {
+  return /^(?:no-think|nothink)\//i.test(modelName.trim());
+}
+
+function isReasoningOrModernOpenAIModel(model: string): boolean {
+  const lower = model.trim().toLowerCase();
+  const isOSeries = /(?:^|\/)o[1-4](?:$|-)/i.test(lower);
+  const isGpt5Plus = /(?:^|\/)gpt-[5-9](?:$|[.-])|(?:^|\/|-)codex(?:$|[.-])/i.test(lower);
+  const isThinking =
+    !hasNoThinkPrefix(lower) &&
+    /(?:^|\/|-)(?:thinking|reasoning|reasoner)(?:$|-)|(?:^|\/|-)r[12](?:$|-)/i.test(lower);
+  return isOSeries || isGpt5Plus || isThinking;
+}
+
+function isDeepSeekReasoningModel(model: string): boolean {
+  return /deepseek[-/._]?(?:reasoner|r[12]|v3\.2)(?:$|[-/._:])/i.test(model.trim().toLowerCase());
+}
+
+function createRetryableStreamError(provider: string): Error & { retryable: boolean; status: number } {
+  return Object.assign(new Error(`[${provider}] Upstream reported a stream error`), {
+    retryable: true,
+    status: 502,
+  });
+}
+
+function isUnknownParameterErrorBody(errorBody: string): boolean {
+  return (
+    /\b(?:unknown|unrecognized|unsupported|unexpected|extraneous|disallowed|forbidden|invalid)\s+(?:parameter|field|argument|property|key|input|keyword|option)/i.test(
+      errorBody,
+    ) ||
+    /extra\s+(?:inputs|fields|parameters|properties)\s+(?:are\s+)?not\s+(?:permitted|allowed)/i.test(errorBody) ||
+    /additional\s+properties\s+(?:are\s+)?not\s+allowed/i.test(errorBody) ||
+    /unrecognized\s+request\s+argument/i.test(errorBody) ||
+    /\bnot\s+(?:supported|permitted|allowed)\b/i.test(errorBody) ||
+    /\bdoes\s+not\s+support\b/i.test(errorBody)
+  );
+}
+
+function hasCompatOptOut(cache: Set<string>, key: string): boolean {
+  if (!cache.has(key)) return false;
+  cache.delete(key);
+  cache.add(key);
+  return true;
+}
+
+function recordCompatOptOut(cache: Set<string>, key: string): void {
+  if (cache.has(key)) cache.delete(key);
+  cache.add(key);
+  if (cache.size > COMPAT_OPT_OUT_MAX) {
+    const oldest = cache.values().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+}
+
+function nextToolIndex(buffers: Map<number, ToolCallBuffer>): number {
+  let max = -1;
+  for (const key of buffers.keys()) {
+    if (Number.isFinite(key) && key > max) max = key;
+  }
+  return max + 1;
+}
+
+export function resolveDeltaToolIndex(
+  buffers: Map<number, ToolCallBuffer>,
+  lastIdx: number | undefined,
+  tc: Record<string, unknown>,
+  batchSize: number,
+): number {
+  if (typeof tc.index === 'number' && Number.isInteger(tc.index) && tc.index >= 0) {
+    return tc.index;
+  }
+  if (typeof tc.id === 'string' && tc.id) {
+    for (const [key, buf] of buffers) {
+      if (buf.id === tc.id) return key;
+    }
+    return nextToolIndex(buffers);
+  }
+  const fn = isRecord(tc.function) ? tc.function : undefined;
+  const fnName = typeof fn?.name === 'string' ? fn.name : '';
+  if (fnName && lastIdx !== undefined) {
+    const prev = buffers.get(lastIdx);
+    if (prev?.name) {
+      const prevArgs = prev.arguments.trim();
+      if (batchSize > 1 || fnName !== prev.name || (prevArgs.startsWith('{') && prevArgs.endsWith('}'))) {
+        return nextToolIndex(buffers);
+      }
+    }
+  }
+  return lastIdx ?? 0;
+}
+
+export function isKeepaliveChunk(chunk: unknown): boolean {
+  if (!isRecord(chunk)) return false;
+  if (chunk.error || chunk.type === 'error') return false;
+  const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
+  const hasUsage = isRecord(chunk.usage) && Object.keys(chunk.usage).length > 0;
+  if (choices.length > 0 || hasUsage) return false;
+  return chunk.id === 'chatcmpl-keepalive' || chunk.model === 'keepalive';
+}
+
 function mapOpenAIFinishReason(reason: unknown): string | undefined {
   if (typeof reason !== 'string' || !reason) return undefined;
   if (reason === 'stop' || reason === 'tool_calls' || reason === 'function_call') return 'STOP';
@@ -17,24 +133,53 @@ function mapOpenAIFinishReason(reason: unknown): string | undefined {
   return reason.toUpperCase();
 }
 
-function extractOpenAIUsage(raw: Record<string, any> | null | undefined): StreamUsage | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
+export function extractOpenAIUsage(raw: unknown): StreamUsage | undefined {
+  if (!isRecord(raw)) return undefined;
   const usage: StreamUsage = {};
   let hasAny = false;
-  if (typeof raw.prompt_tokens === 'number') { usage.inputTokens = raw.prompt_tokens; hasAny = true; }
-  if (typeof raw.completion_tokens === 'number') { usage.outputTokens = raw.completion_tokens; hasAny = true; }
-  const cached = raw.prompt_tokens_details?.cached_tokens ?? raw.cached_tokens;
-  if (typeof cached === 'number') { usage.cachedTokens = cached; hasAny = true; }
-  const thought = raw.completion_tokens_details?.reasoning_tokens ?? raw.reasoning_tokens;
-  if (typeof thought === 'number') { usage.thoughtTokens = thought; hasAny = true; }
-  if (typeof raw.total_tokens === 'number') {
-    usage.totalTokens = raw.total_tokens;
+  const prompt = safeTokenCount(raw.prompt_tokens);
+  if (prompt !== undefined) {
+    usage.inputTokens = prompt;
+    hasAny = true;
+  }
+  const rawCompletion = safeTokenCount(raw.completion_tokens);
+  const promptDetails = isRecord(raw.prompt_tokens_details) ? raw.prompt_tokens_details : undefined;
+  const completionDetails = isRecord(raw.completion_tokens_details) ? raw.completion_tokens_details : undefined;
+  const cached =
+    safeTokenCount(promptDetails?.cached_tokens) ??
+    safeTokenCount(raw.prompt_cache_hit_tokens) ??
+    safeTokenCount(raw.cached_tokens);
+  if (cached !== undefined) {
+    usage.cachedTokens = cached;
+    hasAny = true;
+  }
+  const thought = safeTokenCount(completionDetails?.reasoning_tokens) ?? safeTokenCount(raw.reasoning_tokens);
+  if (thought !== undefined) {
+    usage.thoughtTokens = thought;
+    hasAny = true;
+  }
+  if (rawCompletion !== undefined) {
+    // OpenAI completion_tokens includes reasoning_tokens; subtract so server.ts never double-counts.
+    usage.outputTokens = thought !== undefined ? Math.max(0, rawCompletion - thought) : rawCompletion;
+    hasAny = true;
+  }
+  const total = safeTokenCount(raw.total_tokens);
+  if (total !== undefined) {
+    usage.totalTokens = total;
     hasAny = true;
   } else if (usage.inputTokens !== undefined && usage.outputTokens !== undefined) {
-    // OpenAI completion_tokens already includes reasoning_tokens, so total is prompt + completion.
-    usage.totalTokens = usage.inputTokens + usage.outputTokens;
+    usage.totalTokens = usage.inputTokens + usage.outputTokens + (usage.thoughtTokens ?? 0);
+    hasAny = true;
   }
   return hasAny ? usage : undefined;
+}
+
+function getExplicitReasoningEffort(config?: Record<string, unknown>): string | undefined {
+  if (!config) return undefined;
+  const providerOptions = isRecord(config.providerOptions) ? config.providerOptions : undefined;
+  const openaiOptions = isRecord(providerOptions?.openai) ? providerOptions.openai : undefined;
+  const effort = openaiOptions?.reasoningEffort;
+  return typeof effort === 'string' && effort ? effort : undefined;
 }
 
 function longestPartialPrefixSuffix(text: string, tokens: readonly string[]): number {
@@ -299,6 +444,8 @@ export class OpenAICompatAdapter implements ModelAdapter {
   protected baseUrl: string;
   protected apiKey: string;
   protected supportsImages: boolean;
+  private streamOptionsOptOut = new Set<string>();
+  private stopOptOut = new Set<string>();
 
   constructor(provider: string, baseUrl: string, apiKey: string) {
     if (provider === 'workers-ai') workersAIBaseUrl(baseUrl);
@@ -326,25 +473,33 @@ export class OpenAICompatAdapter implements ModelAdapter {
     const response = await this.fetchWithRetry(body, signal, config);
 
     if (!this.isStreaming(response)) {
-      const data = await response.json() as any;
-      const choice = data.choices?.[0];
+      const rawData: unknown = await response.json();
+      const data = isRecord(rawData) ? rawData : {};
+      const choices = Array.isArray(data.choices) ? data.choices : [];
+      const choice = isRecord(choices[0]) ? choices[0] : undefined;
+      if (data.error || data.type === 'error' || choice?.finish_reason === 'error') {
+        throw createRetryableStreamError(this.provider);
+      }
+      const message = isRecord(choice?.message) ? choice.message : undefined;
       // Universal reasoning extraction: check all known field names
-      const reason = choice?.message ? extractReasoning(choice.message) : null;
+      const reason = message ? extractReasoning(message) : null;
       if (reason) {
         yield { type: 'thought', content: reason };
       }
-      if (choice?.message?.content) {
+      if (typeof message?.content === 'string' && message.content) {
         const parser = createThinkTagParser();
-        yield* parser.push(choice.message.content);
+        yield* parser.push(message.content);
         yield* parser.flush();
       }
-      if (choice?.message?.tool_calls) {
-        for (const tc of choice.message.tool_calls) {
-          const args = this.parseToolArgs(tc.function.arguments);
+      if (Array.isArray(message?.tool_calls)) {
+        for (const rawTc of message.tool_calls) {
+          if (!isRecord(rawTc)) continue;
+          const fn = isRecord(rawTc.function) ? rawTc.function : undefined;
+          const args = this.parseToolArgs(typeof fn?.arguments === 'string' ? fn.arguments : '');
           yield {
             type: 'tool-call',
-            ...(typeof tc.id === 'string' && tc.id ? { id: tc.id } : {}),
-            name: tc.function.name,
+            ...(typeof rawTc.id === 'string' && rawTc.id ? { id: rawTc.id } : {}),
+            name: typeof fn?.name === 'string' && fn.name ? fn.name : 'unknown',
             args,
           };
         }
@@ -361,14 +516,36 @@ export class OpenAICompatAdapter implements ModelAdapter {
       return;
     }
 
-    const reader = response.body!.getReader();
+    if (!response.body) return;
+    const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
-    const toolCallBuffers = new Map<number, { id?: string; name?: string; arguments: string }>();
+    const toolCallBuffers = new Map<number, ToolCallBuffer>();
+    let lastToolCallIdx: number | undefined;
     let capturedSessionId: string | undefined;
     let lastFinishReason: string | undefined;
     let lastUsage: StreamUsage | undefined;
+    let emittedContent = false;
+    let sawDone = false;
     const thinkParser = createThinkTagParser(() => capturedSessionId);
+
+    const flushPending = function* (adapter: OpenAICompatAdapter): Generator<StreamChunk> {
+      for (const flushed of thinkParser.flush()) {
+        emittedContent = true;
+        yield flushed;
+      }
+      for (const [, pending] of toolCallBuffers) {
+        emittedContent = true;
+        yield {
+          type: 'tool-call',
+          ...(pending.id ? { id: pending.id } : {}),
+          name: pending.name || 'unknown',
+          args: adapter.parseToolArgs(pending.arguments),
+        };
+      }
+      toolCallBuffers.clear();
+      lastToolCallIdx = undefined;
+    };
 
     const processDataLine = function* (
       adapter: OpenAICompatAdapter,
@@ -380,16 +557,13 @@ export class OpenAICompatAdapter implements ModelAdapter {
       const data = match[1].trim();
       if (!data) return false;
       if (data === '[DONE]') {
-        yield* thinkParser.flush();
-        for (const [, pending] of toolCallBuffers) {
-          yield {
-            type: 'tool-call',
-            ...(pending.id ? { id: pending.id } : {}),
-            name: pending.name || 'unknown',
-            args: adapter.parseToolArgs(pending.arguments),
-          };
+        if (sawDone) return false;
+        yield* flushPending(adapter);
+        if (!emittedContent) {
+          // Keep inspecting trailing lines on zero-content streams so post-[DONE] errors are caught.
+          sawDone = true;
+          return false;
         }
-        toolCallBuffers.clear();
         if (lastFinishReason || lastUsage) {
           yield {
             type: 'done',
@@ -399,47 +573,65 @@ export class OpenAICompatAdapter implements ModelAdapter {
         }
         return true;
       }
-      let chunk: any;
-      try { chunk = JSON.parse(data); } catch { return false; }
-      if (chunk.error || chunk.type === 'error') throw new Error(`[${adapter.provider}] Upstream reported a stream error`);
-      // Capture session_id from OpenCode Go response (may appear on any chunk)
-      if (chunk.session_id && !capturedSessionId) {
-        capturedSessionId = chunk.session_id;
+      let parsed: unknown;
+      try { parsed = JSON.parse(data); } catch { return false; }
+      if (!isRecord(parsed) || isKeepaliveChunk(parsed)) return false;
+      const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
+      const choice = isRecord(choices[0]) ? choices[0] : undefined;
+      if (parsed.error || parsed.type === 'error' || choice?.finish_reason === 'error') {
+        throw createRetryableStreamError(adapter.provider);
       }
-      const chunkUsage = extractOpenAIUsage(chunk.usage);
+      if (sawDone) return false;
+      // Capture session_id from OpenCode Go response (may appear on any chunk)
+      if (typeof parsed.session_id === 'string' && parsed.session_id && !capturedSessionId) {
+        capturedSessionId = parsed.session_id;
+      }
+      const chunkUsage = extractOpenAIUsage(parsed.usage);
       if (chunkUsage) lastUsage = chunkUsage;
-      const choice = chunk.choices?.[0];
       if (!choice) return false;
       const mappedFinish = mapOpenAIFinishReason(choice.finish_reason);
       if (mappedFinish) lastFinishReason = mappedFinish;
-      const delta = choice.delta || {};
+      const delta = isRecord(choice.delta) ? choice.delta : {};
       // Universal reasoning extraction: check delta-level fields first
       const deltaReason = extractReasoning(delta);
       if (deltaReason) {
+        emittedContent = true;
         yield { type: 'thought', content: deltaReason, sessionId: capturedSessionId };
       }
       // Some providers put reasoning at the choice level (not inside delta)
       if (!deltaReason) {
         const choiceReason = extractReasoning(choice);
         if (choiceReason) {
+          emittedContent = true;
           yield { type: 'thought', content: choiceReason, sessionId: capturedSessionId };
         }
       }
-      if (delta.content) {
-        yield* thinkParser.push(delta.content);
+      if (typeof delta.content === 'string' && delta.content) {
+        for (const chunk of thinkParser.push(delta.content)) {
+          emittedContent = true;
+          yield chunk;
+        }
       }
-      if (delta.tool_calls) {
-        for (const tc of delta.tool_calls) {
-          const idx = tc.index;
-          if (!toolCallBuffers.has(idx)) toolCallBuffers.set(idx, { arguments: '' });
-          const buf = toolCallBuffers.get(idx)!;
-          if (tc.id) buf.id = tc.id;
-          if (tc.function?.name) buf.name = tc.function.name;
-          if (tc.function?.arguments) buf.arguments += tc.function.arguments;
+      if (Array.isArray(delta.tool_calls)) {
+        const batchSize = delta.tool_calls.length;
+        for (const rawTc of delta.tool_calls) {
+          if (!isRecord(rawTc)) continue;
+          const idx = resolveDeltaToolIndex(toolCallBuffers, lastToolCallIdx, rawTc, batchSize);
+          lastToolCallIdx = idx;
+          let buf = toolCallBuffers.get(idx);
+          if (!buf) {
+            buf = { arguments: '' };
+            toolCallBuffers.set(idx, buf);
+          }
+          if (typeof rawTc.id === 'string' && rawTc.id) buf.id = rawTc.id;
+          const fn = isRecord(rawTc.function) ? rawTc.function : undefined;
+          if (typeof fn?.name === 'string' && fn.name) buf.name = fn.name;
+          if (typeof fn?.arguments === 'string' && fn.arguments) buf.arguments += fn.arguments;
         }
       }
       if (choice.finish_reason === 'tool_calls') {
         for (const [, buf] of toolCallBuffers) {
+          emittedContent = true;
           yield {
             type: 'tool-call',
             ...(buf.id ? { id: buf.id } : {}),
@@ -448,6 +640,7 @@ export class OpenAICompatAdapter implements ModelAdapter {
           };
         }
         toolCallBuffers.clear();
+        lastToolCallIdx = undefined;
       }
       return false;
     };
@@ -469,28 +662,20 @@ export class OpenAICompatAdapter implements ModelAdapter {
           if (step.value) return;
         }
       }
-      if (buffer.trim()) {
-        const gen = processDataLine(this, buffer);
-        let step = gen.next();
-        while (!step.done) {
-          yield step.value;
-          step = gen.next();
+      const tail = buffer + decoder.decode();
+      if (tail.trim()) {
+        for (const line of tail.split('\n')) {
+          const gen = processDataLine(this, line);
+          let step = gen.next();
+          while (!step.done) {
+            yield step.value;
+            step = gen.next();
+          }
+          if (step.value) return;
         }
-        if (step.value) return;
       }
-      // Flush any remaining think parser buffer on stream end
-      yield* thinkParser.flush();
-      if (toolCallBuffers.size > 0) {
-        for (const [, buf] of toolCallBuffers) {
-          yield {
-            type: 'tool-call',
-            ...(buf.id ? { id: buf.id } : {}),
-            name: buf.name || 'unknown',
-            args: this.parseToolArgs(buf.arguments),
-          };
-        }
-        toolCallBuffers.clear();
-      }
+      // Flush any remaining think parser buffer / tool calls on stream end
+      yield* flushPending(this);
       if (lastFinishReason || lastUsage) {
         yield {
           type: 'done',
@@ -515,22 +700,37 @@ export class OpenAICompatAdapter implements ModelAdapter {
   ): Record<string, unknown> {
     const body: Record<string, unknown> = {
       model,
-      messages: this.serializeMessages(messages),
+      messages: this.serializeMessages(messages, model),
       stream: true,
       stream_options: { include_usage: true },
     };
     if (tools && Object.keys(tools).length > 0) {
-      body.tools = Object.entries(tools).map(([name, tool]: [string, any]) => ({
-        type: 'function',
-        function: { name, description: tool.description || '', parameters: tool.parameters || {} },
-      }));
+      body.tools = Object.entries(tools).map(([name, rawTool]) => {
+        const tool = isRecord(rawTool) ? rawTool : {};
+        return {
+          type: 'function',
+          function: {
+            name,
+            description: typeof tool.description === 'string' ? tool.description : '',
+            parameters: isRecord(tool.parameters) ? tool.parameters : {},
+          },
+        };
+      });
     }
-    if (config?.maxTokens) body.max_tokens = config.maxTokens;
-    if (config?.temperature != null) body.temperature = config.temperature;
-    if (config?.topP != null) body.top_p = config.topP;
-    if ((config as any)?.stopSequences?.length) body.stop = (config as any).stopSequences;
+    const reasoningModel = isReasoningOrModernOpenAIModel(model);
+    if (config?.maxTokens != null) {
+      const maxTokens = Number(config.maxTokens);
+      if (Number.isFinite(maxTokens) && maxTokens > 0) {
+        body[reasoningModel ? 'max_completion_tokens' : 'max_tokens'] = maxTokens;
+      }
+    }
+    if (!reasoningModel && config?.temperature != null) body.temperature = config.temperature;
+    if (!reasoningModel && config?.topP != null) body.top_p = config.topP;
+    if (Array.isArray(config?.stopSequences) && config.stopSequences.length > 0) {
+      body.stop = config.stopSequences;
+    }
     // Reasoning effort: check explicit providerOptions first, then per-model config
-    const explicitEffort = (config as any)?.providerOptions?.openai?.reasoningEffort;
+    const explicitEffort = getExplicitReasoningEffort(config);
     const perModelEffort = getEffortForModel(model);
     const effort = explicitEffort || (perModelEffort && perModelEffort !== 'default' ? perModelEffort : null);
     if (effort) body.reasoning_effort = effort;
@@ -545,20 +745,30 @@ export class OpenAICompatAdapter implements ModelAdapter {
     return body;
   }
 
-  protected serializeMessages(messages: OpenAIMessage[]): any[] {
+  protected serializeMessages(messages: OpenAIMessage[], model?: string): Record<string, unknown>[] {
+    const isDeepSeek = this.provider === 'deepseek' || (typeof model === 'string' && /deepseek/i.test(model));
+    const hasHistoryReasoning = messages.some(msg => typeof msg.reasoning_content === 'string');
+    const needsDeepSeekToolReasoning =
+      (typeof model === 'string' && isDeepSeekReasoningModel(model)) || (isDeepSeek && hasHistoryReasoning);
+
     return messages.map(m => {
-      const out: any = { role: m.role };
+      const out: Record<string, unknown> = { role: m.role };
       if (Array.isArray(m.content)) {
-        const cleaned = m.content.map((part: any) => {
-          if (part && part.type === 'image_url' && part.image_url && part.image_url.url) {
-            const u = part.image_url.url;
-            if (!/^(https?:|data:|file:)/i.test(u)) return null;
-          }
-          if (part && part.type === 'text' && typeof part.text === 'string') {
-            return { type: 'text', text: part.text };
-          }
-          return part;
-        }).filter(Boolean);
+        const cleaned = m.content
+          .map((part: unknown) => {
+            if (isRecord(part) && part.type === 'image_url') {
+              const imageUrl = isRecord(part.image_url) ? part.image_url : undefined;
+              const u = typeof imageUrl?.url === 'string' ? imageUrl.url.trim() : '';
+              // Never forward raw file: URLs or non-HTTP/data schemes over HTTP.
+              if (!/^(https?:|data:)/i.test(u)) return null;
+              return part;
+            }
+            if (isRecord(part) && part.type === 'text' && typeof part.text === 'string') {
+              return { type: 'text', text: part.text };
+            }
+            return part;
+          })
+          .filter((part): part is NonNullable<typeof part> => Boolean(part));
         out.content = cleaned.length === 0 ? '' : cleaned;
       } else {
         // Null content (emitted by the mapper for tool-call-only assistant
@@ -568,7 +778,16 @@ export class OpenAICompatAdapter implements ModelAdapter {
       }
       if (m.tool_calls) out.tool_calls = m.tool_calls;
       if (m.tool_call_id) out.tool_call_id = m.tool_call_id;
-      if (m.reasoning_content) out.reasoning_content = m.reasoning_content;
+      if (typeof m.reasoning_content === 'string' && m.reasoning_content.length > 0) {
+        out.reasoning_content = m.reasoning_content;
+      } else if (
+        m.role === 'assistant' &&
+        Array.isArray(m.tool_calls) &&
+        m.tool_calls.length > 0 &&
+        (needsDeepSeekToolReasoning || (isDeepSeek && m.reasoning_content === ''))
+      ) {
+        out.reasoning_content = '';
+      }
       return out;
     });
   }
@@ -581,30 +800,68 @@ export class OpenAICompatAdapter implements ModelAdapter {
   }
 
   protected async fetchWithRetry(body: Record<string, unknown>, signal?: AbortSignal, config?: Record<string, unknown>): Promise<Response> {
-    const response = await poolFetch(openAIEndpoint(this.baseUrl, 'chat/completions'), {
-      method: 'POST',
-      headers: this.buildHeaders(config),
-      body: JSON.stringify(body),
-      signal,
-      redirect: 'error',
-    });
-    if (!response.ok) {
+    const cacheKey = `${this.baseUrl}\0${String(body['model'] ?? '')}`;
+    const currentBody: Record<string, unknown> = { ...body };
+    let retriedWithoutStreamOptions = false;
+    let retriedWithoutStop = false;
+    if ('stream_options' in currentBody && hasCompatOptOut(this.streamOptionsOptOut, cacheKey)) {
+      delete currentBody.stream_options;
+    }
+    if ('stop' in currentBody && hasCompatOptOut(this.stopOptOut, cacheKey)) {
+      delete currentBody.stop;
+    }
+
+    while (true) {
+      const response = await poolFetch(openAIEndpoint(this.baseUrl, 'chat/completions'), {
+        method: 'POST',
+        headers: this.buildHeaders(config),
+        body: JSON.stringify(currentBody),
+        signal,
+        redirect: 'error',
+      });
+      if (response.ok) {
+        // Persist compatibility opt-outs ONLY after a verified 2xx response.
+        if (retriedWithoutStreamOptions) recordCompatOptOut(this.streamOptionsOptOut, cacheKey);
+        if (retriedWithoutStop) recordCompatOptOut(this.stopOptOut, cacheKey);
+        return response;
+      }
       const err = await response.text().catch(() => 'unknown');
-      const rawMessages = Array.isArray(body['messages']) ? (body['messages'] as Array<Record<string, unknown>>) : [];
-      const rawTools = Array.isArray(body['tools']) ? (body['tools'] as unknown[]) : [];
-      logger.debug(`[${this.provider}] rejected request metadata for ${String(body['model'] ?? 'unknown')}`, {
+      if ((response.status === 400 || response.status === 422) && isUnknownParameterErrorBody(err)) {
+        let stripped = false;
+        if (
+          'stream_options' in currentBody &&
+          !retriedWithoutStreamOptions &&
+          /\bstream_options\b|\binclude_usage\b/i.test(err)
+        ) {
+          delete currentBody.stream_options;
+          retriedWithoutStreamOptions = true;
+          stripped = true;
+        }
+        if (
+          'stop' in currentBody &&
+          !retriedWithoutStop &&
+          /\bstop(?:_sequences)?\b/i.test(err)
+        ) {
+          delete currentBody.stop;
+          retriedWithoutStop = true;
+          stripped = true;
+        }
+        if (stripped) continue;
+      }
+      const rawMessages = Array.isArray(currentBody['messages']) ? currentBody['messages'] : [];
+      const rawTools = Array.isArray(currentBody['tools']) ? currentBody['tools'] : [];
+      logger.debug(`[${this.provider}] rejected request metadata for ${String(currentBody['model'] ?? 'unknown')}`, {
         status: response.status,
-        model: body['model'],
-        stream: body['stream'],
+        model: currentBody['model'],
+        stream: currentBody['stream'],
         messageCount: rawMessages.length,
-        roles: rawMessages.map(m => String(m?.['role'] ?? 'unknown')),
+        roles: rawMessages.map(m => (isRecord(m) ? String(m['role'] ?? 'unknown') : 'unknown')),
         toolCount: rawTools.length,
-        bodyKeys: Object.keys(body),
-        bodyBytes: Buffer.byteLength(JSON.stringify(body), 'utf8'),
+        bodyKeys: Object.keys(currentBody),
+        bodyBytes: Buffer.byteLength(JSON.stringify(currentBody), 'utf8'),
       });
       throw new Error(`[${this.provider}] API error ${response.status}: ${err}`);
     }
-    return response;
   }
 
   protected isStreaming(res: Response): boolean {

@@ -22,6 +22,7 @@ import { logBus } from '../src/logger.js';
 import { getZenEndpoint } from '../src/opencode-endpoints.js';
 import { selectZenHandler } from '../src/adapters/zen.js';
 import { selectGoHandler } from '../src/adapters/opencode-go.js';
+import { classifyProviderError } from '../src/router.js';
 
 // ─── Responses request building ─────────────────────────────────────────
 
@@ -467,7 +468,7 @@ test('T11-O1: OpenAICompatAdapter keeps <think> inside fenced code blocks as tex
   const done = out.find(c => c.type === 'done');
   assert.ok(done);
   assert.equal(done.finishReason, 'MAX_TOKENS');
-  assert.deepEqual(done.usage, { inputTokens: 88, outputTokens: 22, cachedTokens: 10, thoughtTokens: 7, totalTokens: 110 });
+  assert.deepEqual(done.usage, { inputTokens: 88, outputTokens: 15, cachedTokens: 10, thoughtTokens: 7, totalTokens: 110 });
 });
 
 test('T11-O2: OpenAICompatAdapter requests stream_options.include_usage on streaming requests', () => {
@@ -495,6 +496,340 @@ test('T11-O3: OpenAICompatAdapter keeps <think> inside inline code and 4-backtic
     text,
     'Use `<think>inline</think>` and `` `<think>double</think>` `` then:\n````md\n```\n<think>nested</think>\n```\n````\nanswer',
   );
+});
+
+test('D3-O1: OpenAICompatAdapter subtracts reasoning_tokens from outputTokens without double-counting totalTokens', async () => {
+  const adapter = new OpenAICompatAdapter('openai', 'https://api.openai.com/v1', 'k');
+  (adapter as any).fetchWithRetry = async () =>
+    sseResponse([
+      `data: ${JSON.stringify({ choices: [{ delta: { content: 'answer' }, finish_reason: 'stop' }] })}\n\n`,
+      `data: ${JSON.stringify({
+        choices: [],
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 50,
+          completion_tokens_details: { reasoning_tokens: 20 },
+        },
+      })}\n\n`,
+      'data: [DONE]\n\n',
+    ]);
+  const out = [];
+  for await (const c of adapter.stream('gpt-5', [{ role: 'user', content: 'hi' }])) out.push(c);
+  const done = out.find(c => c.type === 'done');
+  assert.ok(done);
+  assert.deepEqual(done.usage, {
+    inputTokens: 100,
+    outputTokens: 30,
+    thoughtTokens: 20,
+    totalTokens: 150,
+  });
+});
+
+test('D3-O2: OpenAICompatAdapter ignores chatcmpl-keepalive and throws retryable error on exact raw_05 post-[DONE] error', async () => {
+  const raw05Lines = [
+    'data: {"id":"chatcmpl-keepalive","object":"chat.completion.chunk","created":0,"model":"keepalive","choices":[]}',
+    'data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0}],"created":1796566195,"id":"chatcmpl-5301dbff5a014678b3569bba","model":"claude-sonnet-5-5","object":"chat.completion.chunk"}',
+    'data: {"choices":[{"delta":{},"finish_reason":"stop","index":0}],"created":1796566195,"id":"chatcmpl-5301dbff5a014678b3569bba","model":"claude-sonnet-5-5","object":"chat.completion.chunk"}',
+    'data: {"choices":[],"created":1796566195,"id":"chatcmpl-5301dbff5a014678b3569bba","model":"claude-sonnet-5-5","object":"chat.completion.chunk","usage":{"prompt_tokens":769,"completion_tokens":0,"total_tokens":769,"usage_evidence":{"input":{"source":"reported"},"output":{"source":"reported"},"cacheRead":{"source":"unknown"},"cacheCreation":{"source":"unknown"}}}}',
+    'data: [DONE]',
+    'data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"error"}],"error":{"message":"Provider returned empty content","type":"server_error","code":"server_error"}}',
+    'data: [DONE]',
+  ];
+  const adapter = new OpenAICompatAdapter('openai', 'https://api.openai.com/v1', 'k');
+  (adapter as any).fetchWithRetry = async () => sseResponse([raw05Lines.join('\n\n') + '\n\n']);
+
+  let caught: unknown;
+  const yielded = [];
+  try {
+    for await (const c of adapter.stream('c2a/claude-sonnet-5-5', [{ role: 'user', content: 'hi' }])) {
+      yielded.push(c);
+    }
+  } catch (err) {
+    caught = err;
+  }
+  assert.equal(yielded.length, 0, 'raw_05 must not yield a silent empty done chunk before throwing');
+  assert.ok(caught instanceof Error, 'raw_05 must throw an Error');
+  assert.equal(classifyProviderError(caught.message), 'retry');
+  assert.equal((caught as Error & { retryable?: boolean }).retryable, true);
+
+  // Normal stream preceded by keepalive ignores keepalive and stops cleanly at first [DONE]
+  (adapter as any).fetchWithRetry = async () =>
+    sseResponse([
+      'data: {"id":"chatcmpl-keepalive","object":"chat.completion.chunk","created":0,"model":"keepalive","choices":[]}\n\n',
+      'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop","index":0}]}\n\n',
+      'data: [DONE]\n\n',
+      'data: {"choices":[{"delta":{"content":"trailing-ignored"},"index":0}]}\n\n',
+    ]);
+  const normal = [];
+  for await (const c of adapter.stream('gpt-4o', [{ role: 'user', content: 'hi' }])) normal.push(c);
+  assert.deepEqual(normal, [
+    { type: 'text', content: 'ok' },
+    { type: 'done', finishReason: 'STOP' },
+  ]);
+
+  // Zero-content safety stop with no post-[DONE] error still emits done(SAFETY)
+  (adapter as any).fetchWithRetry = async () =>
+    sseResponse([
+      'data: {"choices":[{"delta":{},"finish_reason":"content_filter","index":0}]}\n\n',
+      'data: [DONE]\n\n',
+    ]);
+  const safety = [];
+  for await (const c of adapter.stream('gpt-4o', [{ role: 'user', content: 'hi' }])) safety.push(c);
+  assert.deepEqual(safety, [{ type: 'done', finishReason: 'SAFETY' }]);
+});
+
+test('D3-O3: OpenAICompatAdapter allocates distinct slots when streaming tool_calls deltas omit tc.index', async () => {
+  const adapter = new OpenAICompatAdapter('openai', 'https://api.openai.com/v1', 'k');
+  // Case A: distinct ids without tc.index, plus continuation fragments without id/index
+  (adapter as any).fetchWithRetry = async () =>
+    sseResponse([
+      `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ id: 'call_a', function: { name: 'read_file', arguments: '{"path":' } }] } }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ function: { arguments: '"a.ts"}' } }] } }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ id: 'call_b', function: { name: 'read_file', arguments: '{"path":"b.ts"}' } }] }, finish_reason: 'tool_calls' }] })}\n\n`,
+      'data: [DONE]\n\n',
+    ]);
+  const outA = [];
+  for await (const c of adapter.stream('gpt-4o', [{ role: 'user', content: 'hi' }])) {
+    if (c.type === 'tool-call') outA.push(c);
+  }
+  assert.deepEqual(outA, [
+    { type: 'tool-call', id: 'call_a', name: 'read_file', args: { path: 'a.ts' } },
+    { type: 'tool-call', id: 'call_b', name: 'read_file', args: { path: 'b.ts' } },
+  ]);
+
+  // Case B: omitted tc.index AND omitted id — same-batch and sequential completed JSON
+  (adapter as any).fetchWithRetry = async () =>
+    sseResponse([
+      `data: ${JSON.stringify({
+        choices: [{
+          delta: {
+            tool_calls: [
+              { function: { name: 'lookup', arguments: '{"k":1}' } },
+              { function: { name: 'lookup', arguments: '{"k":2}' } },
+            ],
+          },
+        }],
+      })}\n\n`,
+      `data: ${JSON.stringify({
+        choices: [{
+          delta: { tool_calls: [{ function: { name: 'lookup', arguments: '{"k":3}' } }] },
+          finish_reason: 'tool_calls',
+        }],
+      })}\n\n`,
+      'data: [DONE]\n\n',
+    ]);
+  const outB = [];
+  for await (const c of adapter.stream('gpt-4o', [{ role: 'user', content: 'hi' }])) {
+    if (c.type === 'tool-call') outB.push(c);
+  }
+  assert.deepEqual(outB, [
+    { type: 'tool-call', name: 'lookup', args: { k: 1 } },
+    { type: 'tool-call', name: 'lookup', args: { k: 2 } },
+    { type: 'tool-call', name: 'lookup', args: { k: 3 } },
+  ]);
+});
+
+test('D3-O4: OpenAICompatAdapter uses max_completion_tokens and omits temperature/top_p for reasoning, GPT-5, Codex, and o1-o4 models', () => {
+  const adapter = new OpenAICompatAdapter('openai', 'https://api.openai.com/v1', 'k');
+  const msgs = [{ role: 'user' as const, content: 'hi' }];
+  const cfg = { maxTokens: 1024, temperature: 0.7, topP: 0.9 };
+  for (const model of ['gpt-5', 'gpt-5.3-codex', 'codex-mini', 'o1', 'o2', 'o3-mini', 'o4-mini', 'openai/o3', 'deepseek-reasoner', 'deepseek-r1', 'claude-sonnet-5-5-thinking']) {
+    const body = (adapter as any).buildRequest(model, msgs, undefined, cfg);
+    assert.equal(body.max_completion_tokens, 1024, `${model} should send max_completion_tokens`);
+    assert.equal(body.max_tokens, undefined, `${model} should omit max_tokens`);
+    assert.equal(body.temperature, undefined, `${model} should omit temperature`);
+    assert.equal(body.top_p, undefined, `${model} should omit top_p`);
+  }
+  for (const model of ['gpt-4o', 'tier1-basic', 'no-think/claude-sonnet-5-5-thinking']) {
+    const body = (adapter as any).buildRequest(model, msgs, undefined, cfg);
+    assert.equal(body.max_tokens, 1024, `${model} should keep max_tokens`);
+    assert.equal(body.max_completion_tokens, undefined, `${model} should omit max_completion_tokens`);
+    assert.equal(body.temperature, 0.7, `${model} should keep temperature`);
+    assert.equal(body.top_p, 0.9, `${model} should keep top_p`);
+  }
+});
+
+test('D3-O5: OpenAICompatAdapter preserves/injects reasoning_content empty string on DeepSeek assistant tool-call turns', () => {
+  const adapter = new OpenAICompatAdapter('deepseek', 'https://api.deepseek.com/v1', 'k');
+  const toolTurn = [
+    { role: 'user' as const, content: 'run tool' },
+    {
+      role: 'assistant' as const,
+      content: null,
+      tool_calls: [{ id: 'c1', type: 'function' as const, function: { name: 'lookup', arguments: '{}' } }],
+    },
+    { role: 'tool' as const, tool_call_id: 'c1', content: 'ok' },
+  ];
+  for (const model of ['deepseek-reasoner', 'deepseek-r1', 'deepseek/deepseek-v3.2']) {
+    const body = (adapter as any).buildRequest(model, toolTurn);
+    assert.equal(body.messages[1].reasoning_content, '', `${model} must set reasoning_content: "" on assistant tool-call turn`);
+  }
+  // Explicit empty string preserved on DeepSeek model
+  const explicitEmpty = [
+    { role: 'user' as const, content: 'run' },
+    {
+      role: 'assistant' as const,
+      content: '',
+      reasoning_content: '',
+      tool_calls: [{ id: 'c1', type: 'function' as const, function: { name: 'lookup', arguments: '{}' } }],
+    },
+  ];
+  const explicitBody = (adapter as any).buildRequest('deepseek-chat', explicitEmpty);
+  assert.equal(explicitBody.messages[1].reasoning_content, '');
+
+  // History already carrying reasoning_content injects '' on subsequent tool-call turns lacking it
+  const mixedHistory = [
+    { role: 'user' as const, content: 'q1' },
+    { role: 'assistant' as const, content: 'a1', reasoning_content: 'thought-1' },
+    { role: 'user' as const, content: 'q2' },
+    {
+      role: 'assistant' as const,
+      content: null,
+      tool_calls: [{ id: 'c2', type: 'function' as const, function: { name: 'lookup', arguments: '{}' } }],
+    },
+  ];
+  const mixedBody = (adapter as any).buildRequest('deepseek-chat', mixedHistory);
+  assert.equal(mixedBody.messages[3].reasoning_content, '');
+
+  // Non-DeepSeek model stays pure
+  const openaiAdapter = new OpenAICompatAdapter('openai', 'https://api.openai.com/v1', 'k');
+  const gptBody = (openaiAdapter as any).buildRequest('gpt-4o', toolTurn);
+  assert.equal('reasoning_content' in gptBody.messages[1], false);
+});
+
+test('D3-O6: OpenAICompatAdapter strips raw file: URLs and never forwards them over HTTP', () => {
+  const adapter = new OpenAICompatAdapter('openai', 'https://api.openai.com/v1', 'k');
+  const body = (adapter as any).buildRequest('gpt-4o', [
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'inspect' },
+        { type: 'image_url', image_url: { url: 'file:///etc/passwd' } },
+        { type: 'image_url', image_url: { url: '  FILE:///C:/Windows/win.ini' } },
+        { type: 'image_url', image_url: { url: 'https://example.com/ok.png' } },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+      ],
+    },
+    {
+      role: 'user',
+      content: [{ type: 'image_url', image_url: { url: 'file:///only-file.png' } }],
+    },
+  ]);
+  assert.deepEqual(body.messages[0].content, [
+    { type: 'text', text: 'inspect' },
+    { type: 'image_url', image_url: { url: 'https://example.com/ok.png' } },
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+  ]);
+  assert.equal(body.messages[1].content, '');
+});
+
+test('D3-O7: OpenAICompatAdapter retries HTTP 400 once stripping stream_options/stop and persists opt-out ONLY post-2xx', async () => {
+  const seenBodies: Array<Record<string, unknown>> = [];
+  let mode: 'reject-stream-options' | 'reject-stop' | 'retry-fails-500' | 'always-reject-stream-options' = 'reject-stream-options';
+  const server = http.createServer(async (req, res) => {
+    const raw: Buffer[] = [];
+    for await (const chunk of req) raw.push(Buffer.from(chunk));
+    const parsed = JSON.parse(Buffer.concat(raw).toString()) as Record<string, unknown>;
+    seenBodies.push(parsed);
+    if (mode === 'reject-stream-options' && 'stream_options' in parsed) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Unsupported parameter: stream_options' } }));
+      return;
+    }
+    if (mode === 'reject-stop' && 'stop' in parsed) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'stop: Extra inputs are not permitted' } }));
+      return;
+    }
+    if (mode === 'retry-fails-500') {
+      if ('stream_options' in parsed) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Unknown parameter: stream_options' } }));
+        return;
+      }
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'upstream crashed' } }));
+      return;
+    }
+    if (mode === 'always-reject-stream-options') {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Unsupported parameter: stream_options' } }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const baseUrl = `http://127.0.0.1:${addr.port}/v1`;
+  try {
+    const adapter = new OpenAICompatAdapter('openai', baseUrl, 'test-key');
+    const msgs = [{ role: 'user' as const, content: 'hi' }];
+
+    // 1. 400 rejecting stream_options retries once -> 200, and caches opt-out for subsequent call
+    mode = 'reject-stream-options';
+    for await (const _ of adapter.stream('model-a', msgs, undefined, { stopSequences: ['END'] })) { /* consume */ }
+    assert.equal(seenBodies.length, 2);
+    assert.deepEqual(seenBodies[0].stream_options, { include_usage: true });
+    assert.equal('stream_options' in seenBodies[1], false);
+    assert.deepEqual(seenBodies[1].stop, ['END']);
+
+    seenBodies.length = 0;
+    for await (const _ of adapter.stream('model-a', msgs, undefined, { stopSequences: ['END'] })) { /* consume */ }
+    assert.equal(seenBodies.length, 1, 'post-2xx opt-out should skip stream_options on next request');
+    assert.equal('stream_options' in seenBodies[0], false);
+
+    // 2. 400 rejecting stop retries once -> 200, and caches opt-out for subsequent call
+    seenBodies.length = 0;
+    mode = 'reject-stop';
+    for await (const _ of adapter.stream('model-b', msgs, undefined, { stopSequences: ['END'] })) { /* consume */ }
+    assert.equal(seenBodies.length, 2);
+    assert.deepEqual(seenBodies[0].stop, ['END']);
+    assert.equal('stop' in seenBodies[1], false);
+    assert.deepEqual(seenBodies[1].stream_options, { include_usage: true });
+
+    seenBodies.length = 0;
+    for await (const _ of adapter.stream('model-b', msgs, undefined, { stopSequences: ['END'] })) { /* consume */ }
+    assert.equal(seenBodies.length, 1, 'post-2xx opt-out should skip stop on next request');
+    assert.equal('stop' in seenBodies[0], false);
+
+    // 3. Retry returning 500 must NOT persist opt-out (next request still tries stream_options)
+    seenBodies.length = 0;
+    mode = 'retry-fails-500';
+    await assert.rejects(async () => {
+      for await (const _ of adapter.stream('model-c', msgs)) { /* consume */ }
+    }, /API error 500/);
+    assert.equal(seenBodies.length, 2);
+    seenBodies.length = 0;
+    mode = 'reject-stream-options';
+    for await (const _ of adapter.stream('model-c', msgs)) { /* consume */ }
+    assert.equal(seenBodies.length, 2, 'failed retry must not have cached stream_options opt-out');
+    assert.deepEqual(seenBodies[0].stream_options, { include_usage: true });
+
+    // 4. Single-shot guarantee: repeated 400 mentioning stream_options throws without looping
+    seenBodies.length = 0;
+    mode = 'always-reject-stream-options';
+    await assert.rejects(async () => {
+      for await (const _ of adapter.stream('model-d', msgs)) { /* consume */ }
+    }, /API error 400/);
+    assert.equal(seenBodies.length, 2);
+
+    // 5. LRU bound: opt-out cache is capped at 256 entries and evicts oldest entry
+    const lruAdapter = new OpenAICompatAdapter('openai', baseUrl, 'test-key');
+    mode = 'reject-stream-options';
+    for (let i = 0; i < 257; i++) {
+      for await (const _ of lruAdapter.stream(`lru-model-${i}`, msgs)) { /* consume */ }
+    }
+    seenBodies.length = 0;
+    for await (const _ of lruAdapter.stream('lru-model-0', msgs)) { /* consume */ }
+    assert.equal(seenBodies.length, 2, 'oldest evicted model must re-probe stream_options');
+    assert.deepEqual(seenBodies[0].stream_options, { include_usage: true });
+    assert.equal('stream_options' in seenBodies[1], false);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 test('T11-G1: GoogleAdapter emits real usageMetadata including toolUse and totalTokenCount on done chunk', async () => {

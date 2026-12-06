@@ -139,22 +139,9 @@ async function generate(req: http.IncomingMessage, res: http.ServerResponse, mod
   const calls: { id?: string; name: string; args: Record<string, unknown> }[] = [];
   const attempts: unknown[] = [];
   const emit = async (parts: unknown[], finish = false) => {
-    const finalPromptTokens = actualUsage?.inputTokens ?? estimatedPromptTokens;
-    const finalOutputTokens = actualUsage?.outputTokens ?? estimateTokens(text + thought);
-    const totalTokenCount =
-      actualUsage?.totalTokens ??
-      finalPromptTokens +
-        finalOutputTokens +
-        (actualUsage?.thoughtTokens ?? 0) +
-        (actualUsage?.toolUseTokens ?? 0);
-    const usageMetadata = {
-      promptTokenCount: finalPromptTokens,
-      candidatesTokenCount: finalOutputTokens,
-      totalTokenCount,
-      ...(actualUsage?.cachedTokens !== undefined ? { cachedContentTokenCount: actualUsage.cachedTokens } : {}),
-      ...(actualUsage?.thoughtTokens !== undefined ? { thoughtsTokenCount: actualUsage.thoughtTokens } : {}),
-      ...(actualUsage?.toolUseTokens !== undefined ? { toolUsePromptTokenCount: actualUsage.toolUseTokens } : {}),
-    };
+    const fallbackOutputTokens =
+      actualUsage?.thoughtTokens !== undefined ? estimateTokens(text) : estimateTokens(text + thought);
+    const usageMetadata = buildGeminiUsageMetadata(actualUsage, estimatedPromptTokens, fallbackOutputTokens);
     const chunk = {
       candidates: [{ index: 0, content: { role: 'model', parts }, ...(finish ? { finishReason: actualFinishReason || 'STOP' } : {}) }],
       modelVersion: resolvedModel,
@@ -207,6 +194,37 @@ async function generate(req: http.IncomingMessage, res: http.ServerResponse, mod
     if (res.headersSent) { res.end(`data: ${JSON.stringify({ error: { code: error.status || 502, message: error.message } })}\n\n`); }
     else throw error;
   }
+}
+
+export interface GeminiUsageMetadata {
+  promptTokenCount: number;
+  candidatesTokenCount: number;
+  totalTokenCount: number;
+  cachedContentTokenCount?: number;
+  thoughtsTokenCount?: number;
+  toolUsePromptTokenCount?: number;
+}
+
+export function buildGeminiUsageMetadata(
+  actualUsage: StreamUsage | undefined,
+  estimatedPromptTokens: number,
+  fallbackOutputTokens: number,
+): GeminiUsageMetadata {
+  const finalPromptTokens = actualUsage?.inputTokens ?? estimatedPromptTokens;
+  const finalOutputTokens = actualUsage?.outputTokens ?? fallbackOutputTokens;
+  const thoughtTokens = actualUsage?.thoughtTokens;
+  const toolUseTokens = actualUsage?.toolUseTokens;
+  const totalTokenCount =
+    actualUsage?.totalTokens ??
+    finalPromptTokens + finalOutputTokens + (thoughtTokens ?? 0) + (toolUseTokens ?? 0);
+  return {
+    promptTokenCount: finalPromptTokens,
+    candidatesTokenCount: finalOutputTokens,
+    totalTokenCount,
+    ...(actualUsage?.cachedTokens !== undefined ? { cachedContentTokenCount: actualUsage.cachedTokens } : {}),
+    ...(thoughtTokens !== undefined ? { thoughtsTokenCount: thoughtTokens } : {}),
+    ...(toolUseTokens !== undefined ? { toolUsePromptTokenCount: toolUseTokens } : {}),
+  };
 }
 
 export interface GatewayInstance { generationPort: number; dashboardPort: number; host: string; close(): Promise<void> }
