@@ -33,6 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.getCachedModelsWithMeta = getCachedModelsWithMeta;
 exports.getCachedModels = getCachedModels;
 exports.invalidateCustomModelsCache = invalidateCustomModelsCache;
 exports.getCustomModelsCacheStats = getCustomModelsCacheStats;
@@ -66,32 +67,40 @@ function fingerprintMatches(stored, current) {
         stored.size === current.size &&
         stored.ino === current.ino);
 }
-/** Cache parsed models by post-loader stat fingerprint, returning shallow array copies. */
-function getCachedModels(filename, includeDisabled, encryptionAvailable, loader) {
+/** Cache parsed models alongside load metadata by post-loader stat fingerprint. */
+function getCachedModelsWithMeta(filename, includeDisabled, encryptionAvailable, loader) {
     const key = cacheKey(filename, includeDisabled, encryptionAvailable);
     const beforeStat = safeStat(filename);
     const existing = cache.get(key);
     if (beforeStat && existing && fingerprintMatches(existing.fingerprint, beforeStat)) {
         hits += 1;
-        return [...existing.models];
+        return { models: [...existing.models], meta: existing.meta };
     }
     if (!beforeStat && existing) {
         cache.delete(key);
     }
     misses += 1;
-    const result = loader();
+    const loaded = loader();
     // Capture stat AFTER loader() so any in-loader migration write does not immediately self-invalidate.
     const afterStat = safeStat(filename);
     if (afterStat) {
         cache.set(key, {
             fingerprint: extractFingerprint(afterStat),
-            models: [...result],
+            models: [...loaded.models],
+            meta: loaded.meta,
         });
     }
     else {
         cache.delete(key);
     }
-    return [...result];
+    return { models: [...loaded.models], meta: loaded.meta };
+}
+/** Cache parsed models by post-loader stat fingerprint, returning shallow array copies. */
+function getCachedModels(filename, includeDisabled, encryptionAvailable, loader) {
+    return getCachedModelsWithMeta(filename, includeDisabled, encryptionAvailable, () => ({
+        models: loader(),
+        meta: undefined,
+    })).models;
 }
 function invalidateCustomModelsCache(filename) {
     if (filename === undefined) {

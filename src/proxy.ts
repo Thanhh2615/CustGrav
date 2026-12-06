@@ -137,7 +137,7 @@ import {
 } from './proxy/shared';
 
 // Model configuration & capability detection
-import { getCachedModels } from './proxy/modelCache';
+import { getCachedModels, getCachedModelsWithMeta, invalidateCustomModelsCache } from './proxy/modelCache';
 import { detectModelCapabilities, nativeCatalogCapabilities, nativeModelExperiments } from './proxy/modelUtils';
 import { CloudCodeRouting } from './proxy/cloudCodeRouting';
 import {
@@ -605,15 +605,14 @@ export interface UnreadableEncryptedModel {
   reason: string;
 }
 
-const unreadableEncryptedModelsByKey = new Map<string, UnreadableEncryptedModel[]>();
-let activeUnreadableKey = '';
+let activeUnreadableModels: UnreadableEncryptedModel[] = [];
 
-function makeUnreadableLoadKey(filePath: string, encryptionAvailable: boolean): string {
-  return `${path.resolve(filePath)}\0${encryptionAvailable ? '1' : '0'}`;
+function safeDiagnosticModelName(value: unknown): string {
+  return typeof value === 'string' && value.trim() ? value.trim() : 'unknown';
 }
 
 export function getUnreadableEncryptedModels(): UnreadableEncryptedModel[] {
-  return (unreadableEncryptedModelsByKey.get(activeUnreadableKey) ?? []).map((entry) => ({ ...entry }));
+  return activeUnreadableModels.map((entry) => ({ ...entry }));
 }
 
 export function loadCustomModels(options: { includeDisabled?: boolean } = {}): CustomModel[] {
@@ -621,23 +620,34 @@ export function loadCustomModels(options: { includeDisabled?: boolean } = {}): C
   const includeDisabled = options.includeDisabled === true;
   const encryptionAvailable =
     typeof cryptoStore.isEncryptionAvailable === 'function' ? cryptoStore.isEncryptionAvailable() : false;
-  activeUnreadableKey = makeUnreadableLoadKey(filePath, encryptionAvailable);
-  return getCachedModels(filePath, includeDisabled, encryptionAvailable, () =>
-    loadCustomModelsUncached(filePath, options, encryptionAvailable),
-  );
+  if (typeof getCachedModelsWithMeta === 'function') {
+    const loaded = getCachedModelsWithMeta(filePath, includeDisabled, encryptionAvailable, () =>
+      loadCustomModelsUncached(filePath, options, encryptionAvailable),
+    );
+    activeUnreadableModels = Array.isArray(loaded.meta) ? loaded.meta.map((entry) => ({ ...entry })) : [];
+    return loaded.models;
+  }
+  if (typeof getCachedModels === 'function') {
+    return getCachedModels(filePath, includeDisabled, encryptionAvailable, () => {
+      const loaded = loadCustomModelsUncached(filePath, options, encryptionAvailable);
+      activeUnreadableModels = loaded.meta;
+      return loaded.models;
+    });
+  }
+  const loaded = loadCustomModelsUncached(filePath, options, encryptionAvailable);
+  activeUnreadableModels = loaded.meta;
+  return loaded.models;
 }
 
 function loadCustomModelsUncached(
   filePath: string,
   options: { includeDisabled?: boolean } = {},
   encryptionAvailable = false,
-): CustomModel[] {
-  const loadKey = makeUnreadableLoadKey(filePath, encryptionAvailable);
+): { models: CustomModel[]; meta: UnreadableEncryptedModel[] } {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { validateCustomModel } = require('./schemaValidator');
 
   if (!fs.existsSync(filePath)) {
-    unreadableEncryptedModelsByKey.set(loadKey, []);
     const defaultModels = {
       models: [
         {
@@ -678,9 +688,12 @@ function loadCustomModelsUncached(
     } catch (e) {
       log.error('[Proxy] Failed to write default custom_models.json', e);
     }
-    return cryptoStore.decryptModels(
-      defaultModels.models as unknown as Parameters<typeof cryptoStore.decryptModels>[0],
-    ) as unknown as CustomModel[];
+    return {
+      models: cryptoStore.decryptModels(
+        defaultModels.models as unknown as Parameters<typeof cryptoStore.decryptModels>[0],
+      ) as unknown as CustomModel[],
+      meta: [],
+    };
   }
 
   try {
@@ -760,8 +773,8 @@ function loadCustomModelsUncached(
       models as unknown as Parameters<typeof cryptoStore.decryptModels>[0],
     ) as unknown as CustomModel[];
     const unreadableReasons = new Map<string, string>();
-    const recordUnreadable = (modelName: string | undefined, value: string | undefined) => {
-      const key = modelName || 'unknown';
+    const recordUnreadable = (modelName: unknown, value: string | undefined) => {
+      const key = safeDiagnosticModelName(modelName);
       const reason =
         value === 'DECRYPTION_FAILED_STORAGE_UNAVAILABLE' ||
         (!encryptionAvailable && typeof value === 'string' && value.startsWith('enc:'))
@@ -780,7 +793,6 @@ function loadCustomModelsUncached(
       }
       if (model.googleAccounts) {
         const hadAccounts = model.googleAccounts.length > 0;
-        let googleUnreadableValue: string | undefined;
         model.googleAccounts = model.googleAccounts.flatMap((account) => {
           const decryptedAccount = { ...account };
           for (const field of ['accessToken', 'refreshToken', 'clientSecret'] as const) {
@@ -790,7 +802,7 @@ function loadCustomModelsUncached(
               decryptedAccount[field] = cryptoStore.decryptString(value);
             }
             if (/^(DECRYPTION_FAILED|enc:|fallback:|local-gcm:)/.test(decryptedAccount[field] || '')) {
-              googleUnreadableValue = decryptedAccount[field];
+              recordUnreadable(model.name, decryptedAccount[field]);
               log.warn('[Proxy] Skipping a Google account whose credentials could not be decrypted');
               return [];
             }
@@ -799,7 +811,6 @@ function loadCustomModelsUncached(
         });
         if (hadAccounts && model.googleAccounts.length === 0) {
           model.enabled = false;
-          recordUnreadable(model.name, googleUnreadableValue);
           log.warn('[Proxy] Disabling a model because all Google accounts failed decryption');
         }
         model.encryptedGoogleAccounts = false;
@@ -825,7 +836,6 @@ function loadCustomModelsUncached(
       name,
       reason,
     }));
-    unreadableEncryptedModelsByKey.set(loadKey, unreadableList);
     if (unreadableList.length > 0) {
       log.warn(
         `[Proxy] Model credentials require Desktop safeStorage or portable migration | count=${unreadableList.length}`,
@@ -855,11 +865,10 @@ function loadCustomModelsUncached(
       );
     }
 
-    return validModels;
+    return { models: validModels, meta: unreadableList };
   } catch (e) {
-    unreadableEncryptedModelsByKey.set(loadKey, []);
     log.error('[Proxy] Failed to parse custom_models.json', e);
-    return [];
+    return { models: [], meta: [] };
   }
 }
 
@@ -2082,9 +2091,23 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
   }
 
   if (req.method === 'GET' && requestUrl.pathname === '/metrics') {
-    const modelsFile = getCustomModelsPath();
-    if (fs.existsSync(modelsFile) && typeof getCachedModels === 'function') {
-      loadCustomModels();
+    let modelsFile: string | undefined;
+    try {
+      modelsFile = getCustomModelsPath();
+    } catch {
+      modelsFile = undefined;
+    }
+    if (modelsFile) {
+      if (fs.existsSync(modelsFile)) {
+        if (typeof getCachedModelsWithMeta === 'function' || typeof getCachedModels === 'function') {
+          loadCustomModels();
+        }
+      } else {
+        if (typeof invalidateCustomModelsCache === 'function') {
+          invalidateCustomModelsCache(modelsFile);
+        }
+        activeUnreadableModels = [];
+      }
     }
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify({ ...getProxyMetrics(), unreadableEncryptedModels: getUnreadableEncryptedModels() }));
@@ -2654,8 +2677,10 @@ export function stopProxy(): Promise<void> {
     stopUpstreams();
     // Final native responses may create routing markers while shutdown drains.
     subagentRouting.clear();
-    unreadableEncryptedModelsByKey.clear();
-    activeUnreadableKey = '';
+    if (typeof invalidateCustomModelsCache === 'function') {
+      invalidateCustomModelsCache();
+    }
+    activeUnreadableModels = [];
     aicodeMendelActive = false;
     aicodeOrigin = DEFAULT_AICODE_ORIGIN;
     server = null;

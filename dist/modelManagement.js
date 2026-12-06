@@ -855,23 +855,33 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
         },
         getCredentialDiagnostics() {
             const reasons = new Map();
+            const recordReason = (modelName, reason) => {
+                if (reasons.get(modelName) !== 'SAFE_STORAGE_UNAVAILABLE') {
+                    reasons.set(modelName, reason);
+                }
+            };
             const inspectSecret = (modelName, raw, isEncrypted) => {
                 if (typeof raw !== 'string' || !raw || raw === 'none')
                     return;
                 if (!isEncrypted && !/^(enc:|fallback:|local-gcm:)/.test(raw))
                     return;
-                const decoded = (0, modelStore_1.decodeSecret)(raw, codec);
-                if (!/^(DECRYPTION_FAILED|enc:|fallback:|local-gcm:)/.test(decoded))
+                let decoded;
+                try {
+                    decoded = codec.decryptString(raw);
+                }
+                catch {
+                    recordReason(modelName, 'DECRYPTION_FAILED');
+                    return;
+                }
+                if (!/^(DECRYPTION_FAILED|enc:|fallback:|local-gcm:)/.test(decoded || ''))
                     return;
                 const reason = decoded === 'DECRYPTION_FAILED_STORAGE_UNAVAILABLE'
                     ? 'SAFE_STORAGE_UNAVAILABLE'
                     : 'DECRYPTION_FAILED';
-                if (reasons.get(modelName) !== 'SAFE_STORAGE_UNAVAILABLE') {
-                    reasons.set(modelName, reason);
-                }
+                recordReason(modelName, reason);
             };
             for (const model of store.read()) {
-                const name = model.name || 'unknown';
+                const name = typeof model.name === 'string' && model.name.trim() ? model.name.trim() : 'unknown';
                 inspectSecret(name, model.apiKey, Boolean(model.encrypted));
                 if (model.customHeaders && typeof model.customHeaders === 'object') {
                     for (const value of Object.values(model.customHeaders)) {

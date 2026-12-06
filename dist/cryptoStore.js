@@ -81,51 +81,150 @@ function getCredentialStorageMode() {
         return 'safe-storage';
     return 'auto';
 }
-function assertNotSymlinkPath(targetPath, requireRegularFile) {
+function assertPathSegmentSafe(targetPath, expect) {
     let stat;
     try {
         stat = fs.lstatSync(targetPath);
     }
     catch (error) {
         if (error.code === 'ENOENT')
-            return;
+            return undefined;
         throw error;
     }
     if (stat.isSymbolicLink()) {
         throw new CredentialSymlinkError('Refusing to use symlinked credential key path');
     }
-    if (requireRegularFile && !stat.isFile()) {
+    if (expect === 'dir' && typeof stat.isDirectory === 'function' && !stat.isDirectory()) {
+        throw new CredentialSymlinkError('Refusing to use non-directory credential key path');
+    }
+    if (expect === 'file' && !stat.isFile()) {
         throw new CredentialSymlinkError('Refusing to use non-regular credential key file');
     }
+    return stat;
 }
-function assertSafeKeyLocation(directory, filename, checkGeminiParent) {
-    if (checkGeminiParent) {
-        assertNotSymlinkPath(path.dirname(directory), false);
+function resolveTrustedWalkBase(resolvedDir, trustedHomeBase) {
+    const isWithin = (parent, child) => {
+        const normalizedParent = path.resolve(parent);
+        const relative = path.relative(normalizedParent, child);
+        return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+    };
+    if (trustedHomeBase && isWithin(trustedHomeBase, resolvedDir)) {
+        return { base: path.resolve(trustedHomeBase), checkBase: true };
     }
-    assertNotSymlinkPath(directory, false);
-    assertNotSymlinkPath(filename, true);
+    const tmpBase = path.resolve(os.tmpdir());
+    if (isWithin(tmpBase, resolvedDir)) {
+        return { base: tmpBase, checkBase: false };
+    }
+    const homeDir = path.resolve(app?.getPath('home') || os.homedir());
+    if (isWithin(homeDir, resolvedDir)) {
+        return { base: homeDir, checkBase: false };
+    }
+    return { base: path.parse(resolvedDir).root, checkBase: false };
+}
+function assertSafeKeyDirectory(directory, trustedHomeBase) {
+    const resolvedDir = path.resolve(directory);
+    const { base, checkBase } = resolveTrustedWalkBase(resolvedDir, trustedHomeBase);
+    let lastStat;
+    if (checkBase) {
+        lastStat = assertPathSegmentSafe(base, 'dir');
+        if (!lastStat)
+            return undefined;
+    }
+    const relative = path.relative(base, resolvedDir);
+    if (!relative) {
+        return lastStat ?? assertPathSegmentSafe(resolvedDir, 'dir');
+    }
+    let current = base;
+    for (const segment of relative.split(path.sep).filter(Boolean)) {
+        current = path.join(current, segment);
+        const stat = assertPathSegmentSafe(current, 'dir');
+        if (!stat)
+            return undefined;
+        lastStat = stat;
+    }
+    return lastStat;
 }
 function localKey(create) {
     const usingCustomDirectory = Boolean(credentialDirectory);
-    const directory = credentialDirectory || path.join(app?.getPath('home') || os.homedir(), '.gemini', 'antigravity');
+    const homeBase = path.resolve(app?.getPath('home') || os.homedir());
+    const directory = credentialDirectory || path.join(homeBase, '.gemini', 'antigravity');
+    const trustedHomeBase = usingCustomDirectory ? undefined : homeBase;
     const filename = path.join(directory, '.model-credentials-key');
-    assertSafeKeyLocation(directory, filename, !usingCustomDirectory);
+    const fsConstants = (fs.constants ?? {});
+    const noFollowFlag = fsConstants.O_NOFOLLOW ?? 0;
+    assertSafeKeyDirectory(directory, trustedHomeBase);
+    assertPathSegmentSafe(filename, 'file');
     if (create && !fs.existsSync(filename)) {
         fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-        assertSafeKeyLocation(directory, filename, !usingCustomDirectory);
+        const dirBeforeCreate = assertSafeKeyDirectory(directory, trustedHomeBase);
+        assertPathSegmentSafe(filename, 'file');
+        const writeFlags = (fsConstants.O_WRONLY ?? 1) |
+            (fsConstants.O_CREAT ?? 64) |
+            (fsConstants.O_EXCL ?? 128) |
+            noFollowFlag;
+        let createFd;
         try {
-            fs.writeFileSync(filename, (0, crypto_1.randomBytes)(32), { mode: 0o600, flag: 'wx' });
+            createFd = fs.openSync(filename, writeFlags, 0o600);
+            const createdStat = fs.fstatSync(createFd);
+            if (!createdStat.isFile()) {
+                throw new CredentialSymlinkError('Refusing to use non-regular credential key file');
+            }
+            const dirAfterCreate = assertSafeKeyDirectory(directory, trustedHomeBase);
+            if (dirBeforeCreate &&
+                dirAfterCreate &&
+                (dirBeforeCreate.dev !== dirAfterCreate.dev || dirBeforeCreate.ino !== dirAfterCreate.ino)) {
+                throw new CredentialSymlinkError('Credential key directory changed during creation');
+            }
+            const newKey = (0, crypto_1.randomBytes)(32);
+            fs.writeSync(createFd, newKey, 0, newKey.length, 0);
         }
         catch (error) {
-            if (error.code !== 'EEXIST')
+            const code = error.code;
+            if (code === 'ELOOP') {
+                throw new CredentialSymlinkError('Refusing to use symlinked credential key path');
+            }
+            if (code !== 'EEXIST')
                 throw error;
         }
+        finally {
+            if (createFd !== undefined)
+                fs.closeSync(createFd);
+        }
     }
-    assertSafeKeyLocation(directory, filename, !usingCustomDirectory);
-    const key = fs.readFileSync(filename);
-    if (key.length !== 32)
-        throw new Error('Invalid local credential encryption key');
-    return key;
+    const dirBeforeOpen = assertSafeKeyDirectory(directory, trustedHomeBase);
+    const fileBeforeOpen = assertPathSegmentSafe(filename, 'file');
+    let readFd;
+    try {
+        readFd = fs.openSync(filename, (fsConstants.O_RDONLY ?? 0) | noFollowFlag);
+    }
+    catch (error) {
+        if (error.code === 'ELOOP') {
+            throw new CredentialSymlinkError('Refusing to use symlinked credential key path');
+        }
+        throw error;
+    }
+    try {
+        const fdStat = fs.fstatSync(readFd);
+        if (!fdStat.isFile()) {
+            throw new CredentialSymlinkError('Refusing to use non-regular credential key file');
+        }
+        const dirAfterOpen = assertSafeKeyDirectory(directory, trustedHomeBase);
+        if (dirBeforeOpen &&
+            dirAfterOpen &&
+            (dirBeforeOpen.dev !== dirAfterOpen.dev || dirBeforeOpen.ino !== dirAfterOpen.ino)) {
+            throw new CredentialSymlinkError('Credential key directory changed during read');
+        }
+        if (fileBeforeOpen && (fileBeforeOpen.dev !== fdStat.dev || fileBeforeOpen.ino !== fdStat.ino)) {
+            throw new CredentialSymlinkError('Credential key file changed during read');
+        }
+        const key = fs.readFileSync(readFd);
+        if (key.length !== 32)
+            throw new Error('Invalid local credential encryption key');
+        return key;
+    }
+    finally {
+        fs.closeSync(readFd);
+    }
 }
 function encryptLocal(value) {
     const iv = (0, crypto_1.randomBytes)(12);
@@ -299,17 +398,20 @@ function migrateModelSecretsToPortable(models) {
         }
         if (next.customHeaders && typeof next.customHeaders === 'object' && !Array.isArray(next.customHeaders)) {
             let headersChanged = false;
-            const nextHeaders = {};
+            const nextHeaderEntries = [];
             for (const [key, value] of Object.entries(next.customHeaders)) {
                 const headerResult = migrateSecretFieldToPortable(value);
-                nextHeaders[key] = headerResult.value;
                 if (headerResult.migrated) {
+                    nextHeaderEntries.push([key, headerResult.value]);
                     headersChanged = true;
                     migratedCount += 1;
                 }
+                else {
+                    nextHeaderEntries.push([key, value]);
+                }
             }
             if (headersChanged) {
-                next.customHeaders = nextHeaders;
+                next.customHeaders = Object.fromEntries(nextHeaderEntries);
                 next.encryptedHeaders = true;
             }
         }

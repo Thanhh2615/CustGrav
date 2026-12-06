@@ -16,6 +16,7 @@ interface FileFingerprint {
 interface CacheEntry {
   fingerprint: FileFingerprint;
   models: unknown[];
+  meta?: unknown;
 }
 
 const cache = new Map<string, CacheEntry>();
@@ -52,6 +53,40 @@ function fingerprintMatches(stored: FileFingerprint, current: fs.Stats): boolean
   );
 }
 
+/** Cache parsed models alongside load metadata by post-loader stat fingerprint. */
+export function getCachedModelsWithMeta<T, M>(
+  filename: string,
+  includeDisabled: boolean,
+  encryptionAvailable: boolean,
+  loader: () => { models: T[]; meta: M },
+): { models: T[]; meta: M } {
+  const key = cacheKey(filename, includeDisabled, encryptionAvailable);
+  const beforeStat = safeStat(filename);
+  const existing = cache.get(key);
+  if (beforeStat && existing && fingerprintMatches(existing.fingerprint, beforeStat)) {
+    hits += 1;
+    return { models: [...(existing.models as T[])], meta: existing.meta as M };
+  }
+  if (!beforeStat && existing) {
+    cache.delete(key);
+  }
+
+  misses += 1;
+  const loaded = loader();
+  // Capture stat AFTER loader() so any in-loader migration write does not immediately self-invalidate.
+  const afterStat = safeStat(filename);
+  if (afterStat) {
+    cache.set(key, {
+      fingerprint: extractFingerprint(afterStat),
+      models: [...loaded.models],
+      meta: loaded.meta,
+    });
+  } else {
+    cache.delete(key);
+  }
+  return { models: [...loaded.models], meta: loaded.meta };
+}
+
 /** Cache parsed models by post-loader stat fingerprint, returning shallow array copies. */
 export function getCachedModels<T>(
   filename: string,
@@ -59,30 +94,10 @@ export function getCachedModels<T>(
   encryptionAvailable: boolean,
   loader: () => T[],
 ): T[] {
-  const key = cacheKey(filename, includeDisabled, encryptionAvailable);
-  const beforeStat = safeStat(filename);
-  const existing = cache.get(key);
-  if (beforeStat && existing && fingerprintMatches(existing.fingerprint, beforeStat)) {
-    hits += 1;
-    return [...(existing.models as T[])];
-  }
-  if (!beforeStat && existing) {
-    cache.delete(key);
-  }
-
-  misses += 1;
-  const result = loader();
-  // Capture stat AFTER loader() so any in-loader migration write does not immediately self-invalidate.
-  const afterStat = safeStat(filename);
-  if (afterStat) {
-    cache.set(key, {
-      fingerprint: extractFingerprint(afterStat),
-      models: [...result],
-    });
-  } else {
-    cache.delete(key);
-  }
-  return [...result];
+  return getCachedModelsWithMeta<T, undefined>(filename, includeDisabled, encryptionAvailable, () => ({
+    models: loader(),
+    meta: undefined,
+  })).models;
 }
 
 export function invalidateCustomModelsCache(filename?: string): void {

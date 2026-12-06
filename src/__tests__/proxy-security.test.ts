@@ -452,6 +452,73 @@ describe('stored credential upkeep', () => {
     app.loadCustomModels();
     expect(app.getUnreadableEncryptedModels()).toEqual([]);
   });
+
+  it('retains unreadable diagnostics across stopProxy/restart, clears them when config is deleted, tracks partial Google account failures, and sanitizes non-string model names', async () => {
+    const app = await fixture({}, { './cryptoStore': cryptoStore });
+    cryptoStore.configureCredentialDirectory(app.directory);
+    const file = path.join(app.directory, 'custom_models.json');
+    const baseModel = JSON.parse(fs.readFileSync(file, 'utf8')).models[0];
+    const portableAccess = cryptoStore.encryptString('ya29.readable-account');
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        models: [
+          {
+            ...baseModel,
+            name: 'models/google-partial',
+            provider: 'google-cloudcode',
+            apiKey: 'none',
+            encrypted: false,
+            encryptedGoogleAccounts: true,
+            googleAccounts: [
+              { id: 'acct-good', accessToken: portableAccess },
+              { id: 'acct-enc', accessToken: 'enc:c2VjcmV0' },
+              { id: 'acct-bad-gcm', accessToken: 'local-gcm:AA==' },
+            ],
+            enabled: true,
+          },
+          {
+            ...baseModel,
+            name: { leaked: 'non-string-name' },
+            apiKey: 'enc:c2VjcmV0Mg==',
+            encrypted: true,
+            enabled: true,
+          },
+        ],
+      }),
+    );
+
+    const loaded = app.loadCustomModels() as Array<{ name: string; googleAccounts?: Array<{ id: string }> }>;
+    expect(loaded.find((m) => m.name === 'models/google-partial')?.googleAccounts).toHaveLength(1);
+    expect(app.getUnreadableEncryptedModels()).toEqual([
+      { name: 'models/google-partial', reason: 'SAFE_STORAGE_UNAVAILABLE' },
+      { name: 'unknown', reason: 'SAFE_STORAGE_UNAVAILABLE' },
+    ]);
+
+    // Restarting proxy against the same unchanged file must still report unreadableEncryptedModels.
+    await app.stopProxy();
+    const restartedPort = await app.startProxy({ dataDirectory: app.directory, handleManagement: () => false });
+    const afterRestartRes = await request(restartedPort, '/metrics', {}, undefined, 'GET');
+    expect(afterRestartRes.status).toBe(200);
+    expect(afterRestartRes.body).not.toContain('non-string-name');
+    const afterRestart = JSON.parse(afterRestartRes.body) as {
+      unreadableEncryptedModels?: Array<{ name: string; reason: string }>;
+    };
+    expect(afterRestart.unreadableEncryptedModels).toEqual([
+      { name: 'models/google-partial', reason: 'SAFE_STORAGE_UNAVAILABLE' },
+      { name: 'unknown', reason: 'SAFE_STORAGE_UNAVAILABLE' },
+    ]);
+
+    // Deleting custom_models.json must clear /metrics unreadableEncryptedModels without recreating the file.
+    fs.unlinkSync(file);
+    const afterDeleteRes = await request(restartedPort, '/metrics', {}, undefined, 'GET');
+    expect(afterDeleteRes.status).toBe(200);
+    const afterDelete = JSON.parse(afterDeleteRes.body) as {
+      unreadableEncryptedModels?: Array<{ name: string; reason: string }>;
+    };
+    expect(afterDelete.unreadableEncryptedModels).toEqual([]);
+    expect(fs.existsSync(file)).toBe(false);
+  });
 });
 
 describe('URL boundary edge cases', () => {

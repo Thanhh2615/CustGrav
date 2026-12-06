@@ -283,6 +283,55 @@ describe('storage:get-overview and storage:reset-circuits', () => {
     }
   });
 
+  it('reports SAFE_STORAGE_UNAVAILABLE in storage:get-overview without throwing on enc: models in headless mode', () => {
+    const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-telemetry-actions-')));
+    directories.push(directory);
+    const headlessCodec = {
+      encryptString: (value: string) => `local-gcm:${Buffer.from(value).toString('base64')}`,
+      decryptString: (value: string) =>
+        value.startsWith('enc:') ? 'DECRYPTION_FAILED_STORAGE_UNAVAILABLE' : value,
+    };
+    fs.writeFileSync(
+      path.join(directory, 'custom_models.json'),
+      JSON.stringify({
+        models: [
+          {
+            name: 'models/desktop-enc',
+            displayName: 'Desktop Only',
+            provider: 'openai',
+            apiUrl: 'https://provider.example/v1',
+            apiKey: 'enc:c2VjcmV0',
+            encrypted: true,
+            externalModelName: 'gpt-4o',
+          },
+          {
+            name: { leaked: 'object-name' },
+            displayName: 'Malformed Name',
+            provider: 'openai',
+            apiUrl: 'https://provider.example/v1',
+            apiKey: 'enc:c2VjcmV0Mg==',
+            encrypted: true,
+            externalModelName: 'gpt-4o-mini',
+          },
+        ],
+      }),
+    );
+    const manager = createModelManager(directory, headlessCodec, async () => {});
+    const actions = createModelActions(manager);
+    const overview = actions['storage:get-overview']() as {
+      success: boolean;
+      credentialMode: string;
+      unreadableEncryptedModels: Array<{ name: string; reason: string }>;
+    };
+    expect(overview.success).toBe(true);
+    expect(['auto', 'portable', 'safe-storage']).toContain(overview.credentialMode);
+    expect(overview.unreadableEncryptedModels).toEqual([
+      { name: 'models/desktop-enc', reason: 'SAFE_STORAGE_UNAVAILABLE' },
+      { name: 'unknown', reason: 'SAFE_STORAGE_UNAVAILABLE' },
+    ]);
+    expect(JSON.stringify(overview)).not.toContain('object-name');
+  });
+
   it('resets tripped circuits through the management action', async () => {
     resetCircuitBreakers();
     const upstreamPort = await listen((_req, res) => {

@@ -132,18 +132,53 @@ describe('credential encryption', () => {
     expect(codec.protectStoredSecret('')).toBe('');
   });
 
-  it('refuses to read or write .model-credentials-key when the file or parent path is a symlink', () => {
-    // 1) Parent directory symlink/junction (real filesystem test on both POSIX and Windows)
+  it('refuses symlinked parent/ancestor directories, symlinked keyfiles, non-directory parents, and non-regular keyfiles', () => {
+    const sampleCipher = 'local-gcm:' + Buffer.alloc(32).toString('base64');
+
+    // 1) Parent and ancestor directory symlink/junction (real link when OS permits, deterministic lstatSync fallback on EPERM/EACCES)
     const parentCodec = fixture(false);
     const realTargetDir = path.join(parentCodec.directory, 'real-dir');
     const linkDir = path.join(parentCodec.directory, 'linked-dir');
-    fs.mkdirSync(realTargetDir, { recursive: true });
-    fs.symlinkSync(realTargetDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
-    parentCodec.configureCredentialDirectory(linkDir);
-    expect(() => parentCodec.encryptString('secret')).toThrow(/symlink/i);
-    expect(() => parentCodec.decryptString('local-gcm:' + Buffer.alloc(32).toString('base64'))).toThrow(/symlink/i);
+    fs.mkdirSync(path.join(realTargetDir, 'nested'), { recursive: true });
+    let usedRealDirLink = false;
+    try {
+      fs.symlinkSync(realTargetDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+      usedRealDirLink = true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'EPERM' && code !== 'EACCES') throw error;
+    }
 
-    // 2) Key file symlink (real symlink when OS allows, deterministic lstatSync guard fallback on Windows EPERM)
+    if (usedRealDirLink) {
+      parentCodec.configureCredentialDirectory(linkDir);
+      expect(() => parentCodec.encryptString('secret')).toThrow(/symlink/i);
+      expect(() => parentCodec.decryptString(sampleCipher)).toThrow(/symlink/i);
+
+      // Ancestor directory symlink (linked-dir/nested) must also be rejected.
+      parentCodec.configureCredentialDirectory(path.join(linkDir, 'nested'));
+      expect(() => parentCodec.encryptString('secret')).toThrow(/symlink/i);
+      expect(() => parentCodec.decryptString(sampleCipher)).toThrow(/symlink/i);
+    } else {
+      const fakeDirSymlinkFs = {
+        ...fs,
+        lstatSync: (target: fs.PathLike, ...rest: unknown[]) => {
+          if (path.basename(String(target)) === 'linked-dir') {
+            return {
+              isSymbolicLink: () => true,
+              isDirectory: () => false,
+              isFile: () => false,
+            } as unknown as fs.Stats;
+          }
+          return (fs.lstatSync as (...args: unknown[]) => fs.Stats)(target, ...rest);
+        },
+      } as typeof fs;
+      const guardedDirCodec = fixture(false, false, false, { fsOverride: fakeDirSymlinkFs });
+      guardedDirCodec.configureCredentialDirectory(path.join(guardedDirCodec.directory, 'linked-dir', 'nested'));
+      expect(() => guardedDirCodec.encryptString('secret')).toThrow(/symlink/i);
+      expect(() => guardedDirCodec.decryptString(sampleCipher)).toThrow(/symlink/i);
+    }
+
+    // 2) Key file symlink (real symlink when OS allows, deterministic lstatSync fallback on Windows EPERM)
     const fileCodecBase = fixture(false);
     const keyDir = path.dirname(fileCodecBase.keyPath);
     fs.mkdirSync(keyDir, { recursive: true });
@@ -160,24 +195,39 @@ describe('credential encryption', () => {
 
     if (usedRealFileSymlink) {
       expect(() => fileCodecBase.encryptString('secret')).toThrow(/symlink/i);
-      expect(() => fileCodecBase.decryptString('local-gcm:' + Buffer.alloc(32).toString('base64'))).toThrow(/symlink/i);
+      expect(() => fileCodecBase.decryptString(sampleCipher)).toThrow(/symlink/i);
     } else {
-      const fakeSymlinkFs = {
+      const fakeFileSymlinkFs = {
         ...fs,
         lstatSync: (target: fs.PathLike, ...rest: unknown[]) => {
           if (path.basename(String(target)) === '.model-credentials-key') {
             return {
               isSymbolicLink: () => true,
+              isDirectory: () => false,
               isFile: () => false,
             } as unknown as fs.Stats;
           }
           return (fs.lstatSync as (...args: unknown[]) => fs.Stats)(target, ...rest);
         },
       } as typeof fs;
-      const guardedCodec = fixture(false, false, false, { fsOverride: fakeSymlinkFs });
-      expect(() => guardedCodec.encryptString('secret')).toThrow(/symlink/i);
-      expect(() => guardedCodec.decryptString('local-gcm:' + Buffer.alloc(32).toString('base64'))).toThrow(/symlink/i);
+      const guardedFileCodec = fixture(false, false, false, { fsOverride: fakeFileSymlinkFs });
+      expect(() => guardedFileCodec.encryptString('secret')).toThrow(/symlink/i);
+      expect(() => guardedFileCodec.decryptString(sampleCipher)).toThrow(/symlink/i);
     }
+
+    // 3) Parent directory path is a regular file (not a directory)
+    const fileParentCodec = fixture(false);
+    const notADir = path.join(fileParentCodec.directory, 'not-a-dir');
+    fs.writeFileSync(notADir, 'not a directory');
+    fileParentCodec.configureCredentialDirectory(notADir);
+    expect(() => fileParentCodec.encryptString('secret')).toThrow(/non-directory/i);
+    expect(() => fileParentCodec.decryptString(sampleCipher)).toThrow(/non-directory/i);
+
+    // 4) Key file path is a directory (non-regular file)
+    const dirKeyCodec = fixture(false);
+    fs.mkdirSync(dirKeyCodec.keyPath, { recursive: true });
+    expect(() => dirKeyCodec.encryptString('secret')).toThrow(/non-regular/i);
+    expect(() => dirKeyCodec.decryptString(sampleCipher)).toThrow(/non-regular/i);
   });
 
   it('encrypts with local-gcm: when CUSTGRAV_CREDENTIAL_MODE=portable even when safeStorage is available, and migrates secrets cleanly', () => {
