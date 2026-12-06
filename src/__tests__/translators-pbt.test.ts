@@ -9,6 +9,12 @@ import { getOllamaApiUrl } from '../proxy/translators/ollama';
 import { getProviderHeaders, getProviderUrl, getTranslator } from '../proxy/registry';
 import * as utils from '../proxy/translators/utils';
 import { mapGeminiToAnthropic, mapAnthropicChunkToGemini } from '../proxy/translators/anthropic';
+import {
+  createInlineThinkStreamCursor,
+  extractInlineThink,
+  findCodeRanges,
+  isInsideCodeRange,
+} from '../proxy/translators/inlineThink';
 import { mapGeminiToOpenAI, mapOpenAIToGemini, mapOpenAIChunkToGemini } from '../proxy/translators/openai';
 import { ReasoningReplayCache, type ReasoningReplayModel } from '../proxy/reasoningReplay';
 import {
@@ -1263,6 +1269,479 @@ describe('Property-Based Tests (180 trials w/ shrinking)', () => {
         expect(utils.decodeInlineTextData(withParam, nulPayload)).toBeNull();
         const badUtf8 = Buffer.from([0xff, 0xfe, 0x80, 0x81]).toString('base64');
         expect(utils.decodeInlineTextData(withParam, badUtf8)).toBeNull();
+      },
+    );
+  });
+
+  it('REQ-E1: arbitrary 1..N split Anthropic signature_delta events reconstruct exact ASCII signatures in a single thinking block', () => {
+    const printableNonWsAscii = Array.from({ length: 94 }, (_, i) => String.fromCharCode(0x21 + i)).join('');
+    const printableAscii = ` ${printableNonWsAscii}`;
+    const splitIntoParts = (rng: SeededRng, value: string, maxStep: number, insertEmptyNoise: boolean): string[] => {
+      if (value.length === 0) return [];
+      const parts: string[] = [];
+      let pos = 0;
+      while (pos < value.length) {
+        const remaining = value.length - pos;
+        const step = rng.int(1, Math.min(maxStep, remaining));
+        parts.push(value.slice(pos, pos + step));
+        pos += step;
+        if (insertEmptyNoise && rng.bool(0.25)) parts.push('');
+      }
+      return parts;
+    };
+    const isSyntheticOrPlaceholder = (sig: string): boolean => {
+      const trimmed = sig.trim();
+      return trimmed.length === 0 || trimmed === 'skip_thought_signature_validator' || /^synthetic[_-]/i.test(trimmed);
+    };
+
+    interface SigBlockSample {
+      index: number;
+      thinking: string;
+      thinkingChunks: string[];
+      signature: string;
+      initialSignature: string;
+      signatureChunks: string[];
+    }
+    interface SigStreamSample {
+      blocks: SigBlockSample[];
+      flushMode: 'block_stop' | 'message_delta' | 'message_stop';
+      interleave: boolean;
+      includeTrailingThinkLiteral: boolean;
+    }
+
+    const genBlock = (rng: SeededRng, index: number): SigBlockSample => {
+      const len = rng.int(1, 180);
+      const head = rng.string(1, 1, printableNonWsAscii);
+      const mid = len > 2 ? rng.string(len - 2, len - 2, printableAscii) : '';
+      const tail = len > 1 ? rng.string(1, 1, printableNonWsAscii) : '';
+      const rawSig = `${head}${mid}${tail}`;
+      const signature = isSyntheticOrPlaceholder(rawSig) ? `A${rawSig}` : rawSig;
+      const startPrefixLen = rng.bool(0.25) ? rng.int(1, signature.length) : 0;
+      const initialSignature = signature.slice(0, startPrefixLen);
+      const remainingSig = signature.slice(startPrefixLen);
+      const maxSigStep = rng.pick([1, 2, 5, Math.max(1, remainingSig.length)]);
+      const signatureChunks = splitIntoParts(rng, remainingSig, maxSigStep, true);
+      const thinking = rng.string(1, 48, 'abcdefghijklmnopqrstuvwxyz0123456789 \n.,;:');
+      const thinkingChunks = splitIntoParts(rng, thinking, rng.int(1, 12), false);
+      return { index, thinking, thinkingChunks, signature, initialSignature, signatureChunks };
+    };
+
+    let trialCounter = 0;
+    forAll<SigStreamSample>(
+      'anthropic-chunked-signature-delta',
+      0xb00b,
+      PBT_TRIALS,
+      (rng) => {
+        const blockCount = rng.bool(0.35) ? 2 : 1;
+        const baseIdx = rng.int(0, 2);
+        const blocks = Array.from({ length: blockCount }, (_, offset) => genBlock(rng, baseIdx + offset));
+        const flushMode = rng.pick(['block_stop', 'message_delta', 'message_stop'] as const);
+        return {
+          blocks,
+          flushMode,
+          interleave: blockCount > 1 && rng.bool(0.5),
+          // In valid Anthropic SSE, a following text block starts only after prior thinking block_stop.
+          includeTrailingThinkLiteral: flushMode === 'block_stop' && rng.bool(0.5),
+        };
+      },
+      (sample) => {
+        const candidates: SigStreamSample[] = [];
+        if (sample.blocks.length > 1) {
+          candidates.push({ ...sample, blocks: [sample.blocks[0]], interleave: false });
+        }
+        const first = sample.blocks[0];
+        if (first && first.signature.length > 1) {
+          const half = Math.max(1, Math.floor(first.signature.length / 2));
+          const shorter = first.signature.slice(0, half).trim() || 'x';
+          candidates.push({
+            ...sample,
+            blocks: [
+              {
+                ...first,
+                signature: shorter,
+                initialSignature: '',
+                signatureChunks: [...shorter],
+              },
+              ...sample.blocks.slice(1),
+            ],
+          });
+        }
+        return candidates;
+      },
+      (sample) => {
+        trialCounter += 1;
+        const streamKey = `pbt-sig-${trialCounter}`;
+        const collectedParts: Array<{ text?: string; thought?: boolean; thoughtSignature?: string }> = [];
+        const emittedSignatures: string[] = [];
+
+        const pushEvent = (event: Parameters<typeof mapAnthropicChunkToGemini>[0], isSignatureDelta = false) => {
+          const mapped = mapAnthropicChunkToGemini(event, 'claude-opus-4-6', streamKey);
+          if (isSignatureDelta) {
+            expect(mapped).toBeNull();
+            return;
+          }
+          if (!mapped) return;
+          for (const part of mapped.content.parts) {
+            const sig = 'thoughtSignature' in part && typeof part.thoughtSignature === 'string'
+              ? part.thoughtSignature
+              : undefined;
+            if (sig !== undefined) emittedSignatures.push(sig);
+            collectedParts.push({
+              ...(typeof part.text === 'string' ? { text: part.text } : {}),
+              ...(part.thought ? { thought: true } : {}),
+              ...(sig !== undefined ? { thoughtSignature: sig } : {}),
+            });
+          }
+        };
+
+        pushEvent({
+          type: 'message_start',
+          message: { id: streamKey, model: 'claude-opus-4-6', usage: { input_tokens: 10, output_tokens: 0 } },
+        });
+
+        for (const block of sample.blocks) {
+          pushEvent({
+            type: 'content_block_start',
+            index: block.index,
+            content_block: {
+              type: 'thinking',
+              thinking: '',
+              ...(block.initialSignature ? { signature: block.initialSignature } : {}),
+            },
+          });
+          for (const tc of block.thinkingChunks) {
+            pushEvent({
+              type: 'content_block_delta',
+              index: block.index,
+              delta: { type: 'thinking_delta', thinking: tc },
+            });
+          }
+          if (!sample.interleave) {
+            for (const sc of block.signatureChunks) {
+              pushEvent(
+                {
+                  type: 'content_block_delta',
+                  index: block.index,
+                  delta: { type: 'signature_delta', signature: sc },
+                },
+                true,
+              );
+            }
+            if (sample.flushMode === 'block_stop') {
+              pushEvent({ type: 'content_block_stop', index: block.index });
+            }
+          }
+        }
+
+        if (sample.interleave) {
+          const maxChunks = Math.max(...sample.blocks.map((b) => b.signatureChunks.length));
+          for (let step = 0; step < maxChunks; step += 1) {
+            for (const block of sample.blocks) {
+              if (step < block.signatureChunks.length) {
+                pushEvent(
+                  {
+                    type: 'content_block_delta',
+                    index: block.index,
+                    delta: { type: 'signature_delta', signature: block.signatureChunks[step] },
+                  },
+                  true,
+                );
+              }
+            }
+          }
+          if (sample.flushMode === 'block_stop') {
+            for (const block of sample.blocks) {
+              pushEvent({ type: 'content_block_stop', index: block.index });
+            }
+          }
+        }
+
+        const literalText = 'Answer with <think>literal</think> kept intact.';
+        if (sample.includeTrailingThinkLiteral) {
+          const textIdx = sample.blocks[sample.blocks.length - 1].index + 1;
+          pushEvent({ type: 'content_block_start', index: textIdx, content_block: { type: 'text', text: '' } });
+          pushEvent({
+            type: 'content_block_delta',
+            index: textIdx,
+            delta: { type: 'text_delta', text: literalText },
+          });
+          if (sample.flushMode === 'block_stop') {
+            pushEvent({ type: 'content_block_stop', index: textIdx });
+          }
+        }
+
+        if (sample.flushMode === 'block_stop' || sample.flushMode === 'message_delta') {
+          pushEvent({
+            type: 'message_delta',
+            delta: { stop_reason: 'end_turn' },
+            usage: { output_tokens: 20 },
+          });
+        }
+        pushEvent({ type: 'message_stop' });
+
+        expect(emittedSignatures).toEqual(sample.blocks.map((b) => b.signature));
+        const emittedThinking = collectedParts
+          .filter((p) => p.thought && typeof p.text === 'string')
+          .map((p) => p.text)
+          .join('');
+        expect(emittedThinking).toBe(sample.blocks.map((b) => b.thinking).join(''));
+
+        const emittedVisible = collectedParts
+          .filter((p) => !p.thought && typeof p.text === 'string')
+          .map((p) => p.text)
+          .join('');
+        expect(emittedVisible).toBe(sample.includeTrailingThinkLiteral ? literalText : '');
+
+        if (sample.blocks.length === 1) {
+          const replay = mapGeminiToAnthropic(
+            {
+              contents: [
+                { role: 'user', parts: [{ text: 'prompt' }] },
+                { role: 'model', parts: collectedParts },
+                { role: 'user', parts: [{ text: 'follow-up' }] },
+              ],
+            },
+            'claude-opus-4-6',
+          );
+          const assistantMsg = replay.messages[1];
+          expect(assistantMsg.role).toBe('assistant');
+          expect(Array.isArray(assistantMsg.content)).toBe(true);
+          if (Array.isArray(assistantMsg.content)) {
+            const thinkingBlocks = assistantMsg.content.filter((b) => b.type === 'thinking');
+            expect(thinkingBlocks).toEqual([
+              {
+                type: 'thinking',
+                thinking: sample.blocks[0].thinking,
+                signature: sample.blocks[0].signature,
+              },
+            ]);
+          }
+        }
+      },
+    );
+  });
+
+  it('REQ-E1: inlineThink never strips <think>...</think> inside code fences or inline code spans, even after unbalanced fences in earlier <think> blocks', () => {
+    const streamExtract = (doc: string, chunkSizes: readonly number[]) => {
+      const cursor = createInlineThinkStreamCursor();
+      let reasoning = '';
+      let cleanText = '';
+      const collect = (segments: ReadonlyArray<{ text: string; thought: boolean }>) => {
+        for (const seg of segments) {
+          if (seg.thought) reasoning += seg.text;
+          else cleanText += seg.text;
+        }
+      };
+      let pos = 0;
+      let idx = 0;
+      while (pos < doc.length) {
+        const size = chunkSizes.length > 0 ? Math.max(1, chunkSizes[idx % chunkSizes.length]) : doc.length;
+        collect(cursor.push(doc.slice(pos, pos + size)));
+        pos += size;
+        idx += 1;
+      }
+      collect(cursor.flush());
+      return { reasoning, cleanText };
+    };
+
+    interface FenceDocSample {
+      doc: string;
+      expectedReasoning: string;
+      expectedCleanText: string;
+      fencedMarkers: string[];
+      chunkSizes: number[];
+    }
+
+    forAll<FenceDocSample>(
+      'inline-think-code-fence-preservation',
+      0xc00c,
+      PBT_TRIALS,
+      (rng) => {
+        const eol = rng.bool(0.3) ? '\r\n' : '\n';
+        const parts: string[] = [];
+        const expectedReasoningParts: string[] = [];
+        const expectedCleanParts: string[] = [];
+        const fencedMarkers: string[] = [];
+        const wordAlphabet = 'abcdefghijklmnopqrstuvwxyz0123456789 _-.,:;';
+
+        if (rng.bool(0.5)) {
+          const intro = `${rng.string(1, 18, wordAlphabet)}${eol}`;
+          parts.push(intro);
+          expectedCleanParts.push(intro);
+        }
+
+        const blockCount = rng.int(1, 3);
+        for (let b = 0; b < blockCount; b += 1) {
+          if (rng.bool(0.7)) {
+            const innerFenceNoise = rng.pick([
+              '',
+              `${eol}\`\`\`ts${eol}const unclosed = 1;${eol}`,
+              `${eol}~~~${eol}unclosed tilde${eol}`,
+              ' stray ` inline tick ',
+              `${eol}\`\`\`\`${eol}unclosed four ticks${eol}`,
+            ]);
+            const thoughtBody = `plan_${b}_${rng.string(1, 14, wordAlphabet)}${innerFenceNoise}`;
+            const consumeEol = rng.bool(0.85) ? eol : '';
+            parts.push(`<think>${thoughtBody}</think>${consumeEol}`);
+            expectedReasoningParts.push(thoughtBody);
+            if (!consumeEol) {
+              // Ensure following fenced block begins on a fresh line so it is a valid CommonMark fence.
+              const spacer = `${rng.string(1, 8, wordAlphabet)}${eol}`;
+              parts.push(spacer);
+              expectedCleanParts.push(spacer);
+            }
+          }
+
+          const fenceChar = rng.bool(0.75) ? '`' : '~';
+          const fenceLen = rng.int(3, 5);
+          const indent = ' '.repeat(rng.int(0, 3));
+          const info = rng.pick(['', 'ts', 'markdown', 'xml', 'txt']);
+          const closeLen = fenceLen + rng.int(0, 2);
+          const closePad = rng.bool(0.3) ? '  ' : '';
+          const marker = `<think>fenced_${b}_${rng.string(1, 12, wordAlphabet)}</think>`;
+          fencedMarkers.push(marker);
+          const unclosedMarker = rng.bool(0.4) ? `${eol}<think>unclosed_in_fence_${b}` : '';
+          const closeLine =
+            b === blockCount - 1 && rng.bool(0.2)
+              ? ''
+              : `${eol}${closePad}${fenceChar.repeat(closeLen)}${closePad}${eol}`;
+          const fenceBlock = `${indent}${fenceChar.repeat(fenceLen)}${info}${eol}${marker}${unclosedMarker}${closeLine}`;
+          parts.push(fenceBlock);
+          expectedCleanParts.push(fenceBlock);
+
+          if (closeLine && rng.bool(0.45)) {
+            const tickLen = rng.int(1, 2);
+            const inlineMarker = `<think>inline_${b}_${rng.string(1, 8, wordAlphabet)}</think>`;
+            const inlineSpan = `see ${'`'.repeat(tickLen)}${inlineMarker}${'`'.repeat(tickLen)} here${eol}`;
+            fencedMarkers.push(inlineMarker);
+            parts.push(inlineSpan);
+            expectedCleanParts.push(inlineSpan);
+          }
+        }
+
+        const doc = parts.join('');
+        const chunkCount = rng.int(1, 12);
+        const chunkSizes = rng.bool(0.2)
+          ? [1]
+          : Array.from({ length: chunkCount }, () => rng.int(1, 9));
+        return {
+          doc,
+          expectedReasoning: expectedReasoningParts.join(''),
+          expectedCleanText: expectedCleanParts.join(''),
+          fencedMarkers,
+          chunkSizes,
+        };
+      },
+      (sample) => {
+        const candidates: FenceDocSample[] = [];
+        if (sample.chunkSizes.length > 1 || sample.chunkSizes[0] !== 1) {
+          candidates.push({ ...sample, chunkSizes: [1] });
+        }
+        if (sample.chunkSizes.length > 1) {
+          candidates.push({ ...sample, chunkSizes: [sample.doc.length] });
+        }
+        return candidates;
+      },
+      ({ doc, expectedReasoning, expectedCleanText, fencedMarkers, chunkSizes }) => {
+        const batch = extractInlineThink(doc);
+        expect(batch.reasoning).toBe(expectedReasoning);
+        expect(batch.cleanText).toBe(expectedCleanText);
+        for (const marker of fencedMarkers) {
+          expect(batch.cleanText).toContain(marker);
+          expect(batch.reasoning).not.toContain(marker);
+        }
+
+        const streamed = streamExtract(doc, chunkSizes);
+        expect(streamed).toEqual(batch);
+      },
+    );
+  });
+
+  it('REQ-E1: inlineThink batch and streaming cursors agree across arbitrary mixed token streams and chunk splits', () => {
+    const tokens = [
+      '<think>',
+      '</think>',
+      '```',
+      '````',
+      '~~~',
+      '`',
+      '``',
+      '\n',
+      '\r\n',
+      ' ',
+      '   ',
+      '    ',
+      '<',
+      '<th',
+      '</th',
+      'ts',
+      'foo',
+      'bar',
+    ] as const;
+
+    const runStream = (doc: string, splits: readonly number[]) => {
+      const cursor = createInlineThinkStreamCursor();
+      let reasoning = '';
+      let cleanText = '';
+      const collect = (segments: ReadonlyArray<{ text: string; thought: boolean }>) => {
+        for (const seg of segments) {
+          if (seg.thought) reasoning += seg.text;
+          else cleanText += seg.text;
+        }
+      };
+      let pos = 0;
+      let idx = 0;
+      while (pos < doc.length) {
+        const step = splits.length > 0 ? Math.max(1, splits[idx % splits.length]) : doc.length;
+        collect(cursor.push(doc.slice(pos, pos + step)));
+        pos += step;
+        idx += 1;
+      }
+      collect(cursor.flush());
+      return { reasoning, cleanText };
+    };
+
+    interface MixedSample {
+      parts: string[];
+      splits: number[];
+    }
+
+    forAll<MixedSample>(
+      'inline-think-batch-vs-stream-oracle',
+      0xd00d,
+      PBT_TRIALS,
+      (rng) => {
+        const count = rng.int(1, 24);
+        const parts = Array.from({ length: count }, () => rng.pick(tokens));
+        const splits = Array.from({ length: rng.int(1, 10) }, () => rng.int(1, 7));
+        return { parts, splits };
+      },
+      (sample) => [
+        ...shrinkArray(sample.parts).map((parts) => ({ parts, splits: sample.splits })),
+        ...(sample.splits.length > 1 ? [{ parts: sample.parts, splits: [1] }] : []),
+      ],
+      ({ parts, splits }) => {
+        const doc = parts.join('');
+        const ranges = findCodeRanges(doc);
+        let prevEnd = 0;
+        for (const r of ranges) {
+          expect(r.start).toBeGreaterThanOrEqual(prevEnd);
+          expect(r.end).toBeGreaterThan(r.start);
+          expect(r.end).toBeLessThanOrEqual(doc.length);
+          expect(isInsideCodeRange(r.start, ranges)).toBe(true);
+          expect(isInsideCodeRange(r.end - 1, ranges)).toBe(true);
+          if (r.start > prevEnd) {
+            expect(isInsideCodeRange(r.start - 1, ranges)).toBe(false);
+          }
+          prevEnd = r.end;
+        }
+        if (prevEnd < doc.length) {
+          expect(isInsideCodeRange(doc.length - 1, ranges)).toBe(false);
+        }
+
+        const batch = extractInlineThink(doc);
+        expect(runStream(doc, splits)).toEqual(batch);
+        expect(runStream(doc, [1])).toEqual(batch);
       },
     );
   });
