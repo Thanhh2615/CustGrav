@@ -27,7 +27,14 @@ It upgrades the launcher from the saved original. Until then `ide:status`
 reports `launcherUpdateNeeded: true`.
 
 On Windows, 2.6.0 detection and the launcher patch were checked live with the
-earlier gateway variable. The `CLOUD_CODE_URL` route was used live on Linux in
+earlier gateway variable. Direct inspection of the installed Windows IDE 2.6.0
+(`resources/app/product.json` and `extensions/agy/vscode/extension.js`, commit
+`9e3a5da5d6731effd57d47d88bbe5df14ac6ccdd`, VS Code `1.107.0`) confirmed the
+`spawnAndWaitForPort` and `ANTIGRAVITY_VSCODE_HOST` anchors used by
+[scripts/ide.mjs](../scripts/ide.mjs); `ide:launch` passes both `CLOUD_CODE_URL`
+and `AICODE_ENDPOINT_URL` (matching `language_server.exe` 2.38.0). The runtime
+`agy.exe` language-server binary downloaded by IDE 2.6.0 is not stored in the
+static install tree and was not inspected. The `CLOUD_CODE_URL` route was used live on Linux in
 [issue #42](https://github.com/Thanhh2615/CustGrav/issues) but
 has not been confirmed on Windows or macOS yet. The macOS build reports the same
 release commit, and the Linux build (commit `895a0667…`, installed under
@@ -185,8 +192,9 @@ No manual reminder to the model is needed for these recognized calls.
 Real artifact metadata is preserved. Unknown tool schemas, missing or conflicting
 context, relative or ambiguous paths, and files outside the declared workspaces
 are passed through unchanged for the IDE to validate. This does not change file
-permissions or the requested target, contents or overwrite behavior. See the
-[real IDE test results](verification-artifact-metadata.md).
+permissions or the requested target, contents or overwrite behavior. See
+[artifactMetadata.ts](../src/proxy/artifactMetadata.ts) and
+[artifact-metadata.test.ts](../src/__tests__/artifact-metadata.test.ts).
 
 ## Native model identities and capacity
 
@@ -195,9 +203,13 @@ sort/group entries. The proxy adds configured models to both and allocates a
 distinct native enum identity for each saved model, including effort variants.
 The browser manager and desktop preload receive those same authoritative IDs.
 
-The inspected IDE schema has **651 placeholder values**. Native-model
-reservations and retained assignments for deleted models consume part of that
-pool, so this is an upper bound rather than a promise of 651 extra entries.
+The inspected IDE 2.5.5 schema has **651 placeholder values** (`M0..M650`), while
+Standalone 2.38.0 (`codeium_common.proto`) expands `Model` to **1,651 slots**
+(`M0..M1650`). [src/modelIdentity.ts](../src/modelIdentity.ts) exhausts `0..650`
+before spilling into `651..1650` so legacy IDE 2.5.5 compatibility is preserved.
+Native-model reservations and retained assignments for deleted models consume part
+of that pool, so this is an upper bound rather than a promise of 651 or 1,651 extra
+entries.
 Models beyond the available native slots remain editable and accessible through
 their direct API aliases; the manager explains why native picker injection is
 unavailable. Provider discovery and saved configuration are not limited to this

@@ -88,6 +88,50 @@ launch a real language-server process. Automated ASAR fixtures cover this layout
 alongside the older inline-endpoint layout. Live WSL behavior, other operating
 systems and other application versions were not tested in this verification.
 
+## Standalone 2.38.0 and IDE 2.6.0 empirical baseline
+
+Static inspection of installed Windows **Standalone 2.38.0** (`resources/app.asar`,
+8,670,346 bytes, SHA-256 `055662dddb56546ba80b1f12d4ab910c983a9055dbb8aa14eccc0fcf5ccf3941`,
+and `resources/bin/language_server.exe`, 219,926,168 bytes, SHA-256
+`4faa9277c25164c81036012c6aa1c8ebfa49e1aa482f51a0ba64cd5ef0bf9fd4`) and **IDE 2.6.0**
+(`resources/app/product.json` and `extensions/agy/vscode/extension.js`, commit
+`9e3a5da5d6731effd57d47d88bbe5df14ac6ccdd`, VS Code `1.107.0`) establishes:
+
+- **Native model enum expansion (`M0..M1650`):** `language_server.exe` 2.38.0
+  expands `codeium_common.proto` `Model` to **1,651 slots (`M0..M1650`)**.
+  [src/modelIdentity.ts](../src/modelIdentity.ts) retains `NATIVE_MODEL_CAPACITY = 651`
+  (`M0..M650`) as the default allocation floor for IDE 2.5.5 compatibility, recognizes
+  `M0..M1650` (`EXTENDED_NATIVE_MODEL_CAPACITY = 1651`), and exhausts `0..650` before
+  spilling into `651..1650`.
+- **7-section compaction template:** All three session-summary templates in
+  `language_server.exe` 2.38.0 insert `4. **Errors & Fixes**` and shift
+  `Active Context`, `Next Steps`, and `Commitments & Constraints` to sections 5–7.
+  `isAntigravityCompactionRequest()` accepts both the 2.35.0 6-section and 2.38.0
+  7-section layouts.
+- **`ModelDetails` fields 42 & 48:** 2.38.0 `model_configs.proto` includes field `42`
+  (`supports_adaptive_thinking`) and field `48`
+  (`supports_mid_conversation_developer_instructions`), emitted when applicable by
+  [src/proxy/catalogInjector.ts](../src/proxy/catalogInjector.ts), alongside
+  `groupedModels` effort ordering (`minimal`, `low`, `medium`, `high`, `xhigh`, `max`).
+- **`AICODE_ENDPOINT_URL` & `CLOUD_CODE_URL`:** `language_server.exe` 2.38.0 reads
+  `AICODE_ENDPOINT_URL` (as well as `AICODE_MANAGEMENT_ENDPOINT_URL`,
+  `AICODE_TELEMETRY_ENDPOINT_URL`, `CLOUD_CODE_URL`, `AGY_LLM_GATEWAY_PROXY_URL`, and
+  `AGY_LLM_GATEWAY_EXTRA_MODELS`), although Standalone 2.38.0 `dist/languageServer.js`
+  does not set `AICODE_ENDPOINT_URL` itself. For IDE 2.6.0+, [scripts/ide.mjs](../scripts/ide.mjs)
+  sets both `CLOUD_CODE_URL` and `AICODE_ENDPOINT_URL` when launching the IDE.
+- **`ThinkingLevel` numeric swap:** In `language_server.exe` 2.38.0,
+  `google.ai.generativelanguage.v1main.ThinkingConfig.ThinkingLevel` (`XHIGH=6`, `MAX=7`)
+  swaps numeric IDs relative to `google.cloud.aiplatform.master` / `v1beta1`
+  (`MAX=6`, `XHIGH=7`). Gemini REST JSON requests therefore send string enum names
+  (`"MINIMAL"`, `"LOW"`, `"MEDIUM"`, `"HIGH"`, `"XHIGH"`, `"MAX"`), while Cloud Code
+  catalog entries keep `aiplatform.master` integer values.
+- **ASAR & IDE 2.6.0 anchors:** Standalone 2.38.0 retains `dist/main.js` `whenReady()`
+  and `dist/preload.js` selector anchors (`model-selector-trigger`,
+  `model-selector-effort-group`, `settings-modal-container`). IDE 2.6.0
+  `extensions/agy/vscode/extension.js` retains `spawnAndWaitForPort` and
+  `ANTIGRAVITY_VSCODE_HOST` (the runtime `agy.exe` binary downloaded by IDE 2.6.0 is
+  outside the static install tree and was not inspected).
+
 ## Black screen after an update
 
 [Issue #1](https://github.com/Thanhh2615/CustGrav/issues) reports
@@ -349,7 +393,7 @@ port that the binary cannot use. Normal unpatched operation retains dynamic-port
 fallback. Language-server restarts reuse the existing proxy listener; concurrent
 starts and shutdowns are coordinated so a restart does not collide with its own port.
 
-The [verified Windows 10 / standalone Antigravity 2.0.6 case](verification-windows-native-picker.md) records the observed Language Server bypass, post-patch log signatures, and the limits of that single-machine validation.
+The historical Windows 10 / standalone Antigravity 2.0.6 validation recorded the observed Language Server bypass, post-patch log signatures, and the limits of that single-machine validation; current automated layout and patch tests live in [runtime-patch.test.ts](../src/__tests__/runtime-patch.test.ts) and [scripts/deploy.mjs](../scripts/deploy.mjs).
 
 ## Custom models fail in API-project usage mode
 

@@ -3,6 +3,10 @@ import * as http from 'node:http';
 import * as https from 'node:https';
 import { gzipSync } from 'node:zlib';
 import { fetchCloudCodeTier } from '../proxy/cloudCodeRouting';
+import { buildCloudCodeCatalog } from '../proxy/catalogInjector';
+import type { ModelIdentity } from '../modelIdentity';
+import { catalogModelSlug, mergeCloudCodeCatalog, type CatalogEntry } from '../proxy/modelCatalog';
+import type { CustomModel } from '../proxy';
 
 vi.mock('node:https', () => ({ request: vi.fn() }));
 const servers: http.Server[] = [];
@@ -116,5 +120,133 @@ describe('native Cloud Code account discovery transport', () => {
     await received;
     controller.abort();
     await cancelled;
+  });
+});
+
+interface GroupedModelListEntry {
+  displayName: string;
+  supportedThinkingLevels: Array<{ thinkingSuffix: string; thinkingDisplayName: string }>;
+  defaultThinkingSuffix: string;
+}
+
+describe('Cloud Code catalog groupedModels alignment', () => {
+  it('groups c2a/claude-sonnet-5-5-{low,medium,high,xhigh} in canonical order with defaultThinkingSuffix=medium', () => {
+    const models: CustomModel[] = [
+      {
+        name: 'models/c2a-claude-sonnet-5-5-xhigh',
+        displayName: 'Claude Sonnet 5.5 (xhigh)',
+        provider: 'custom',
+        apiFormat: 'anthropic',
+        externalModelName: 'c2a/claude-sonnet-5-5-xhigh',
+        apiUrl: 'http://127.0.0.1:20130/v1/messages',
+        apiKey: '',
+        reasoningEffort: 'xhigh',
+      },
+      {
+        name: 'models/c2a-claude-sonnet-5-5-high',
+        displayName: 'Claude Sonnet 5.5 (high)',
+        provider: 'custom',
+        apiFormat: 'anthropic',
+        externalModelName: 'c2a/claude-sonnet-5-5-high',
+        apiUrl: 'http://127.0.0.1:20130/v1/messages',
+        apiKey: '',
+        reasoningEffort: 'high',
+      },
+      {
+        name: 'models/c2a-claude-sonnet-5-5-medium',
+        displayName: 'Claude Sonnet 5.5 (medium)',
+        provider: 'custom',
+        apiFormat: 'anthropic',
+        externalModelName: 'c2a/claude-sonnet-5-5-medium',
+        apiUrl: 'http://127.0.0.1:20130/v1/messages',
+        apiKey: '',
+        reasoningEffort: 'medium',
+      },
+      {
+        name: 'models/c2a-claude-sonnet-5-5-low',
+        displayName: 'Claude Sonnet 5.5 (low)',
+        provider: 'custom',
+        apiFormat: 'anthropic',
+        externalModelName: 'c2a/claude-sonnet-5-5-low',
+        apiUrl: 'http://127.0.0.1:20130/v1/messages',
+        apiKey: '',
+        reasoningEffort: 'low',
+      },
+    ];
+    const identities = new Map<string, ModelIdentity>(
+      models.map((model, idx) => [
+        model.name,
+        {
+          name: model.name,
+          catalogId: catalogModelSlug(model, models),
+          placeholderId: `MODEL_PLACEHOLDER_M${100 + idx}`,
+          placeholderValue: 1100 + idx,
+        },
+      ]),
+    );
+    const catalog = buildCloudCodeCatalog(models, identities, { models: {}, agentModelSorts: [] }) as {
+      groupedModels?: Record<string, GroupedModelListEntry>;
+    };
+
+    expect(catalog.groupedModels?.['custom-c2a-claude-sonnet-5-5']).toEqual({
+      displayName: 'Claude Sonnet 5.5',
+      supportedThinkingLevels: [
+        { thinkingSuffix: 'low', thinkingDisplayName: 'Low' },
+        { thinkingSuffix: 'medium', thinkingDisplayName: 'Medium' },
+        { thinkingSuffix: 'high', thinkingDisplayName: 'High' },
+        { thinkingSuffix: 'xhigh', thinkingDisplayName: 'Extra' },
+      ],
+      defaultThinkingSuffix: 'medium',
+    });
+  });
+
+  it('orders minimal..max canonically and applies medium -> high -> first available defaultThinkingSuffix fallback', () => {
+    const makeEntries = (base: string, suffixes: string[]): CatalogEntry[] =>
+      suffixes.map((suffix) => ({
+        slug: `${base}-${suffix}`,
+        mapEntry: { displayName: `Model ${base} (${suffix})` },
+        listEntry: { name: `models/${base}-${suffix}` },
+      }));
+
+    const fullCatalog = mergeCloudCodeCatalog(
+      { models: {} },
+      makeEntries('custom-full-family', ['max', 'xhigh', 'high', 'medium', 'low', 'minimal']),
+    ) as { groupedModels?: Record<string, GroupedModelListEntry> };
+    expect(fullCatalog.groupedModels?.['custom-full-family']).toEqual({
+      displayName: 'Model custom-full-family',
+      supportedThinkingLevels: [
+        { thinkingSuffix: 'minimal', thinkingDisplayName: 'Minimal' },
+        { thinkingSuffix: 'low', thinkingDisplayName: 'Low' },
+        { thinkingSuffix: 'medium', thinkingDisplayName: 'Medium' },
+        { thinkingSuffix: 'high', thinkingDisplayName: 'High' },
+        { thinkingSuffix: 'xhigh', thinkingDisplayName: 'Extra' },
+        { thinkingSuffix: 'max', thinkingDisplayName: 'Max' },
+      ],
+      defaultThinkingSuffix: 'medium',
+    });
+
+    const highFallback = mergeCloudCodeCatalog(
+      { models: {} },
+      makeEntries('custom-no-medium', ['max', 'xhigh', 'low', 'high']),
+    ) as { groupedModels?: Record<string, GroupedModelListEntry> };
+    expect(highFallback.groupedModels?.['custom-no-medium']?.supportedThinkingLevels.map((l) => l.thinkingSuffix)).toEqual([
+      'low',
+      'high',
+      'xhigh',
+      'max',
+    ]);
+    expect(highFallback.groupedModels?.['custom-no-medium']?.defaultThinkingSuffix).toBe('high');
+
+    const firstFallbackMinimal = mergeCloudCodeCatalog(
+      { models: {} },
+      makeEntries('custom-first-minimal', ['max', 'xhigh', 'low', 'minimal']),
+    ) as { groupedModels?: Record<string, GroupedModelListEntry> };
+    expect(firstFallbackMinimal.groupedModels?.['custom-first-minimal']?.defaultThinkingSuffix).toBe('minimal');
+
+    const firstFallbackXhigh = mergeCloudCodeCatalog(
+      { models: {} },
+      makeEntries('custom-first-xhigh', ['max', 'xhigh']),
+    ) as { groupedModels?: Record<string, GroupedModelListEntry> };
+    expect(firstFallbackXhigh.groupedModels?.['custom-first-xhigh']?.defaultThinkingSuffix).toBe('xhigh');
   });
 });
