@@ -1,5 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.clearLeadingOutputItemIDs = clearLeadingOutputItemIDs;
+exports.trimTrailingReasoningItems = trimTrailingReasoningItems;
 exports.mapGeminiToOpenAIResponses = mapGeminiToOpenAIResponses;
 exports.mapOpenAIResponsesToGemini = mapOpenAIResponsesToGemini;
 exports.resolveResponsesToolKey = resolveResponsesToolKey;
@@ -154,6 +156,56 @@ function mapTools(tools) {
     }
     return result;
 }
+function isReasoningInputItem(item) {
+    return isRecord(item) && item.type === 'reasoning';
+}
+function isAssistantOutputInputItem(item) {
+    if (!isRecord(item))
+        return false;
+    if (item.type === 'reasoning' || item.type === 'function_call')
+        return true;
+    return item.type === 'message' && item.role === 'assistant';
+}
+function isUserMessageInputItem(item) {
+    return isRecord(item) && item.type === 'message' && item.role === 'user';
+}
+function stripOutputItemId(item) {
+    if (!Object.prototype.hasOwnProperty.call(item, 'id'))
+        return item;
+    const copy = { ...item };
+    delete copy.id;
+    return copy;
+}
+/**
+ * Strip stale server-assigned output item `id`s (e.g. `rs_*`, `msg_*`, `fc_*`)
+ * from leading assistant output items before the first user turn on stateless
+ * (`store: false`) replays without modifying `call_id` pairing.
+ */
+function clearLeadingOutputItemIDs(items, store = false) {
+    if (store || items.length === 0)
+        return [...items];
+    const result = [...items];
+    for (let i = 0; i < result.length; i++) {
+        const item = result[i];
+        if (isUserMessageInputItem(item))
+            break;
+        if (isAssistantOutputInputItem(item)) {
+            result[i] = stripOutputItemId(item);
+        }
+    }
+    return result;
+}
+/**
+ * Remove trailing dangling `reasoning` items that have no subsequent assistant
+ * `message` or `function_call` item.
+ */
+function trimTrailingReasoningItems(items) {
+    let end = items.length;
+    while (end > 0 && isReasoningInputItem(items[end - 1])) {
+        end -= 1;
+    }
+    return items.slice(0, end);
+}
 // ─── REQUEST: Gemini → Responses ──────────────────────────────────────────
 function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName) {
     const input = [];
@@ -164,14 +216,16 @@ function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName)
         : [];
     const hasPerTurnEncryptedItems = contents.some((content) => Array.isArray(content.openaiResponsesEncryptedItems) &&
         content.openaiResponsesEncryptedItems.some(isRecord));
-    let lastAssistantFunctionCallTurn = -1;
+    let lastAssistantTurn = -1;
     if (!hasPerTurnEncryptedItems && topLevelEncryptedItems.length > 0) {
         for (let i = 0; i < contents.length; i++) {
             const content = contents[i];
-            if (normalizeRole(content.role) === 'assistant' &&
-                Array.isArray(content.parts) &&
-                content.parts.some((part) => part.functionCall)) {
-                lastAssistantFunctionCallTurn = i;
+            if (normalizeRole(content.role) !== 'assistant' || !Array.isArray(content.parts))
+                continue;
+            if (content.parts.some((part) => part.functionResponse))
+                continue;
+            if (content.parts.some((part) => part.functionCall) || mapInputParts(content.parts, 'assistant').length > 0) {
+                lastAssistantTurn = i;
             }
         }
     }
@@ -202,7 +256,7 @@ function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName)
         (0, images_1.assertUserImageParts)(content.parts, role);
         const turnEncryptedItems = Array.isArray(content.openaiResponsesEncryptedItems)
             ? content.openaiResponsesEncryptedItems.filter(isRecord)
-            : !hasPerTurnEncryptedItems && contentIndex === lastAssistantFunctionCallTurn
+            : !hasPerTurnEncryptedItems && contentIndex === lastAssistantTurn
                 ? topLevelEncryptedItems
                 : [];
         let turnEncryptedInserted = false;
@@ -210,7 +264,9 @@ function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName)
             if (turnEncryptedInserted || turnEncryptedItems.length === 0)
                 return;
             turnEncryptedInserted = true;
-            input.push(...turnEncryptedItems);
+            for (const encryptedItem of turnEncryptedItems) {
+                input.push({ ...encryptedItem });
+            }
         };
         const functionResponses = content.parts.filter((part) => part.functionResponse);
         if (functionResponses.length > 0) {
@@ -256,8 +312,10 @@ function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName)
         const hasFunctionCall = content.parts.some((part) => part.functionCall);
         if (hasFunctionCall && role === 'assistant') {
             const textParts = mapInputParts(content.parts.filter((part) => !part.functionCall), 'assistant');
-            if (textParts.length > 0)
+            if (textParts.length > 0) {
+                insertTurnEncrypted();
                 input.push({ type: 'message', role: 'assistant', content: textParts });
+            }
             let callIndex = 0;
             for (const part of content.parts) {
                 if (!part.functionCall)
@@ -283,16 +341,21 @@ function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName)
         const parts = mapInputParts(content.parts, role);
         if (parts.length === 0)
             continue;
+        if (role === 'assistant') {
+            insertTurnEncrypted();
+        }
         input.push({ type: 'message', role: role === 'system' ? 'system' : role, content: parts });
     }
     flushToolExchange();
+    const store = false;
+    const finalizedInput = clearLeadingOutputItemIDs(trimTrailingReasoningItems(input), store);
     const tools = mapTools(geminiBody.tools);
     const toolChoice = mergedToolChoice(geminiBody.toolConfig?.functionCallingConfig);
     const generation = geminiBody.generationConfig;
     const payload = {
         model: modelName,
-        input,
-        store: false,
+        input: finalizedInput,
+        store,
         stream: geminiBody.stream === true,
     };
     if (instructions)

@@ -24,8 +24,8 @@ type CompactionEffort = NonNullable<CustomModel['compactionReasoningEffort']>;
  */
 export declare function appendModelSystemPrompt(body: GeminiBody, systemPrompt: string | undefined): GeminiBody;
 /**
- * Fingerprints from the verified Antigravity IDE 2.5.5 language-server binary
- * and its observed live checkpoint request.
+ * Fingerprints from the verified Antigravity IDE 2.5.5 / Standalone 2.38.0
+ * language-server binaries and observed live checkpoint requests.
  * Only the final plain user turn can trigger it; quoted prompts, history, tool
  * output, and ordinary requests to summarize must retain the normal effort.
  */

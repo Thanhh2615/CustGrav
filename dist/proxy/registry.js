@@ -33,6 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.ANTHROPIC_EXTENDED_CACHE_TTL_BETA = void 0;
 exports.getTranslator = getTranslator;
 exports.translateRequest = translateRequest;
 exports.translateResponse = translateResponse;
@@ -48,6 +49,7 @@ const google = __importStar(require("./translators/google"));
 const ollama = __importStar(require("./translators/ollama"));
 const providers_1 = require("../providers");
 const artifactMetadata_1 = require("./artifactMetadata");
+exports.ANTHROPIC_EXTENDED_CACHE_TTL_BETA = 'extended-cache-ttl-2025-04-11';
 function getTranslator(provider, apiFormat) {
     const format = (0, providers_1.resolveApiFormat)(provider, apiFormat);
     if (format === 'google')
@@ -91,15 +93,60 @@ function translateStreamChunk(provider, chunk, stateKey, apiFormat, streamKey, t
     // Normalize before customRequest records reasoning against the emitted arguments.
     return (0, artifactMetadata_1.normalizeArtifactCandidate)(mapped, artifactContext);
 }
-function getProviderHeaders(provider, apiKey = '', apiFormat, apiUrl = '') {
+function parseBetaTokens(value) {
+    if (typeof value !== 'string')
+        return [];
+    return value
+        .split(',')
+        .map((token) => token.trim())
+        .filter((token) => token.length > 0);
+}
+function resolveAnthropicBetaHeader(options) {
+    if (!options || options.skipAnthropicBeta)
+        return undefined;
+    const tokens = [];
+    const seen = new Set();
+    const addToken = (raw) => {
+        const token = raw.trim();
+        if (!token || seen.has(token))
+            return;
+        if (options.skipAnthropicCacheTtl && token.toLowerCase() === exports.ANTHROPIC_EXTENDED_CACHE_TTL_BETA.toLowerCase())
+            return;
+        seen.add(token);
+        tokens.push(token);
+    };
+    if (options.existingHeaders) {
+        for (const [key, value] of Object.entries(options.existingHeaders)) {
+            if (key.toLowerCase() === 'anthropic-beta') {
+                for (const token of parseBetaTokens(value))
+                    addToken(token);
+            }
+        }
+    }
+    if (Array.isArray(options.anthropicBetas)) {
+        for (const value of options.anthropicBetas) {
+            if (typeof value === 'string')
+                addToken(value);
+        }
+    }
+    if (options.anthropicCacheTtl === '1h' && !options.skipAnthropicCacheTtl) {
+        addToken(exports.ANTHROPIC_EXTENDED_CACHE_TTL_BETA);
+    }
+    return tokens.length > 0 ? tokens.join(',') : undefined;
+}
+function getProviderHeaders(provider, apiKey = '', apiFormat, apiUrl = '', options) {
     const headers = {
         'Content-Type': 'application/json',
         'Accept-Encoding': 'gzip, deflate, br',
     };
     const format = (0, providers_1.resolveApiFormat)(provider, apiFormat);
     const opencode = (0, providers_1.isOpencodeEndpoint)(apiUrl, provider);
-    if (format === 'anthropic')
+    if (format === 'anthropic') {
         headers['anthropic-version'] = '2023-06-01';
+        const betaHeader = resolveAnthropicBetaHeader(options);
+        if (betaHeader)
+            headers['anthropic-beta'] = betaHeader;
+    }
     if (apiKey && apiKey !== 'none') {
         if (/^(enc:|fallback:|local-gcm:|DECRYPTION_FAILED)/.test(apiKey))
             throw new Error('API key could not be decrypted; save the key again.');

@@ -10,6 +10,25 @@ export interface ReasoningReplayModel {
     rawUrl?: boolean;
 }
 type EncryptedReasoningItem = Record<string, unknown>;
+export type SignedThoughtReplayPart = {
+    text: string;
+    thought: true;
+    thoughtSignature: string;
+} | {
+    thought: true;
+    redactedThinking: string;
+};
+export interface SignedThoughtAccumulator {
+    parts: SignedThoughtReplayPart[];
+    pendingThinking: string;
+    pendingSignature: string;
+    pendingBytes: number;
+    bytes: number;
+    overflow: boolean;
+}
+export declare function createSignedThoughtAccumulator(): SignedThoughtAccumulator;
+export declare function observeSignedThoughtPart(acc: SignedThoughtAccumulator, value: unknown): void;
+export declare function finalizeSignedThoughtAccumulator(acc: SignedThoughtAccumulator): SignedThoughtReplayPart[] | null;
 /** Volatile, bounded recovery for clients that omit thought parts from tool history. */
 export declare class ReasoningReplayCache {
     private readonly now;
@@ -21,6 +40,9 @@ export declare class ReasoningReplayCache {
     private refresh;
     private prune;
     clear(): void;
+    private evictIfNeeded;
+    private recordAnthropic;
+    private recordPlainEncrypted;
     /** Call only after successful completion, with all mapped thought/tool-call parts. */
     record(body: GeminiBody, model: ReasoningReplayModel, parts: readonly unknown[], encryptedItems?: EncryptedReasoningItem[]): void;
     /** Recover before context budgeting; return a copy only when a history item changes. */

@@ -6,6 +6,7 @@ exports.estimateRequestTokens = estimateRequestTokens;
 exports.trimContext = trimContext;
 exports.applyRequestOptions = applyRequestOptions;
 exports.parseRetryAfter = parseRetryAfter;
+const modelUtils_1 = require("./modelUtils");
 const EFFORT_BUDGETS = {
     none: 0,
     minimal: 1024,
@@ -50,9 +51,47 @@ function appendModelSystemPrompt(body, systemPrompt) {
     const parts = Array.isArray(instruction.parts) ? instruction.parts : [];
     return { ...body, systemInstruction: { ...instruction, parts: [...parts, { text }] } };
 }
+const CONTINUATION_TEMPLATE_PREFIX = 'You have been working on the task described above but have not yet completed it. Write a continuation summary that will allow you (or another instance of yourself) to resume work efficiently in a future context window where the full conversation history will NOT be available';
+const CONTINUATION_TEMPLATE_INFIX = 'Do not call any tools, simply just provide the summary based on the information available in the current context window.';
+const CONTINUATION_TEMPLATE_SUFFIX = 'Wrap your response in <summary></summary> tags.';
+const CONTINUATION_6_SECTION_MARKERS = [
+    '1. **Task Overview**',
+    '2. **Progress**',
+    '3. **Key Findings**',
+    '4. **Active Context**',
+    '5. **Next Steps**',
+    '6. **Commitments & Constraints**',
+];
+const CONTINUATION_7_SECTION_MARKERS = [
+    '1. **Task Overview**',
+    '2. **Progress**',
+    '3. **Key Findings**',
+    '4. **Errors & Fixes**',
+    '5. **Active Context**',
+    '6. **Next Steps**',
+    '7. **Commitments & Constraints**',
+];
+const SESSION_SUMMARY_MARKERS = [
+    '1. Outstanding User Requests',
+    '2. User Knowledge',
+    '3. Work Accomplished',
+    '4. Model Knowledge',
+    '5. Files and Code',
+    '6. Current Work and Next Steps',
+];
+function hasOrderedMarkers(text, markers) {
+    let cursor = 0;
+    for (const marker of markers) {
+        const index = text.indexOf(marker, cursor);
+        if (index === -1)
+            return false;
+        cursor = index + marker.length;
+    }
+    return true;
+}
 /**
- * Fingerprints from the verified Antigravity IDE 2.5.5 language-server binary
- * and its observed live checkpoint request.
+ * Fingerprints from the verified Antigravity IDE 2.5.5 / Standalone 2.38.0
+ * language-server binaries and observed live checkpoint requests.
  * Only the final plain user turn can trigger it; quoted prompts, history, tool
  * output, and ordinary requests to summarize must retain the normal effort.
  */
@@ -67,29 +106,16 @@ function isAntigravityCompactionRequest(body) {
         .join('\n')
         .replace(/\s+/g, ' ')
         .trim();
-    const legacyTemplate = text.startsWith('You have been working on the task described above but have not yet completed it. Write a continuation summary that will allow you (or another instance of yourself) to resume work efficiently in a future context window where the full conversation history will NOT be available') &&
-        text.includes('Do not call any tools, simply just provide the summary based on the information available in the current context window.') &&
-        [
-            '1. **Task Overview**',
-            '2. **Progress**',
-            '3. **Key Findings**',
-            '4. **Active Context**',
-            '5. **Next Steps**',
-            '6. **Commitments & Constraints**',
-        ].every((section) => text.includes(section)) &&
-        text.endsWith('Wrap your response in <summary></summary> tags.');
-    const sessionTemplate = text.startsWith('Your main task now is to generate a continuation summary of this session.') &&
+    const isContinuationTemplate = text.startsWith(CONTINUATION_TEMPLATE_PREFIX) &&
+        text.includes(CONTINUATION_TEMPLATE_INFIX) &&
+        text.endsWith(CONTINUATION_TEMPLATE_SUFFIX) &&
+        (hasOrderedMarkers(text, CONTINUATION_7_SECTION_MARKERS) ||
+            hasOrderedMarkers(text, CONTINUATION_6_SECTION_MARKERS));
+    const isSessionTemplate = text.startsWith('Your main task now is to generate a continuation summary of this session.') &&
         text.includes('Another agent will read ONLY this summary to continue the work.') &&
-        [
-            '1. Outstanding User Requests',
-            '2. User Knowledge',
-            '3. Work Accomplished',
-            '4. Model Knowledge',
-            '5. Files and Code',
-            '6. Current Work and Next Steps',
-        ].every((section) => text.includes(section)) &&
+        hasOrderedMarkers(text, SESSION_SUMMARY_MARKERS) &&
         text.endsWith('Do not call any tools. You must respond directly with the summary without calling any tools or attempting further investigation.');
-    return legacyTemplate || sessionTemplate;
+    return isContinuationTemplate || isSessionTemplate;
 }
 function stripCompetingReasoningKnobs(result) {
     const reasoning = isPlainObject(result.reasoning) ? { ...result.reasoning } : {};
@@ -193,9 +219,15 @@ function downgradeAnthropicToolChoiceForThinking(result) {
         result.tool_choice = { type: 'auto' };
     }
 }
+function isNoThinkAnthropicModel(model) {
+    const extName = (model.externalModelName || '').trim().replace(/^models\//i, '');
+    const rawName = (model.name || '').trim().replace(/^models\//i, '');
+    return (0, modelUtils_1.hasNoThinkPrefix)(extName) || (0, modelUtils_1.hasNoThinkPrefix)(rawName);
+}
 function isAdaptiveAnthropicModel(model) {
-    const name = (model.externalModelName || model.name).toLowerCase();
-    return /(?:^|\/)(?:claude-)?(?:(?:opus|sonnet)-4[.-](?:6|7)|claude-4[.-](?:6|7))/i.test(name);
+    if (isNoThinkAnthropicModel(model))
+        return false;
+    return (0, modelUtils_1.isAdaptiveAnthropicModelName)(model.externalModelName || model.name);
 }
 function stripAnthropicIncompatibleSampling(result) {
     delete result.temperature;
@@ -205,10 +237,12 @@ function stripAnthropicIncompatibleSampling(result) {
 function applyAnthropicEffort(result, model, effort, isCompaction) {
     stripCompetingReasoningKnobs(result);
     if (effort === 'none') {
-        result.thinking = { type: 'disabled' };
+        if (!isAdaptiveAnthropicModel(model) && !isNoThinkAnthropicModel(model)) {
+            result.thinking = { type: 'disabled' };
+        }
         return;
     }
-    if (!isCompaction && isAdaptiveAnthropicModel(model)) {
+    if (isAdaptiveAnthropicModel(model)) {
         const adaptiveEffort = effort === 'minimal' || effort === 'low'
             ? 'low'
             : effort === 'medium'
@@ -240,6 +274,27 @@ function applyAnthropicEffort(result, model, effort, isCompaction) {
     stripAnthropicIncompatibleSampling(result);
     downgradeAnthropicToolChoiceForThinking(result);
 }
+const GEMINI_3_MINIMAL_LEVEL_PATTERN = /(?:^|\/)gemini-(?:3-flash|3[.-]1-flash-lite|3[.-]5-flash|3[.-]6-flash|3[.-]8-flash)(?:-|$)/;
+const GEMINI_3_EXTENDED_LEVEL_PATTERN = /(?:^|\/)gemini-3[.-]1-pro(?:-|$)/;
+const GEMINI_3_PRO_PATTERN = /(?:^|\/)gemini-3-pro(?:-|$)/;
+// INV-06: Always emit string ThinkingLevel enum names on JSON wire because
+// generativelanguage.v1main swaps XHIGH=6/MAX=7 vs aiplatform.master (MAX=6/XHIGH=7).
+function resolveGoogleThinkingLevel(name, majorVersion, effort) {
+    const isGemini4 = majorVersion === 4;
+    const supportsExtended = isGemini4 || GEMINI_3_EXTENDED_LEVEL_PATTERN.test(name);
+    if (effort === 'max' || effort === 'ultra')
+        return supportsExtended ? 'MAX' : 'HIGH';
+    if (effort === 'xhigh')
+        return supportsExtended ? 'XHIGH' : 'HIGH';
+    if (effort === 'high')
+        return 'HIGH';
+    if (effort === 'medium')
+        return GEMINI_3_PRO_PATTERN.test(name) ? 'HIGH' : 'MEDIUM';
+    const supportsMinimal = isGemini4 || GEMINI_3_MINIMAL_LEVEL_PATTERN.test(name);
+    if (supportsMinimal && (effort === 'none' || effort === 'minimal'))
+        return 'MINIMAL';
+    return 'LOW';
+}
 function applyGoogleEffort(result, model, effort, isCompaction) {
     const generation = { ...(isPlainObject(result.generationConfig) ? result.generationConfig : {}) };
     const existingThinking = isPlainObject(generation.thinkingConfig) ? generation.thinkingConfig : {};
@@ -252,20 +307,14 @@ function applyGoogleEffort(result, model, effort, isCompaction) {
         result.generationConfig = generation;
         return;
     }
-    const name = (model.externalModelName || model.name).replace(/^models\//, '').toLowerCase();
+    const name = ((model.externalModelName || '').trim() || (model.name || '').trim())
+        .replace(/^models\//i, '')
+        .toLowerCase();
     const version = name.match(/(?:^|\/)gemini-(\d+)(?:[.-]|$)/);
     if (version && Number(version[1]) >= 3) {
-        const minimal = /(?:^|\/)gemini-(?:3-flash|3\.1-flash-lite|3\.5-flash-lite|3\.6-flash)(?:-|$)/.test(name);
-        const level = effort === 'high' || effort === 'xhigh' || effort === 'max' || effort === 'ultra'
-            ? 'HIGH'
-            : effort === 'medium'
-                ? 'MEDIUM'
-                : minimal && (effort === 'none' || effort === 'minimal')
-                    ? 'MINIMAL'
-                    : 'LOW';
         generation.thinkingConfig = {
             ...(includeThoughts !== undefined ? { includeThoughts } : {}),
-            thinkingLevel: /(?:^|\/)gemini-3-pro(?:-|$)/.test(name) && level === 'MEDIUM' ? 'HIGH' : level,
+            thinkingLevel: resolveGoogleThinkingLevel(name, Number(version[1]), effort),
         };
     }
     else {
@@ -567,7 +616,8 @@ function applyRequestOptions(payload, model, format, stream, compactionEffort, o
             downgradeAnthropicToolChoiceForThinking(result);
         }
     }
-    else if (model.reasoningEffort !== undefined) {
+    else if (model.reasoningEffort !== undefined &&
+        (!isNoThinkAnthropicModel(model) || model.supportsThinking === true)) {
         applyAnthropicEffort(result, model, model.reasoningEffort, false);
     }
     return result;

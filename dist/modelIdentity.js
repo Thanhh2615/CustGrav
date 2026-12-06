@@ -33,11 +33,12 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.NATIVE_MODEL_CAPACITY = void 0;
+exports.EXTENDED_NATIVE_MODEL_CAPACITY = exports.NATIVE_MODEL_CAPACITY = void 0;
 exports.getIdentityMemoStats = getIdentityMemoStats;
 exports.readModelIdentitiesSnapshot = readModelIdentitiesSnapshot;
 exports.legacyPlaceholderId = legacyPlaceholderId;
 exports.placeholderIndex = placeholderIndex;
+exports.resolveNativeModelCapacity = resolveNativeModelCapacity;
 exports.isOwnedCustomPlaceholder = isOwnedCustomPlaceholder;
 exports.allocateModelIdentities = allocateModelIdentities;
 const fs = __importStar(require("node:fs"));
@@ -47,6 +48,8 @@ const fileLock_1 = require("./fileLock");
 const modelCatalog_1 = require("./proxy/modelCatalog");
 /** Verified against the Antigravity IDE 2.5.5 Model enum: M0..M650 = 1000..1650. */
 exports.NATIVE_MODEL_CAPACITY = 651;
+/** Verified against the Antigravity Standalone 2.38.0 Model enum (codeium_common.proto @ 0x4b3cc54): M0..M1650 = 1000..2650. */
+exports.EXTENDED_NATIVE_MODEL_CAPACITY = 1651;
 const IDENTITY_MEMO_MAX = 64;
 const identityMemo = new Map();
 const identityMemoStats = { hits: 0, misses: 0 };
@@ -108,13 +111,52 @@ function hash(value) {
 function legacyPlaceholderId(model) {
     return `MODEL_PLACEHOLDER_M${400 + (hash((model.displayName || model.name || 'custom-model').toLowerCase()) % 200)}`;
 }
-function placeholderIndex(value) {
+function placeholderIndex(value, maxCapacity = exports.EXTENDED_NATIVE_MODEL_CAPACITY) {
+    const limit = Number(maxCapacity);
+    if (!Number.isInteger(limit) || limit < 1)
+        return undefined;
     const index = typeof value === 'number'
         ? value - 1000
         : typeof value === 'string' && /^MODEL_PLACEHOLDER_M\d+$/.test(value)
             ? Number(value.slice('MODEL_PLACEHOLDER_M'.length))
             : undefined;
-    return Number.isInteger(index) && index >= 0 && index < exports.NATIVE_MODEL_CAPACITY ? index : undefined;
+    return typeof index === 'number' && Number.isInteger(index) && index >= 0 && index < limit ? index : undefined;
+}
+function normalizeRequestedCapacity(options) {
+    if (options?.capacity === undefined)
+        return 'auto';
+    const parsed = Number(options.capacity);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > exports.EXTENDED_NATIVE_MODEL_CAPACITY) {
+        throw new Error(`Invalid native model capacity: ${String(options.capacity)}`);
+    }
+    return parsed;
+}
+function resolveActiveCapacity(state, upstreamIndices, requestedCapacity) {
+    if (requestedCapacity !== 'auto')
+        return requestedCapacity;
+    if (upstreamIndices.some((index) => index >= exports.NATIVE_MODEL_CAPACITY)) {
+        return exports.EXTENDED_NATIVE_MODEL_CAPACITY;
+    }
+    const hasExtendedState = state.reserved.some((index) => index >= exports.NATIVE_MODEL_CAPACITY) ||
+        Object.values(state.assignments).some((index) => index >= exports.NATIVE_MODEL_CAPACITY);
+    return hasExtendedState ? exports.EXTENDED_NATIVE_MODEL_CAPACITY : exports.NATIVE_MODEL_CAPACITY;
+}
+/** Resolve the active native enum capacity for the identity registry without acquiring a write lock. */
+function resolveNativeModelCapacity(dataDirectory, upstream, options) {
+    const requested = normalizeRequestedCapacity(options);
+    if (requested !== 'auto')
+        return requested;
+    const upstreamIndices = upstreamPlaceholders(upstream);
+    if (upstreamIndices.some((index) => index >= exports.NATIVE_MODEL_CAPACITY)) {
+        return exports.EXTENDED_NATIVE_MODEL_CAPACITY;
+    }
+    try {
+        const state = loadState(path.join(path.resolve(dataDirectory), 'custom_model_identities.json'));
+        return resolveActiveCapacity(state, upstreamIndices, requested);
+    }
+    catch {
+        return exports.NATIVE_MODEL_CAPACITY;
+    }
 }
 function upstreamPlaceholders(upstream) {
     if (!upstream || typeof upstream !== 'object')
@@ -144,7 +186,7 @@ function loadState(filename) {
             !Array.isArray(raw.reserved))
             throw new Error('Invalid native model identity metadata');
         const entries = Object.entries(raw.assignments);
-        const valid = (value) => Number.isInteger(value) && Number(value) >= 0 && Number(value) < exports.NATIVE_MODEL_CAPACITY;
+        const valid = (value) => Number.isInteger(value) && Number(value) >= 0 && Number(value) < exports.EXTENDED_NATIVE_MODEL_CAPACITY;
         if (entries.some(([name, value]) => !name || !valid(value)) || raw.reserved.some((value) => !valid(value)))
             throw new Error('Invalid native model identity allocation');
         if (new Set(entries.map(([, value]) => value)).size !== entries.length)
@@ -185,7 +227,8 @@ function isOwnedCustomPlaceholder(dataDirectory, selector) {
  * Removed models retain their assignment so cached IDE selections never select a different model.
  * Native enum reservations survive offline catalog fallback; a newly observed native owner wins.
  */
-function allocateModelIdentities(dataDirectory, models, upstream) {
+function allocateModelIdentities(dataDirectory, models, upstream, options) {
+    const requestedCapacity = normalizeRequestedCapacity(options);
     const resolvedDir = path.resolve(dataDirectory);
     const lockfile = path.join(resolvedDir, 'custom_model_identities.lock');
     const filename = path.join(resolvedDir, 'custom_model_identities.json');
@@ -193,7 +236,10 @@ function allocateModelIdentities(dataDirectory, models, upstream) {
     if (upstream === undefined && !fs.existsSync(lockfile)) {
         const stamp = readFileStamp(filename);
         const cached = stamp ? identityMemo.get(resolvedDir) : undefined;
-        if (cached && cached.fileStamp === stamp && cached.modelsSignature === modelsSignature) {
+        if (cached &&
+            cached.fileStamp === stamp &&
+            cached.modelsSignature === modelsSignature &&
+            cached.requestedCapacity === requestedCapacity) {
             identityMemoStats.hits += 1;
             return cached.identities.map((entry) => ({ ...entry }));
         }
@@ -207,12 +253,13 @@ function allocateModelIdentities(dataDirectory, models, upstream) {
         label: 'model identity',
     });
     try {
-        const result = allocateLocked(resolvedDir, models, upstream);
+        const result = allocateLocked(resolvedDir, models, upstream, requestedCapacity);
         const postStamp = readFileStamp(filename);
         if (postStamp) {
             setIdentityMemo(resolvedDir, {
                 fileStamp: postStamp,
                 modelsSignature,
+                requestedCapacity,
                 identities: result.map((entry) => ({ ...entry })),
             });
         }
@@ -225,11 +272,26 @@ function allocateModelIdentities(dataDirectory, models, upstream) {
         (0, fileLock_1.releaseFileLock)(lockfile, token);
     }
 }
-function allocateLocked(dataDirectory, models, upstream) {
+function findFreeSlot(modelName, baseIndex, span, used) {
+    if (span < 1)
+        return undefined;
+    const start = hash(modelName) % span;
+    for (let offset = 0; offset < span; offset++) {
+        const index = baseIndex + ((start + offset) % span);
+        if (!used.has(index))
+            return index;
+    }
+    return undefined;
+}
+function allocateLocked(dataDirectory, models, upstream, requestedCapacity) {
     const filename = path.join(dataDirectory, 'custom_model_identities.json');
     const state = loadState(filename);
     const before = JSON.stringify(state);
-    const reserved = new Set([...state.reserved, ...upstreamPlaceholders(upstream)]);
+    const upstreamIndices = upstreamPlaceholders(upstream);
+    const activeCapacity = resolveActiveCapacity(state, upstreamIndices, requestedCapacity);
+    const primaryCap = Math.min(activeCapacity, exports.NATIVE_MODEL_CAPACITY);
+    const extendedSpan = Math.max(0, activeCapacity - exports.NATIVE_MODEL_CAPACITY);
+    const reserved = new Set([...state.reserved, ...upstreamIndices]);
     const assignments = new Map(Object.entries(state.assignments));
     // A Google catalog can start using an enum that was free at installation time.
     // Retire our old ownership instead of ever routing that native selection to a custom provider.
@@ -243,42 +305,38 @@ function allocateLocked(dataDirectory, models, upstream) {
     const ordered = [...unique.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     const legacyCounts = new Map();
     for (const model of ordered) {
-        const index = placeholderIndex(legacyPlaceholderId(model));
-        legacyCounts.set(index, (legacyCounts.get(index) || 0) + 1);
+        const index = placeholderIndex(legacyPlaceholderId(model), primaryCap);
+        if (index !== undefined)
+            legacyCounts.set(index, (legacyCounts.get(index) || 0) + 1);
     }
     // Preserve unambiguous legacy IDs during migration, before allocating collision replacements.
     for (const model of ordered) {
         if (assignments.has(model.name))
             continue;
-        const legacy = placeholderIndex(legacyPlaceholderId(model));
-        if (legacyCounts.get(legacy) === 1 && !used.has(legacy)) {
+        const legacy = placeholderIndex(legacyPlaceholderId(model), primaryCap);
+        if (legacy !== undefined && legacyCounts.get(legacy) === 1 && !used.has(legacy)) {
             assignments.set(model.name, legacy);
             used.add(legacy);
         }
     }
     const activeNames = new Set(ordered.map((model) => model.name));
-    const tombstones = [...assignments.entries()].filter(([name]) => !activeNames.has(name));
+    const tombstones = [...assignments.entries()].filter(([name, index]) => !activeNames.has(name) && index < activeCapacity);
     for (const model of ordered) {
         if (assignments.has(model.name))
             continue;
-        const start = hash(model.name) % exports.NATIVE_MODEL_CAPACITY;
-        let assigned = false;
-        for (let offset = 0; offset < exports.NATIVE_MODEL_CAPACITY; offset++) {
-            const index = (start + offset) % exports.NATIVE_MODEL_CAPACITY;
-            if (used.has(index))
-                continue;
-            assignments.set(model.name, index);
-            used.add(index);
-            assigned = true;
-            break;
+        const primarySlot = findFreeSlot(model.name, 0, primaryCap, used);
+        const extendedSlot = primarySlot === undefined ? findFreeSlot(model.name, exports.NATIVE_MODEL_CAPACITY, extendedSpan, used) : undefined;
+        const chosen = primarySlot ?? extendedSlot;
+        if (chosen !== undefined) {
+            assignments.set(model.name, chosen);
+            used.add(chosen);
+            continue;
         }
-        if (!assigned) {
-            const nextTombstone = tombstones.shift();
-            if (nextTombstone) {
-                const [tombstoneName, reclaimedIndex] = nextTombstone;
-                assignments.delete(tombstoneName);
-                assignments.set(model.name, reclaimedIndex);
-            }
+        const nextTombstone = tombstones.shift();
+        if (nextTombstone) {
+            const [tombstoneName, reclaimedIndex] = nextTombstone;
+            assignments.delete(tombstoneName);
+            assignments.set(model.name, reclaimedIndex);
         }
     }
     state.assignments = Object.fromEntries(assignments);

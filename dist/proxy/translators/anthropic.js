@@ -245,12 +245,54 @@ function mapAssistantParts(parts, tracker) {
     flushThoughtRun();
     return blocks;
 }
+function buildCacheControl(cacheTtl) {
+    return cacheTtl === '1h' ? { type: 'ephemeral', ttl: '1h' } : { type: 'ephemeral' };
+}
+function buildAnthropicSystemBlocks(staticParts, dynamicParts, addCacheControl, cacheTtl) {
+    const blocks = [];
+    const staticText = staticParts.join('\n\n');
+    if (staticText.length > 0) {
+        blocks.push({ type: 'text', text: staticText });
+    }
+    for (const dynamicText of dynamicParts) {
+        if (dynamicText.length > 0) {
+            blocks.push({ type: 'text', text: dynamicText });
+        }
+    }
+    if (blocks.length === 0)
+        return undefined;
+    if (addCacheControl) {
+        blocks[0] = { ...blocks[0], cache_control: buildCacheControl(cacheTtl) };
+    }
+    return blocks;
+}
+function buildToolResultContent(contentStr, omitSyntheticText, nestedContent) {
+    const hasNestedImage = nestedContent.some((block) => block.type === 'image');
+    if (!hasNestedImage) {
+        return { content: contentStr, siblingBlocks: nestedContent };
+    }
+    const contentBlocks = [];
+    const siblingBlocks = [];
+    if (!omitSyntheticText && contentStr.length > 0) {
+        contentBlocks.push({ type: 'text', text: contentStr });
+    }
+    for (const block of nestedContent) {
+        if (block.type === 'image' || block.type === 'text') {
+            contentBlocks.push(block);
+        }
+        else {
+            siblingBlocks.push(block);
+        }
+    }
+    return { content: contentBlocks, siblingBlocks };
+}
 function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName, options) {
     const messages = [];
     const tracker = (0, utils_1.createToolCallTracker)('anthropic', shared_1.modelToolCallIds.get(stateKey));
     const pendingToolResults = [];
     const pendingToolResponseContent = [];
-    const systemParts = [];
+    const staticSystemParts = [];
+    const dynamicSystemParts = [];
     const pushMessage = (role, rawBlocks) => {
         const blocks = rawBlocks.filter((block) => !(block.type === 'text' && (!block.text || block.text.length === 0)));
         if (blocks.length === 0)
@@ -287,7 +329,7 @@ function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName, optio
         (0, images_1.assertUserImageParts)(geminiBody.systemInstruction.parts, 'system');
         for (const part of geminiBody.systemInstruction.parts) {
             if (typeof part.text === 'string' && part.text.length > 0)
-                systemParts.push(part.text);
+                staticSystemParts.push(part.text);
         }
     }
     if (geminiBody.contents) {
@@ -298,12 +340,15 @@ function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName, optio
             const rawRole = item.role || 'user';
             (0, images_1.assertUserImageParts)(item.parts, rawRole);
             if (rawRole === 'system' || rawRole === 'developer') {
-                const text = item.parts
-                    .filter((part) => !part.thought && typeof part.text === 'string' && part.text.length > 0)
-                    .map((part) => part.text)
-                    .join('\n\n');
-                if (text)
-                    systemParts.push(text);
+                const dynamicTexts = [];
+                for (const part of item.parts) {
+                    if (!part.thought && typeof part.text === 'string' && part.text.length > 0) {
+                        dynamicTexts.push(part.text);
+                    }
+                }
+                const text = dynamicTexts.join('\n\n');
+                if (text.length > 0)
+                    dynamicSystemParts.push(text);
                 continue;
             }
             const normalizedRole = rawRole === 'model' || rawRole === 'assistant' ? 'assistant' : 'user';
@@ -323,32 +368,34 @@ function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName, optio
                     if (p.functionResponse) {
                         // Tool media arrives as nested parts, not as top-level image parts.
                         const nestedContent = mapUserContentParts((0, images_1.nestedFunctionResponseParts)(p));
-                        if (nestedContent.length)
-                            pendingToolResponseContent.push(...nestedContent);
                         const funcName = p.functionResponse.name || '';
                         const resolved = tracker.resolveResponse(p.functionResponse.id, funcName, resIdx++);
                         const responseData = p.functionResponse.response;
-                        let contentStr = '';
                         const translatedInfo = shared_1.translatedToolCalls.get(resolved.id) ||
                             (p.functionResponse.id ? shared_1.translatedToolCalls.get(p.functionResponse.id) : undefined);
-                        if (translatedInfo) {
-                            contentStr = (0, utils_1.formatTranslatedResponse)(translatedInfo, responseData);
-                        }
-                        else {
-                            contentStr = typeof responseData === 'string' ? responseData : JSON.stringify(responseData ?? {});
-                        }
+                        const omitSyntheticText = !translatedInfo && (responseData === undefined || responseData === null);
+                        const contentStr = translatedInfo
+                            ? (0, utils_1.formatTranslatedResponse)(translatedInfo, responseData)
+                            : typeof responseData === 'string'
+                                ? responseData
+                                : JSON.stringify(responseData ?? {});
                         if (resolved.paired) {
+                            const { content, siblingBlocks } = buildToolResultContent(contentStr, omitSyntheticText, nestedContent);
                             pendingToolResults.push({
                                 type: 'tool_result',
                                 tool_use_id: resolved.id,
-                                content: contentStr,
+                                content,
                             });
+                            if (siblingBlocks.length > 0)
+                                pendingToolResponseContent.push(...siblingBlocks);
                         }
                         else {
                             pendingToolResponseContent.push({
                                 type: 'text',
                                 text: `[Tool result (${funcName || 'tool'}): ${contentStr}]`,
                             });
+                            if (nestedContent.length > 0)
+                                pendingToolResponseContent.push(...nestedContent);
                         }
                     }
                 }
@@ -383,26 +430,17 @@ function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName, optio
         sanitizedMessages.push({ role: 'user', content: [{ type: 'text', text: 'Continue.' }] });
     }
     const skipCacheControl = options?.skipCacheControl === true;
+    const cacheTtl = options?.cacheTtl;
     let breakpoints = 0;
-    const systemText = systemParts.join('\n\n');
-    let system;
-    if (systemText.length > 0) {
-        system = [
-            {
-                type: 'text',
-                text: systemText,
-                ...(skipCacheControl ? {} : { cache_control: { type: 'ephemeral' } }),
-            },
-        ];
-        if (!skipCacheControl)
-            breakpoints += 1;
-    }
+    const system = buildAnthropicSystemBlocks(staticSystemParts, dynamicSystemParts, !skipCacheControl && breakpoints < MAX_ANTHROPIC_CACHE_BREAKPOINTS, cacheTtl);
+    if (system?.[0]?.cache_control)
+        breakpoints += 1;
     let tools;
     if (geminiBody.tools && Array.isArray(geminiBody.tools)) {
         const anthTools = mapGeminiToolsToAnthropic(geminiBody.tools);
         if (anthTools.length > 0) {
             if (!skipCacheControl && breakpoints < MAX_ANTHROPIC_CACHE_BREAKPOINTS) {
-                anthTools[anthTools.length - 1].cache_control = { type: 'ephemeral' };
+                anthTools[anthTools.length - 1].cache_control = buildCacheControl(cacheTtl);
                 breakpoints += 1;
             }
             tools = anthTools;
@@ -414,7 +452,7 @@ function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName, optio
                 continue;
             const blocks = toBlockArray(sanitizedMessages[i].content);
             if (blocks.length > 0) {
-                blocks[blocks.length - 1] = { ...blocks[blocks.length - 1], cache_control: { type: 'ephemeral' } };
+                blocks[blocks.length - 1] = { ...blocks[blocks.length - 1], cache_control: buildCacheControl(cacheTtl) };
                 sanitizedMessages[i].content = blocks;
                 breakpoints += 1;
                 break;

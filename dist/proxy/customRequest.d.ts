@@ -9,6 +9,7 @@ export interface PreparedSubagentRequestInput {
     modelName?: string;
 }
 export declare function deriveOpenAIPromptCacheKey(body: GeminiBody, apiUrl: string, externalModelName: string): string | undefined;
+export declare function parseBodyRetryAfterMs(errorBody: string): number;
 export declare function getProxyMetrics(): {
     circuits: {
         tracked: number;

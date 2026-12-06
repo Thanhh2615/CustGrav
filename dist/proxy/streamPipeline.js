@@ -292,6 +292,8 @@ async function consumeSseUpstream(params) {
                     Boolean(prev.thought) === Boolean(part.thought) &&
                     !prev.thoughtSignature &&
                     !part.thoughtSignature &&
+                    !prev.redactedThinking &&
+                    !part.redactedThinking &&
                     !prev.functionCall &&
                     !part.functionCall &&
                     !prev.inlineData &&
@@ -521,7 +523,7 @@ async function consumeSseUpstream(params) {
     }
     routingContext.modelName = effectiveModelName;
     const routed = subagentRouting_1.subagentRouting.rewriteResponse(assembled, routingContext, resolveSubagent);
-    if (format === 'openai' || format === 'openai-responses') {
+    if (format === 'openai' || format === 'openai-responses' || format === 'anthropic') {
         for (const item of routed.candidates || [])
             observeReplayCandidate(item);
     }
@@ -615,7 +617,7 @@ async function consumeJsonUpstream(params) {
         routingContext.modelName = effectiveModelName;
         const enriched = resolvedModelVersion ? { ...mapped, modelVersion: resolvedModelVersion } : mapped;
         const routed = subagentRouting_1.subagentRouting.rewriteResponse(enriched, routingContext, resolveSubagent);
-        if (format === 'openai' || format === 'openai-responses') {
+        if (format === 'openai' || format === 'openai-responses' || format === 'anthropic') {
             for (const candidate of routed.candidates || [])
                 observeReplayCandidate(candidate);
         }

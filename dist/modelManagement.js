@@ -36,6 +36,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.checkedUrl = checkedUrl;
 exports.requestJson = requestJson;
 exports.modelListUrl = modelListUrl;
+exports.parseModels = parseModels;
 exports.createModelManager = createModelManager;
 const http = __importStar(require("node:http"));
 const https = __importStar(require("node:https"));
@@ -242,11 +243,27 @@ function parseModels(data, provider) {
             ? Math.min(...providerLimits)
             : undefined);
         const maxOutputTokens = positiveLimit(item.maxOutputTokens, item.max_output_tokens, item.max_completion_tokens, item.outputTokenLimit, item.top_provider?.max_completion_tokens, item.max_tokens, item.maxTokens);
+        const inputModalities = [
+            item.input_modalities,
+            item.architecture?.input_modalities,
+            item.inference_metadata?.request_modality,
+        ].find(Array.isArray);
         const supportsVision = typeof item.supportsVision === 'boolean'
             ? item.supportsVision
-            : [item.input_modalities, item.architecture?.input_modalities, item.inference_metadata?.request_modality]
-                .find(Array.isArray)
-                ?.some((value) => typeof value === 'string' && value.toLowerCase() === 'image');
+            : inputModalities?.some((value) => typeof value === 'string' && value.toLowerCase() === 'image');
+        const hasPdfModality = inputModalities?.some((value) => {
+            if (typeof value !== 'string')
+                return false;
+            const normalized = value.trim().toLowerCase();
+            return normalized === 'pdf' || normalized === 'application/pdf';
+        });
+        const supportsPdf = typeof item.supportsPdf === 'boolean'
+            ? item.supportsPdf
+            : typeof item.file_input === 'boolean'
+                ? item.file_input
+                : hasPdfModality
+                    ? true
+                    : undefined;
         const supportsThinking = typeof item.supportsThinking === 'boolean'
             ? item.supportsThinking
             : typeof item.thinking === 'boolean'
@@ -262,6 +279,7 @@ function parseModels(data, provider) {
             ...(maxOutputTokens ? { maxOutputTokens } : {}),
             ...(supportsVision !== undefined ? { supportsVision } : {}),
             ...(supportsThinking !== undefined ? { supportsThinking } : {}),
+            ...(supportsPdf !== undefined ? { supportsPdf } : {}),
             ...(pricing ? { pricing } : {}),
         };
     })
@@ -1144,6 +1162,7 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
                 contextWindow: model.contextWindow ?? 128000,
                 supportsVision: model.supportsVision ?? false,
                 supportsThinking: model.supportsThinking ?? false,
+                ...(model.supportsPdf !== undefined ? { supportsPdf: model.supportsPdf } : {}),
                 ...(model.maxOutputTokens ? { maxOutputTokens: model.maxOutputTokens } : {}),
                 apiUrl: `${connection.url}/v1beta`,
                 apiKey: connection.token,

@@ -12,6 +12,11 @@ export interface StreamResponseMetadata {
 }
 export declare function normalizeModelVersion(value: unknown, fallback?: string): string | undefined;
 /**
+ * Detects synthetic OpenAI SSE keepalive frames (empty choices and no valid usage)
+ * so streaming translators and telemetry ignore them without overwriting modelVersion.
+ */
+export declare function isOpenAIKeepaliveChunk(chunk: unknown): boolean;
+/**
  * Map OpenAI/Ollama usage to Gemini usageMetadata.
  * OpenAI `completion_tokens` includes `reasoning_tokens`, while Antigravity LS computes
  * `outputTokens = thoughtsTokenCount + candidatesTokenCount`, so subtract reasoning tokens

@@ -24,6 +24,8 @@ const providers_1 = require("./providers");
 const modelUtils_1 = require("./proxy/modelUtils");
 const NORMAL_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const COMPACTION_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
+const ANTHROPIC_BETA_TOKEN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const MAX_ANTHROPIC_BETAS = 32;
 /**
  * Validates a Gemini candidate object structure.
  */
@@ -146,7 +148,7 @@ function validateCustomModel(model) {
     }
     if (m.provider === 'google-cloudcode' && m.apiFormat !== undefined && m.apiFormat !== 'google')
         return { valid: false, error: 'Google Cloud Code requires the google API format' };
-    for (const field of ['enabled', 'rawUrl', 'gateway', 'supportsVision', 'supportsThinking', 'encryptedHeaders', 'encryptedGoogleAccounts']) {
+    for (const field of ['enabled', 'rawUrl', 'gateway', 'supportsVision', 'supportsThinking', 'supportsPdf', 'encryptedHeaders', 'encryptedGoogleAccounts']) {
         if (m[field] !== undefined && typeof m[field] !== 'boolean')
             return { valid: false, error: `${field} must be a boolean` };
     }
@@ -254,6 +256,19 @@ function validateCustomModel(model) {
                 return { valid: false, error: 'customHeaders contains a reserved or invalid header' };
             }
         }
+    }
+    if (m.anthropicBetas !== undefined) {
+        if (!Array.isArray(m.anthropicBetas) ||
+            m.anthropicBetas.length > MAX_ANTHROPIC_BETAS ||
+            m.anthropicBetas.some((token) => typeof token !== 'string' || !ANTHROPIC_BETA_TOKEN_PATTERN.test(token))) {
+            return {
+                valid: false,
+                error: `anthropicBetas must be an array of up to ${MAX_ANTHROPIC_BETAS} valid header tokens`,
+            };
+        }
+    }
+    if (m.anthropicCacheTtl !== undefined && m.anthropicCacheTtl !== '5m' && m.anthropicCacheTtl !== '1h') {
+        return { valid: false, error: 'anthropicCacheTtl must be 5m or 1h' };
     }
     if (m.extraBody !== undefined) {
         if (!m.extraBody || typeof m.extraBody !== 'object' || Array.isArray(m.extraBody))

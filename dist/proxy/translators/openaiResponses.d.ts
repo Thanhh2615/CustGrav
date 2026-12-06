@@ -101,6 +101,17 @@ interface GeminiResponse {
     usageMetadata?: GeminiUsageMetadata;
     modelVersion?: string;
 }
+/**
+ * Strip stale server-assigned output item `id`s (e.g. `rs_*`, `msg_*`, `fc_*`)
+ * from leading assistant output items before the first user turn on stateless
+ * (`store: false`) replays without modifying `call_id` pairing.
+ */
+export declare function clearLeadingOutputItemIDs(items: readonly unknown[], store?: boolean): unknown[];
+/**
+ * Remove trailing dangling `reasoning` items that have no subsequent assistant
+ * `message` or `function_call` item.
+ */
+export declare function trimTrailingReasoningItems(items: readonly unknown[]): unknown[];
 export declare function mapGeminiToOpenAIResponses(geminiBody: GeminiRequestBody, modelName: string, stateKey?: string): Record<string, unknown>;
 export declare function mapOpenAIResponsesToGemini(response: ResponsesObject, modelName: string, toolSchemas?: ToolSchemas): GeminiResponse;
 export declare function resolveResponsesToolKey(toolCalls: StreamContext['toolCalls'], chunk: Record<string, unknown>): number;

@@ -13,7 +13,9 @@ exports.mapGeminiToolsToOpenAI = mapGeminiToolsToOpenAI;
  */
 const electron_log_1 = __importDefault(require("electron-log"));
 const images_1 = require("./images");
+const inlineThink_1 = require("./inlineThink");
 const utils_1 = require("./utils");
+const modelUtils_1 = require("../modelUtils");
 const shared_1 = require("../shared");
 const usageMetadata_1 = require("../usageMetadata");
 // ─── Shared Helpers ───────────────────────────────────────────────────────
@@ -25,125 +27,6 @@ function mapOpenAIFinishReason(reason, hasToolCalls = false) {
     if (reason === 'stop' || reason === 'tool_calls' || reason === 'function_call')
         return 'STOP';
     return hasToolCalls ? 'STOP' : 'OTHER';
-}
-/** Identify fenced code blocks (``` / ~~~) and inline backtick spans so markup inside code examples is ignored. */
-function findCodeRanges(text) {
-    const ranges = [];
-    let i = 0;
-    while (i < text.length) {
-        const atLineStart = i === 0 || text[i - 1] === '\n';
-        if (atLineStart) {
-            let linePrefix = i;
-            while (linePrefix < text.length && text[linePrefix] === ' ')
-                linePrefix++;
-            const fenceChar = text[linePrefix];
-            if ((fenceChar === '`' || fenceChar === '~') && linePrefix - i <= 3) {
-                let len = 0;
-                while (linePrefix + len < text.length && text[linePrefix + len] === fenceChar)
-                    len++;
-                if (len >= 3) {
-                    const headerEnd = text.indexOf('\n', linePrefix + len);
-                    if (headerEnd < 0) {
-                        ranges.push({ start: i, end: text.length });
-                        break;
-                    }
-                    let search = headerEnd + 1;
-                    let closeEnd = text.length;
-                    while (search < text.length) {
-                        const nextNl = text.indexOf('\n', search);
-                        const lineEnd = nextNl >= 0 ? nextNl : text.length;
-                        const trimmed = text.slice(search, lineEnd).replace(/\r$/, '').trim();
-                        if (trimmed.length >= len && [...trimmed].every((c) => c === fenceChar)) {
-                            closeEnd = nextNl >= 0 ? nextNl + 1 : text.length;
-                            break;
-                        }
-                        if (nextNl < 0)
-                            break;
-                        search = nextNl + 1;
-                    }
-                    ranges.push({ start: i, end: closeEnd });
-                    i = closeEnd;
-                    continue;
-                }
-            }
-        }
-        if (text[i] === '`') {
-            let tickLen = 0;
-            while (i + tickLen < text.length && text[i + tickLen] === '`')
-                tickLen++;
-            const closeStart = findMatchingBackticks(text, i + tickLen, tickLen);
-            if (closeStart >= 0) {
-                ranges.push({ start: i, end: closeStart + tickLen });
-                i = closeStart + tickLen;
-                continue;
-            }
-            i += tickLen;
-            continue;
-        }
-        i += 1;
-    }
-    return ranges;
-}
-function findMatchingBackticks(text, from, count) {
-    let idx = from;
-    while (idx < text.length) {
-        if (text[idx] === '`') {
-            let run = 0;
-            while (idx + run < text.length && text[idx + run] === '`')
-                run++;
-            if (run === count)
-                return idx;
-            idx += run;
-        }
-        else {
-            idx += 1;
-        }
-    }
-    return -1;
-}
-function isInsideCodeRange(index, ranges) {
-    for (const r of ranges) {
-        if (index < r.start)
-            return false;
-        if (index >= r.start && index < r.end)
-            return true;
-    }
-    return false;
-}
-function extractInlineThink(text) {
-    if (!text.includes('<think>'))
-        return { reasoning: '', cleanText: text };
-    const ranges = findCodeRanges(text);
-    const thinkParts = [];
-    let out = '';
-    let pos = 0;
-    let search = 0;
-    while (search < text.length) {
-        const open = text.indexOf('<think>', search);
-        if (open < 0)
-            break;
-        if (isInsideCodeRange(open, ranges)) {
-            search = open + 7;
-            continue;
-        }
-        const contentStart = open + 7;
-        const close = text.indexOf('</think>', contentStart);
-        out += text.slice(pos, open);
-        if (close < 0) {
-            thinkParts.push(text.slice(contentStart));
-            pos = text.length;
-            break;
-        }
-        thinkParts.push(text.slice(contentStart, close));
-        pos = close + 8;
-        if (text.startsWith('\r\n', pos))
-            pos += 2;
-        else if (text[pos] === '\n')
-            pos += 1;
-        search = pos;
-    }
-    out += text.slice(pos);
-    return { reasoning: thinkParts.join(''), cleanText: out };
 }
 // ─── REQUEST: Gemini → OpenAI ──────────────────────────────────────────────
 function mapUserContentParts(parts) {
@@ -365,8 +248,11 @@ function mapGeminiToOpenAI(geminiBody, modelName, stateKey = modelName) {
     // Keep feedback and reconcile unanswered calls after all tool results.
     flushToolExchange();
     const lowerName = modelName.toLowerCase();
-    const isDeepSeekReasoner = /deepseek-reasoner/i.test(lowerName);
-    // deepseek-reasoner requires the reasoning_content key on assistant tool-call turns.
+    const isDeepSeekModel = /deepseek/i.test(lowerName);
+    const hasDeepSeekHistoryReasoning = isDeepSeekModel && messages.some((msg) => msg.role === 'assistant' && msg.reasoning_content !== undefined);
+    const isDeepSeekReasoner = /deepseek[-/.]?(?:reasoner|r[0-9]|v3[.-]2)/i.test(lowerName) || hasDeepSeekHistoryReasoning;
+    // DeepSeek reasoning models (and DeepSeek sessions with reasoning_content in history)
+    // require the reasoning_content key on assistant tool-call turns.
     if (isDeepSeekReasoner) {
         for (const msg of messages) {
             if (msg.role === 'assistant' && msg.tool_calls?.length && msg.reasoning_content === undefined) {
@@ -374,7 +260,7 @@ function mapGeminiToOpenAI(geminiBody, modelName, stateKey = modelName) {
             }
         }
     }
-    const isThinkingModel = /thinking|reasoning/i.test(lowerName);
+    const isThinkingModel = !(0, modelUtils_1.hasNoThinkPrefix)(lowerName) && /thinking|reasoning/i.test(lowerName);
     const isReasoningModel = /(?:^|\/)o(?:1|3|4)(?:$|-)/i.test(lowerName);
     const is41Model = /(?:^|\/)(?:gpt-)?4\.1(?:$|-)/i.test(lowerName);
     const isGpt5PlusModel = /(?:^|\/)(?:gpt-)?[5-9](?:$|[.-])|(?:^|\/|-)codex(?:$|[.-])/i.test(lowerName);
@@ -464,14 +350,14 @@ function parseDSMLToolCalls(text, startOffset = 0) {
         if (!hasDsmlPrefix(text, startOffset))
             return null;
         let rangeSource = text;
-        let ranges = findCodeRanges(rangeSource);
+        let ranges = (0, inlineThink_1.findCodeRanges)(rangeSource);
         const invokeRegex = /<[|\uFF5C]?DSML[|\uFF5C]invoke name="([^"]+)">([\s\S]*?)<\/[|\uFF5C]?DSML[|\uFF5C]invoke>/g;
         invokeRegex.lastIndex = startOffset;
         const functionCalls = [];
         const matchedSpans = [];
         let invokeMatch;
         while ((invokeMatch = invokeRegex.exec(text)) !== null) {
-            if (isInsideCodeRange(invokeMatch.index, ranges))
+            if ((0, inlineThink_1.isInsideCodeRange)(invokeMatch.index, ranges))
                 continue;
             const invokeEnd = invokeMatch.index + invokeMatch[0].length;
             matchedSpans.push({ start: invokeMatch.index, end: invokeEnd });
@@ -480,7 +366,7 @@ function parseDSMLToolCalls(text, startOffset = 0) {
                     rangeSource.slice(0, invokeMatch.index) +
                         invokeMatch[0].replace(/[^\n]/g, ' ') +
                         rangeSource.slice(invokeEnd);
-                ranges = findCodeRanges(rangeSource);
+                ranges = (0, inlineThink_1.findCodeRanges)(rangeSource);
             }
             const funcName = invokeMatch[1];
             const paramsBlock = invokeMatch[2];
@@ -515,9 +401,9 @@ function parseDSMLToolCalls(text, startOffset = 0) {
         wrapperRegex.lastIndex = startOffset;
         let wrapperMatch;
         const wrapperSpans = [];
-        const cleanRanges = findCodeRanges(cleanText);
+        const cleanRanges = (0, inlineThink_1.findCodeRanges)(cleanText);
         while ((wrapperMatch = wrapperRegex.exec(cleanText)) !== null) {
-            if (!isInsideCodeRange(wrapperMatch.index, cleanRanges)) {
+            if (!(0, inlineThink_1.isInsideCodeRange)(wrapperMatch.index, cleanRanges)) {
                 wrapperSpans.push({ start: wrapperMatch.index, end: wrapperMatch.index + wrapperMatch[0].length });
             }
         }
@@ -577,7 +463,7 @@ function mapOpenAIToGemini(openAiRes, modelName, toolSchemas) {
     let reasoning = choice?.message?.reasoning_content || choice?.message?.reasoning || '';
     let contentText = choice?.message?.content || '';
     if (!reasoning.trim() && contentText) {
-        const extracted = extractInlineThink(contentText);
+        const extracted = (0, inlineThink_1.extractInlineThink)(contentText);
         if (extracted.reasoning) {
             reasoning = reasoning ? reasoning + extracted.reasoning : extracted.reasoning;
             contentText = extracted.cleanText;
@@ -752,7 +638,7 @@ function takeStreamSegments(context, terminal) {
             cursor.pos = end;
             break;
         }
-        const ranges = findCodeRanges(text);
+        const ranges = (0, inlineThink_1.findCodeRanges)(text);
         let scan = cursor.pos;
         let stopPos = text.length;
         let enteredThink = false;
@@ -760,7 +646,7 @@ function takeStreamSegments(context, terminal) {
             const lt = text.indexOf('<', scan);
             if (lt < 0)
                 break;
-            if (isInsideCodeRange(lt, ranges)) {
+            if ((0, inlineThink_1.isInsideCodeRange)(lt, ranges)) {
                 scan = lt + 1;
                 continue;
             }
@@ -823,6 +709,8 @@ function coalesceAdjacentTextParts(parts) {
     return merged;
 }
 function mapOpenAIChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
+    if ((0, usageMetadata_1.isOpenAIKeepaliveChunk)(chunk))
+        return null;
     const usageMetadata = (0, usageMetadata_1.extractOpenAIUsageMetadata)(chunk.usage);
     const modelVersion = typeof chunk.model === 'string' && chunk.model ? chunk.model : undefined;
     const choice = chunk.choices?.[0];
@@ -886,7 +774,7 @@ function mapOpenAIChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
         const dsml = parseDSMLToolCalls(context.accumulatedText, cursor.pos);
         if (dsml && dsml.functionCalls.length > 0) {
             if (dsml.cleanText) {
-                const extracted = cursor.sawExplicitReasoning ? { reasoning: '', cleanText: dsml.cleanText } : extractInlineThink(dsml.cleanText);
+                const extracted = cursor.sawExplicitReasoning ? { reasoning: '', cleanText: dsml.cleanText } : (0, inlineThink_1.extractInlineThink)(dsml.cleanText);
                 if (extracted.reasoning)
                     completionParts.push({ text: extracted.reasoning, thought: true });
                 if (extracted.cleanText)

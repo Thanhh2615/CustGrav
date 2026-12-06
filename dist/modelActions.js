@@ -84,7 +84,7 @@ function toOverviewModels(models) {
     }
     return normalized;
 }
-function createModelActions(manager) {
+function createModelActions(manager, options) {
     return {
         'storage:get-custom-models': () => {
             const models = manager.store.list();
@@ -98,12 +98,16 @@ function createModelActions(manager) {
             }
             // The proxy and both management transports share the same persistent
             // native identity registry. Do not regenerate enum IDs in the renderer.
+            const identityDir = path.dirname(manager.store.filename);
+            const identityOptions = options?.nativeModelCapacity !== undefined ? { capacity: options.nativeModelCapacity } : undefined;
             let identities = [];
             let identityError;
+            let activeCapacity = modelIdentity_1.NATIVE_MODEL_CAPACITY;
             try {
-                identities = (0, modelIdentity_1.allocateModelIdentities)(path.dirname(manager.store.filename), uniqueModels);
+                identities = (0, modelIdentity_1.allocateModelIdentities)(identityDir, uniqueModels, undefined, identityOptions);
+                activeCapacity = (0, modelIdentity_1.resolveNativeModelCapacity)(identityDir, undefined, identityOptions);
                 try {
-                    (0, modelCatalogManifest_1.writeCustomModelCatalog)(path.dirname(manager.store.filename), uniqueModels, identities);
+                    (0, modelCatalogManifest_1.writeCustomModelCatalog)(identityDir, uniqueModels, identities);
                 }
                 catch {
                     // Best-effort catalog manifest sync.
@@ -143,7 +147,7 @@ function createModelActions(manager) {
                         : !isFirstOccurrence
                             ? 'Duplicate model name in configuration; only the first entry is active in the native picker.'
                             : identityError ||
-                                'Native model picker capacity reached; direct API alias remains available. 651 supported slots include native reservations and retained deleted models.',
+                                `Native model picker capacity reached; direct API alias remains available. ${activeCapacity} supported slots include native reservations and retained deleted models.`,
                 };
             })
                 .sort((a, b) => rank(a.name) - rank(b.name));

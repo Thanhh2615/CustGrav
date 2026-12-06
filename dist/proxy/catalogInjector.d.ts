@@ -20,13 +20,6 @@ export interface CatalogForwardDeps {
 export declare function resolveFormatForCatalog(model: Pick<CustomModel, 'provider' | 'apiFormat'>, resolveApiFormatFn?: (provider: string, apiFormat?: ApiFormat) => ApiFormat): ApiFormat;
 export declare function advertisedMaxTokens(model: CustomModel, cap: ModelCapabilities): number;
 export declare function getAdvertisedModelCapabilities(model: CustomModel): {
-    supportsImages: boolean;
-    supportsThinking: boolean;
-    supportsThoughtCirculation: boolean;
-    supportsVideo: boolean;
-    supportsPdf: boolean;
-    supportsEstimateTokenCounter: boolean;
-    requiresImageOutputOutsideFunctionResponses: boolean;
     supportedMimeTypes: {
         'application/x-javascript': boolean;
         'application/x-typescript': boolean;
@@ -50,6 +43,15 @@ export declare function getAdvertisedModelCapabilities(model: CustomModel): {
         'image/webp'?: boolean;
         'image/gif'?: boolean;
     };
+    supportsMidConversationDeveloperInstructions?: boolean;
+    supportsAdaptiveThinking?: boolean;
+    supportsImages: boolean;
+    supportsThinking: boolean;
+    supportsThoughtCirculation: boolean;
+    supportsVideo: boolean;
+    supportsPdf: boolean;
+    supportsEstimateTokenCounter: boolean;
+    requiresImageOutputOutsideFunctionResponses: boolean;
 };
 export declare function mapListedCustomModel(model: CustomModel, includeSampling?: boolean): {
     temperature?: number;
@@ -58,13 +60,6 @@ export declare function mapListedCustomModel(model: CustomModel, includeSampling
     inputTokenLimit: number;
     outputTokenLimit: number;
     supportedGenerationMethods: string[];
-    supportsImages: boolean;
-    supportsThinking: boolean;
-    supportsThoughtCirculation: boolean;
-    supportsVideo: boolean;
-    supportsPdf: boolean;
-    supportsEstimateTokenCounter: boolean;
-    requiresImageOutputOutsideFunctionResponses: boolean;
     supportedMimeTypes: {
         'application/x-javascript': boolean;
         'application/x-typescript': boolean;
@@ -88,6 +83,15 @@ export declare function mapListedCustomModel(model: CustomModel, includeSampling
         'image/webp'?: boolean;
         'image/gif'?: boolean;
     };
+    supportsMidConversationDeveloperInstructions?: boolean;
+    supportsAdaptiveThinking?: boolean;
+    supportsImages: boolean;
+    supportsThinking: boolean;
+    supportsThoughtCirculation: boolean;
+    supportsVideo: boolean;
+    supportsPdf: boolean;
+    supportsEstimateTokenCounter: boolean;
+    requiresImageOutputOutsideFunctionResponses: boolean;
     name: string;
     version: string;
     displayName: string;

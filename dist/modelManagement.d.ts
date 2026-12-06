@@ -31,6 +31,7 @@ export interface DiscoveredModel {
     maxOutputTokens?: number;
     supportsVision?: boolean;
     supportsThinking?: boolean;
+    supportsPdf?: boolean;
     pricing?: CustomModelPricing;
 }
 export declare function checkedUrl(value: string): URL;
@@ -40,6 +41,7 @@ export declare function requestJson(urlValue: string, headers?: Record<string, s
     data: unknown;
 }>;
 export declare function modelListUrl(apiUrl: string, format: string, provider?: string): string;
+export declare function parseModels(data: unknown, provider?: string): DiscoveredModel[];
 export declare function createModelManager(directory: string, codec: SecretCodec, openExternal: (url: string) => Promise<unknown>, overrides?: Partial<{
     loginGoogleAccount: typeof loginGoogleAccount;
     refreshGoogleAccount: typeof refreshGoogleAccount;

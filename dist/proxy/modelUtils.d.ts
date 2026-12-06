@@ -57,6 +57,10 @@ export declare function nativeModelExperiments(model: CustomModelConfig): {
  * itself always use detectModelCapabilities() and the real context window.
  */
 export declare function nativeCatalogCapabilities(model: CustomModelConfig): ModelCapabilities;
+/** Matches a leading `no-think/` or `nothink/` routing prefix case-insensitively. */
+export declare function hasNoThinkPrefix(modelName: string): boolean;
+/** Matches Anthropic models that support adaptive thinking (4.6–4.9, 5.x+, fable-5+). */
+export declare function isAdaptiveAnthropicModelName(modelName: string): boolean;
 export declare function hasActiveReasoningEffort(value: unknown): boolean;
 export declare function hasExplicitThinkingConfig(m: Partial<CustomModelConfig>): boolean;
 /**

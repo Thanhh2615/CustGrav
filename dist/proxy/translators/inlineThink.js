@@ -151,48 +151,49 @@ function findNextTrigger(buffer, line) {
     }
     return -1;
 }
+function matchFencedBlockEnd(text, lineStart) {
+    let linePrefix = lineStart;
+    while (linePrefix < text.length && text[linePrefix] === ' ') {
+        linePrefix += 1;
+    }
+    const fenceChar = text[linePrefix];
+    if ((fenceChar !== '`' && fenceChar !== '~') || linePrefix - lineStart > MAX_FENCE_INDENT) {
+        return -1;
+    }
+    const len = countRun(text, linePrefix, fenceChar);
+    if (len < MIN_FENCE_LEN)
+        return -1;
+    const headerEnd = text.indexOf('\n', linePrefix + len);
+    const infoString = headerEnd >= 0 ? text.slice(linePrefix + len, headerEnd) : text.slice(linePrefix + len);
+    // CommonMark forbids backticks in backtick fence info strings; treat those lines as inline spans instead.
+    if (fenceChar === '`' && infoString.includes('`'))
+        return -1;
+    if (headerEnd < 0)
+        return text.length;
+    let search = headerEnd + 1;
+    while (search < text.length) {
+        const nextNl = text.indexOf('\n', search);
+        const lineEnd = nextNl >= 0 ? nextNl : text.length;
+        if (isClosingFenceLine(text.slice(search, lineEnd), fenceChar, len)) {
+            return nextNl >= 0 ? nextNl + 1 : text.length;
+        }
+        if (nextNl < 0)
+            break;
+        search = nextNl + 1;
+    }
+    return text.length;
+}
 /** Identify fenced code blocks (``` / ~~~) and inline backtick spans so markup inside code examples is ignored. */
 function findCodeRanges(text) {
     const ranges = [];
     let i = 0;
     while (i < text.length) {
-        const atLineStart = i === 0 || text[i - 1] === '\n';
-        if (atLineStart) {
-            let linePrefix = i;
-            while (linePrefix < text.length && text[linePrefix] === ' ') {
-                linePrefix += 1;
-            }
-            const fenceChar = text[linePrefix];
-            if ((fenceChar === '`' || fenceChar === '~') && linePrefix - i <= MAX_FENCE_INDENT) {
-                const len = countRun(text, linePrefix, fenceChar);
-                if (len >= MIN_FENCE_LEN) {
-                    const headerEnd = text.indexOf('\n', linePrefix + len);
-                    const infoString = headerEnd >= 0 ? text.slice(linePrefix + len, headerEnd) : text.slice(linePrefix + len);
-                    // CommonMark forbids backticks in backtick fence info strings; treat those lines as inline spans instead.
-                    const isValidFence = fenceChar === '~' || !infoString.includes('`');
-                    if (isValidFence) {
-                        if (headerEnd < 0) {
-                            ranges.push({ start: i, end: text.length });
-                            break;
-                        }
-                        let search = headerEnd + 1;
-                        let closeEnd = text.length;
-                        while (search < text.length) {
-                            const nextNl = text.indexOf('\n', search);
-                            const lineEnd = nextNl >= 0 ? nextNl : text.length;
-                            if (isClosingFenceLine(text.slice(search, lineEnd), fenceChar, len)) {
-                                closeEnd = nextNl >= 0 ? nextNl + 1 : text.length;
-                                break;
-                            }
-                            if (nextNl < 0)
-                                break;
-                            search = nextNl + 1;
-                        }
-                        ranges.push({ start: i, end: closeEnd });
-                        i = closeEnd;
-                        continue;
-                    }
-                }
+        if (i === 0 || text[i - 1] === '\n') {
+            const fenceEnd = matchFencedBlockEnd(text, i);
+            if (fenceEnd >= 0) {
+                ranges.push({ start: i, end: fenceEnd });
+                i = fenceEnd;
+                continue;
             }
         }
         if (text[i] === '`') {
@@ -222,36 +223,45 @@ function isInsideCodeRange(index, ranges) {
 function extractInlineThink(text) {
     if (!text.includes(OPEN_TAG))
         return { reasoning: '', cleanText: text };
-    const ranges = findCodeRanges(text);
     const thinkParts = [];
     let out = '';
-    let pos = 0;
-    let search = 0;
-    while (search < text.length) {
-        const open = text.indexOf(OPEN_TAG, search);
-        if (open < 0)
-            break;
-        if (isInsideCodeRange(open, ranges)) {
-            search = open + OPEN_TAG.length;
+    let plainStart = 0;
+    let i = 0;
+    while (i < text.length) {
+        if (i === 0 || text[i - 1] === '\n') {
+            const fenceEnd = matchFencedBlockEnd(text, i);
+            if (fenceEnd >= 0) {
+                i = fenceEnd;
+                continue;
+            }
+        }
+        if (text[i] === '`') {
+            const tickLen = countRun(text, i, '`');
+            const closeStart = findMatchingBackticks(text, i + tickLen, tickLen);
+            i = closeStart >= 0 ? closeStart + tickLen : i + tickLen;
             continue;
         }
-        const contentStart = open + OPEN_TAG.length;
-        const close = text.indexOf(CLOSE_TAG, contentStart);
-        out += text.slice(pos, open);
-        if (close < 0) {
-            thinkParts.push(text.slice(contentStart));
-            pos = text.length;
-            break;
+        if (text.startsWith(OPEN_TAG, i)) {
+            out += text.slice(plainStart, i);
+            const contentStart = i + OPEN_TAG.length;
+            const close = text.indexOf(CLOSE_TAG, contentStart);
+            if (close < 0) {
+                thinkParts.push(text.slice(contentStart));
+                plainStart = text.length;
+                break;
+            }
+            thinkParts.push(text.slice(contentStart, close));
+            i = close + CLOSE_TAG.length;
+            if (text.startsWith('\r\n', i))
+                i += 2;
+            else if (text[i] === '\n')
+                i += 1;
+            plainStart = i;
+            continue;
         }
-        thinkParts.push(text.slice(contentStart, close));
-        pos = close + CLOSE_TAG.length;
-        if (text.startsWith('\r\n', pos))
-            pos += 2;
-        else if (text[pos] === '\n')
-            pos += 1;
-        search = pos;
+        i += 1;
     }
-    out += text.slice(pos);
+    out += text.slice(plainStart);
     return { reasoning: thinkParts.join(''), cleanText: out };
 }
 /** Create a bounded streaming cursor that extracts `<think>...</think>` while keeping Markdown code spans literal. */

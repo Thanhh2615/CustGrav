@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.normalizeModelVersion = normalizeModelVersion;
+exports.isOpenAIKeepaliveChunk = isOpenAIKeepaliveChunk;
 exports.extractOpenAIUsageMetadata = extractOpenAIUsageMetadata;
 exports.extractOpenAIResponsesUsageMetadata = extractOpenAIResponsesUsageMetadata;
 exports.extractAnthropicUsageMetadata = extractAnthropicUsageMetadata;
@@ -17,6 +18,21 @@ function normalizeModelVersion(value, fallback) {
     if (typeof fallback === 'string' && fallback.trim())
         return fallback.trim();
     return undefined;
+}
+/**
+ * Detects synthetic OpenAI SSE keepalive frames (empty choices and no valid usage)
+ * so streaming translators and telemetry ignore them without overwriting modelVersion.
+ */
+function isOpenAIKeepaliveChunk(chunk) {
+    if (!isRecord(chunk))
+        return false;
+    const id = typeof chunk.id === 'string' ? chunk.id.trim() : '';
+    const model = typeof chunk.model === 'string' ? chunk.model.trim() : '';
+    if (id !== 'chatcmpl-keepalive' && model !== 'keepalive')
+        return false;
+    if (Array.isArray(chunk.choices) && chunk.choices.length > 0)
+        return false;
+    return extractOpenAIUsageMetadata(chunk.usage) === undefined;
 }
 /**
  * Map OpenAI/Ollama usage to Gemini usageMetadata.
@@ -142,6 +158,8 @@ function createStreamTelemetry(format, fallbackModelVersion) {
     return {
         observe(chunk) {
             if (format === 'openai') {
+                if (isOpenAIKeepaliveChunk(chunk))
+                    return;
                 const chunkModel = normalizeModelVersion(chunk.model);
                 if (chunkModel)
                     modelVersion = chunkModel;

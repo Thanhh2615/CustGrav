@@ -1,8 +1,14 @@
 import { ImageSource } from './images';
 import { ToolSchemas } from './utils';
 import { type GeminiUsageMetadata } from '../usageMetadata';
+export type AnthropicCacheTtl = '5m' | '1h';
+export interface AnthropicCacheControl {
+    type: 'ephemeral';
+    ttl?: '1h';
+}
 export interface TranslateRequestOptions {
     skipCacheControl?: boolean;
+    cacheTtl?: AnthropicCacheTtl;
 }
 interface GeminiTool {
     functionDeclarations?: GeminiFunctionDeclaration[];
@@ -21,9 +27,7 @@ interface AnthropicTool {
     name: string;
     description: string;
     input_schema: Record<string, unknown>;
-    cache_control?: {
-        type: 'ephemeral';
-    };
+    cache_control?: AnthropicCacheControl;
 }
 interface GeminiContent {
     role?: string;
@@ -102,16 +106,12 @@ export interface AnthropicContentBlock {
     content?: string | AnthropicContentBlock[];
     is_error?: boolean;
     source?: ImageSource | DocumentSource;
-    cache_control?: {
-        type: 'ephemeral';
-    };
+    cache_control?: AnthropicCacheControl;
 }
 interface AnthropicSystemBlock {
     type: 'text';
     text: string;
-    cache_control?: {
-        type: 'ephemeral';
-    };
+    cache_control?: AnthropicCacheControl;
 }
 export type AnthropicMessageRole = 'user' | 'assistant';
 export interface AnthropicMessage {

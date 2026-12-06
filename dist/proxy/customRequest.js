@@ -34,6 +34,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.deriveOpenAIPromptCacheKey = deriveOpenAIPromptCacheKey;
+exports.parseBodyRetryAfterMs = parseBodyRetryAfterMs;
 exports.getProxyMetrics = getProxyMetrics;
 exports.getProxyUptimeSec = getProxyUptimeSec;
 exports.getCircuitDetails = getCircuitDetails;
@@ -70,8 +71,12 @@ const circuits = new circuitBreaker_1.CircuitBreaker();
 const proxyStartedAt = Date.now();
 const controllers = new Set();
 const COMPAT_OPT_OUT_MAX = 256;
+const MAX_DELAY_MS = 31 * 24 * 60 * 60 * 1000;
 const streamUsageOptOut = new Set();
 const promptCacheKeyOptOut = new Set();
+const anthropicBetaOptOut = new Set();
+const anthropicCacheTtlOptOut = new Set();
+const stopSequencesOptOut = new Set();
 const PROMPT_CACHE_KEY_DOMAIN = 'antigravity-add-model:openai-prompt-cache-key:v1';
 const FALLBACK_FINGERPRINT_CHAR_LIMIT = 16384;
 const MAX_FINGERPRINT_CONTENTS = 16;
@@ -265,12 +270,72 @@ function deriveOpenAIPromptCacheKey(body, apiUrl, externalModelName) {
         .digest();
     return formatUuidV5FromDigest(digest);
 }
-function isUnknownParameterErrorBody(errorBody) {
-    return (/\bprompt_cache_key\b/i.test(errorBody) ||
-        /\b(?:unknown|unrecognized|unsupported|unexpected|extraneous|disallowed|forbidden)\s+(?:parameter|field|argument|property|key|input|keyword)/i.test(errorBody) ||
+function hasUnknownParameterPhrase(errorBody) {
+    return (/\b(?:unknown|unrecognized|unsupported|unexpected|extraneous|disallowed|forbidden)\s+(?:parameter|field|argument|property|key|input|keyword)/i.test(errorBody) ||
         /extra\s+(?:inputs|fields|parameters|properties)\s+(?:are\s+)?not\s+(?:permitted|allowed)/i.test(errorBody) ||
         /additional\s+properties\s+(?:are\s+)?not\s+allowed/i.test(errorBody) ||
         /unrecognized\s+request\s+argument/i.test(errorBody));
+}
+function isUnknownParameterErrorBody(errorBody) {
+    return /\bprompt_cache_key\b/i.test(errorBody) || hasUnknownParameterPhrase(errorBody);
+}
+function isStopParameterUnsupportedError(errorBody) {
+    return /\b(?:stop_sequences|stop)\b/i.test(errorBody) && hasUnknownParameterPhrase(errorBody);
+}
+function parsePositiveSecondsToMs(raw) {
+    if (typeof raw === 'number') {
+        if (!Number.isFinite(raw) || raw <= 0)
+            return 0;
+        return Math.min(MAX_DELAY_MS, Math.ceil(raw * 1000));
+    }
+    if (typeof raw !== 'string')
+        return 0;
+    const trimmed = raw.trim();
+    if (!/^\d+(?:\.\d+)?$/.test(trimmed))
+        return 0;
+    const seconds = Number(trimmed);
+    if (!Number.isFinite(seconds) || seconds <= 0)
+        return 0;
+    return Math.min(MAX_DELAY_MS, Math.ceil(seconds * 1000));
+}
+function extractJsonRetryAfterMs(trimmed) {
+    if (!trimmed.startsWith('{'))
+        return 0;
+    let parsed;
+    try {
+        parsed = JSON.parse(trimmed);
+    }
+    catch {
+        return 0;
+    }
+    if (!isPlainRecord(parsed))
+        return 0;
+    const topLevelMs = parsePositiveSecondsToMs(parsed.retry_after);
+    if (topLevelMs > 0)
+        return topLevelMs;
+    return isPlainRecord(parsed.error) ? parsePositiveSecondsToMs(parsed.error.retry_after) : 0;
+}
+function parseBodyRetryAfterMs(errorBody) {
+    const trimmed = errorBody.trim();
+    if (!trimmed)
+        return 0;
+    const jsonMs = extractJsonRetryAfterMs(trimmed);
+    if (jsonMs > 0)
+        return jsonMs;
+    const resetMatch = /\breset\s+after\s+(\d+(?:\.\d+)?)\s*s\b/i.exec(trimmed);
+    return resetMatch ? parsePositiveSecondsToMs(resetMatch[1]) : 0;
+}
+function resolveUpstreamRetryAfterMs(status, retryAfterHeader, errorBody, decision) {
+    if (decision?.retryAfterMs !== undefined)
+        return decision.retryAfterMs;
+    const firstHeader = Array.isArray(retryAfterHeader) ? retryAfterHeader[0] : retryAfterHeader;
+    if (typeof firstHeader === 'string' && firstHeader.trim().length > 0) {
+        return (0, requestOptions_1.parseRetryAfter)(retryAfterHeader);
+    }
+    if (status === 408 || status === 429 || status >= 500) {
+        return parseBodyRetryAfterMs(errorBody);
+    }
+    return 0;
 }
 const counts = {
     requests: 0,
@@ -303,6 +368,9 @@ function stopCustomRequests() {
     reasoningReplay_1.reasoningReplayCache.clear();
     streamUsageOptOut.clear();
     promptCacheKeyOptOut.clear();
+    anthropicBetaOptOut.clear();
+    anthropicCacheTtlOptOut.clear();
+    stopSequencesOptOut.clear();
 }
 function defaultRpcStatus(httpStatus) {
     if (httpStatus === 400 || httpStatus === 413 || httpStatus === 422)
@@ -640,6 +708,33 @@ function isThinkingRequestModel(model, capabilities = (0, modelUtils_1.detectMod
         (typeof model.thinkingBudget === 'number' && model.thinkingBudget > 0) ||
         (0, modelUtils_1.hasActiveReasoningEffort)(model.reasoningEffort));
 }
+function isPlainRecord(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+function entryHasCacheControlTtl(entry) {
+    if (!isPlainRecord(entry))
+        return false;
+    const cacheControl = entry.cache_control;
+    return isPlainRecord(cacheControl) && cacheControl.ttl === '1h';
+}
+function hasAnthropicCacheControlTtl(payload) {
+    if (entryHasCacheControlTtl(payload))
+        return true;
+    if (Array.isArray(payload.system) && payload.system.some(entryHasCacheControlTtl))
+        return true;
+    if (Array.isArray(payload.tools) && payload.tools.some(entryHasCacheControlTtl))
+        return true;
+    if (Array.isArray(payload.messages)) {
+        for (const message of payload.messages) {
+            if (entryHasCacheControlTtl(message))
+                return true;
+            if (isPlainRecord(message) && Array.isArray(message.content) && message.content.some(entryHasCacheControlTtl)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
 function omitCacheControl(entry) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry))
         return entry;
@@ -739,18 +834,60 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
     let lastTtftMs;
     let fallbackUsed = false;
     const subagentRouted = Boolean(prepared.modelName);
-    const observeReplayCandidate = (candidate, state) => {
-        const parts = candidate?.content?.parts;
-        for (const part of parts || []) {
+    const MAX_REPLAY_TEXT_BOUND = 256 * 1024;
+    const supportsReasoningReplay = (fmt) => fmt === 'openai' || fmt === 'openai-responses' || fmt === 'anthropic';
+    const extractReplayParts = (candidate) => {
+        if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate))
+            return [];
+        const content = Reflect.get(candidate, 'content');
+        if (!content || typeof content !== 'object' || Array.isArray(content))
+            return [];
+        const parts = Reflect.get(content, 'parts');
+        return Array.isArray(parts) ? parts : [];
+    };
+    const observeReplayCandidate = (candidate, state, fmt) => {
+        for (const rawPart of extractReplayParts(candidate)) {
             if (state.overflow)
                 break;
-            if (part.thought === true && typeof part.text === 'string')
-                state.reasoning += part.text;
-            if (part.functionCall)
+            const part = rawPart && typeof rawPart === 'object' && !Array.isArray(rawPart) ? rawPart : undefined;
+            if (fmt === 'anthropic') {
+                (0, reasoningReplay_1.observeSignedThoughtPart)(state.anthropic, rawPart);
+                if (part && Reflect.get(part, 'functionCall'))
+                    state.calls.push(part);
+                if (state.anthropic.overflow || state.calls.length > 128) {
+                    state.overflow = true;
+                    state.anthropic = (0, reasoningReplay_1.createSignedThoughtAccumulator)();
+                    state.calls.length = 0;
+                }
+                continue;
+            }
+            if (!part)
+                continue;
+            const text = Reflect.get(part, 'text');
+            const isThought = Reflect.get(part, 'thought') === true;
+            if (isThought && typeof text === 'string') {
+                state.reasoning += text;
+            }
+            else if (fmt === 'openai-responses' && !state.outputTextOverflow && typeof text === 'string' && text.length > 0) {
+                const chunkBytes = Buffer.byteLength(text, 'utf8');
+                if (state.outputText.length + text.length > MAX_REPLAY_TEXT_BOUND ||
+                    state.outputTextBytes + chunkBytes > MAX_REPLAY_TEXT_BOUND) {
+                    state.outputTextOverflow = true;
+                    state.outputText = '';
+                    state.outputTextBytes = 0;
+                }
+                else {
+                    state.outputText += text;
+                    state.outputTextBytes += chunkBytes;
+                }
+            }
+            if (Reflect.get(part, 'functionCall'))
                 state.calls.push(part);
-            if (state.reasoning.length > 256 * 1024 || state.calls.length > 128) {
+            if (state.reasoning.length > MAX_REPLAY_TEXT_BOUND || state.calls.length > 128) {
                 state.overflow = true;
                 state.reasoning = '';
+                state.outputText = '';
+                state.outputTextBytes = 0;
                 state.calls.length = 0;
             }
         }
@@ -790,17 +927,29 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                 let retriedWithoutStreamOptions = false;
                 let retriedWithoutPromptCacheKey = false;
                 let retriedWithoutAnthropicCacheControl = false;
+                let retriedWithoutAnthropicBeta = false;
+                let retriedWithoutCacheTtl = false;
+                let retriedWithoutStopSequences = false;
                 for (let iter = 0; iter < maxIterations; iter++) {
                     const stateKey = (0, crypto_1.randomUUID)();
-                    const replayState = { reasoning: '', calls: [], overflow: false };
+                    const replayState = {
+                        reasoning: '',
+                        outputText: '',
+                        outputTextBytes: 0,
+                        outputTextOverflow: false,
+                        anthropic: (0, reasoningReplay_1.createSignedThoughtAccumulator)(),
+                        calls: [],
+                        overflow: false,
+                    };
                     let replayEncryptedItems;
                     const writeCandidate = (candidate, outerMeta) => {
                         if (signal.aborted || res.destroyed)
                             throw new Error('Cancelled');
                         prepared.context.modelName = effectiveModel.name;
                         const routed = subagentRouting_1.subagentRouting.rewriteCandidate(candidate, prepared.context, resolveSubagent);
-                        if (currentFormat === 'openai' || currentFormat === 'openai-responses')
-                            observeReplayCandidate(routed, replayState);
+                        if (supportsReasoningReplay(currentFormat)) {
+                            observeReplayCandidate(routed, replayState, currentFormat);
+                        }
                         const candidateObj = routed && typeof routed === 'object' && !Array.isArray(routed)
                             ? { ...routed }
                             : {};
@@ -862,6 +1011,28 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             ? deriveOpenAIPromptCacheKey(originalBody, model.apiUrl, externalName)
                             : undefined;
                         const shouldInjectPromptCacheKey = derivedPromptCacheKey !== undefined;
+                        const hasConfiguredBetaList = format === 'anthropic' &&
+                            Array.isArray(model.anthropicBetas) &&
+                            model.anthropicBetas.some((token) => typeof token === 'string' && token.trim().length > 0);
+                        const modelRequestsAnthropicBeta = format === 'anthropic' && (hasConfiguredBetaList || model.anthropicCacheTtl === '1h');
+                        const skipAnthropicBeta = modelRequestsAnthropicBeta &&
+                            (retriedWithoutAnthropicBeta || hasCompatFieldUnsupported(anthropicBetaOptOut, optOutKey));
+                        const skipAnthropicCacheTtl = format === 'anthropic' &&
+                            model.anthropicCacheTtl === '1h' &&
+                            (retriedWithoutCacheTtl || hasCompatFieldUnsupported(anthropicCacheTtlOptOut, optOutKey));
+                        const suppressAutoCacheTtlBeta = skipAnthropicCacheTtl || retriedWithoutAnthropicCacheControl;
+                        const effectiveCacheTtl = format === 'anthropic' &&
+                            model.anthropicCacheTtl === '1h' &&
+                            !skipAnthropicCacheTtl &&
+                            !skipAnthropicBeta
+                            ? '1h'
+                            : undefined;
+                        const hasAutoOrConfiguredAnthropicBeta = format === 'anthropic' &&
+                            !skipAnthropicBeta &&
+                            (hasConfiguredBetaList || (model.anthropicCacheTtl === '1h' && !suppressAutoCacheTtlBeta));
+                        let sentConfiguredAnthropicBeta = false;
+                        let sentAnthropicCacheTtl = false;
+                        let sentStopSequences = false;
                         if (cloudCode) {
                             const identity = nonBlankString(originalBody.sessionId) ??
                                 nonBlankString(originalBody.conversationId) ??
@@ -897,7 +1068,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 : callerMaxOutput ?? configuredOrDefaultMax;
                             // The IDE can omit thought parts when replaying completed tool calls.
                             // Recover only this conversation/provider's matching turn before budgeting.
-                            let history = format === 'openai' || format === 'openai-responses'
+                            let history = supportsReasoningReplay(format)
                                 ? reasoningReplay_1.reasoningReplayCache.restore(originalBody, model)
                                 : originalBody;
                             if (format === 'openai-responses') {
@@ -915,9 +1086,30 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 : (0, images_1.omitUnsupportedToolImages)(prompted, capabilities.supportsImages);
                             const body = (0, requestOptions_1.trimContext)(guardedBody, model.contextWindow, outputBudget);
                             const effectiveBudgetModel = outputBudget ? { ...model, maxOutputTokens: outputBudget } : model;
-                            payload = (0, requestOptions_1.applyRequestOptions)(registry.translateRequest(model.provider, body, externalName, format, stateKey, retriedWithoutAnthropicCacheControl ? { skipCacheControl: true } : undefined), effectiveBudgetModel, format, isStream, compactionEffort, { includeStreamUsage: shouldInjectStreamUsage, promptCacheKey: derivedPromptCacheKey });
+                            const translateOptions = format === 'anthropic' && (retriedWithoutAnthropicCacheControl || effectiveCacheTtl)
+                                ? {
+                                    ...(retriedWithoutAnthropicCacheControl ? { skipCacheControl: true } : {}),
+                                    ...(effectiveCacheTtl ? { cacheTtl: effectiveCacheTtl } : {}),
+                                }
+                                : undefined;
+                            payload = (0, requestOptions_1.applyRequestOptions)(registry.translateRequest(model.provider, body, externalName, format, stateKey, translateOptions), effectiveBudgetModel, format, isStream, compactionEffort, { includeStreamUsage: shouldInjectStreamUsage, promptCacheKey: derivedPromptCacheKey });
                             if (format === 'anthropic' && retriedWithoutAnthropicCacheControl) {
                                 payload = stripAnthropicCacheControl(payload);
+                            }
+                            sentAnthropicCacheTtl =
+                                format === 'anthropic' && effectiveCacheTtl === '1h' && hasAnthropicCacheControlTtl(payload);
+                            if (format === 'anthropic' || format === 'openai') {
+                                const stopField = format === 'anthropic' ? 'stop_sequences' : 'stop';
+                                if (payload[stopField] !== undefined) {
+                                    if (retriedWithoutStopSequences || hasCompatFieldUnsupported(stopSequencesOptOut, optOutKey)) {
+                                        const withoutStop = { ...payload };
+                                        delete withoutStop[stopField];
+                                        payload = withoutStop;
+                                    }
+                                    else {
+                                        sentStopSequences = true;
+                                    }
+                                }
                             }
                             if (format === 'google') {
                                 payload = (0, thoughtSignatureSanitizer_1.sanitizeGoogleRequestObject)(payload).value;
@@ -928,7 +1120,31 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             url = new URL(target);
                             if (!['http:', 'https:'].includes(url.protocol))
                                 throw new Error('Unsupported endpoint protocol');
-                            headers = registry.getProviderHeaders(model.provider, cloudCode ? '' : model.apiKey, format, model.apiUrl);
+                            const customHeaders = model.customHeaders || {};
+                            for (const [key, value] of Object.entries(customHeaders)) {
+                                if (/^(host|content-length|connection|transfer-encoding)$/i.test(key))
+                                    throw new Error('Reserved HTTP header');
+                                if (cloudCode && /^authorization$/i.test(key))
+                                    throw new Error('Google pool authorization comes from the selected account');
+                                http.validateHeaderName(key);
+                                http.validateHeaderValue(key, value);
+                            }
+                            headers = registry.getProviderHeaders(model.provider, cloudCode ? '' : model.apiKey, format, model.apiUrl, modelRequestsAnthropicBeta
+                                ? {
+                                    anthropicBetas: model.anthropicBetas,
+                                    anthropicCacheTtl: model.anthropicCacheTtl,
+                                    skipAnthropicBeta,
+                                    skipAnthropicCacheTtl: suppressAutoCacheTtlBeta,
+                                    existingHeaders: customHeaders,
+                                }
+                                : undefined);
+                            if (headers['anthropic-beta'] !== undefined) {
+                                http.validateHeaderValue('anthropic-beta', headers['anthropic-beta']);
+                            }
+                            sentConfiguredAnthropicBeta =
+                                hasAutoOrConfiguredAnthropicBeta &&
+                                    typeof headers['anthropic-beta'] === 'string' &&
+                                    headers['anthropic-beta'].length > 0;
                             if (accountLease) {
                                 url = new URL((0, googleAccounts_1.googleAccountEndpoint)(accountLease.account, model.apiUrl));
                                 if (accountLease.account.authMode === 'antigravity' && !accountLease.account.project)
@@ -958,14 +1174,14 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                     headers['x-antigravity-conversation-id'] = (0, crypto_1.createHash)('sha256').update(identity).digest('hex');
                                 }
                             }
-                            for (const [key, value] of Object.entries(model.customHeaders || {})) {
-                                if (/^(host|content-length|connection|transfer-encoding)$/i.test(key))
-                                    throw new Error('Reserved HTTP header');
-                                if (cloudCode && /^authorization$/i.test(key))
-                                    throw new Error('Google pool authorization comes from the selected account');
-                                http.validateHeaderName(key);
-                                http.validateHeaderValue(key, value);
+                            for (const [key, value] of Object.entries(customHeaders)) {
                                 const lowerKey = key.toLowerCase();
+                                if (lowerKey === 'anthropic-beta' &&
+                                    (sentConfiguredAnthropicBeta ||
+                                        skipAnthropicBeta ||
+                                        (modelRequestsAnthropicBeta && suppressAutoCacheTtlBeta))) {
+                                    continue;
+                                }
                                 for (const existingKey of Object.keys(headers)) {
                                     if (existingKey.toLowerCase() === lowerKey)
                                         delete headers[existingKey];
@@ -1014,12 +1230,50 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 isContextOverflowText([...errorFields.texts, errorFields.rawText].join(' '), errorFields.safeIdentifiers);
                             if (format === 'anthropic' &&
                                 status === 400 &&
-                                !retriedWithoutAnthropicCacheControl &&
+                                !res.headersSent &&
+                                !upstreamOutput &&
+                                !isOverflowError) {
+                                const mentionsExtendedCacheTtlBeta = errorBody
+                                    .toLowerCase()
+                                    .includes(registry.ANTHROPIC_EXTENDED_CACHE_TTL_BETA.toLowerCase());
+                                const mentionsCacheControlTtl = /\bcache_control(?:\.[a-z0-9_]+)*\.ttl\b/i.test(errorBody);
+                                if (sentAnthropicCacheTtl &&
+                                    !retriedWithoutCacheTtl &&
+                                    (mentionsExtendedCacheTtlBeta || mentionsCacheControlTtl)) {
+                                    retriedWithoutCacheTtl = true;
+                                    upstream.destroy();
+                                    iter -= 1;
+                                    continue;
+                                }
+                                if (sentConfiguredAnthropicBeta &&
+                                    !retriedWithoutAnthropicBeta &&
+                                    /\banthropic-beta\b/i.test(errorBody)) {
+                                    retriedWithoutAnthropicBeta = true;
+                                    upstream.destroy();
+                                    iter -= 1;
+                                    continue;
+                                }
+                                if (sentAnthropicCacheTtl && !retriedWithoutCacheTtl && /\bttl\b/i.test(errorBody)) {
+                                    retriedWithoutCacheTtl = true;
+                                    upstream.destroy();
+                                    iter -= 1;
+                                    continue;
+                                }
+                                if (!retriedWithoutAnthropicCacheControl && /\bcache_control\b/i.test(errorBody)) {
+                                    retriedWithoutAnthropicCacheControl = true;
+                                    upstream.destroy();
+                                    iter -= 1;
+                                    continue;
+                                }
+                            }
+                            if ((status === 400 || status === 422) &&
+                                sentStopSequences &&
+                                !retriedWithoutStopSequences &&
                                 !res.headersSent &&
                                 !upstreamOutput &&
                                 !isOverflowError &&
-                                /\bcache_control\b/i.test(errorBody)) {
-                                retriedWithoutAnthropicCacheControl = true;
+                                isStopParameterUnsupportedError(errorBody)) {
+                                retriedWithoutStopSequences = true;
                                 upstream.destroy();
                                 iter -= 1;
                                 continue;
@@ -1031,8 +1285,15 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 !isOverflowError) {
                                 const mentionsStreamOptions = /\bstream_options\b|include_usage/i.test(errorBody);
                                 const mentionsPromptCacheKey = /\bprompt_cache_key\b/i.test(errorBody);
+                                const repeatedStopRejection = retriedWithoutStopSequences &&
+                                    !mentionsStreamOptions &&
+                                    !mentionsPromptCacheKey &&
+                                    isStopParameterUnsupportedError(errorBody);
                                 let strippedCompatField = false;
-                                if (shouldInjectPromptCacheKey && mentionsPromptCacheKey && !mentionsStreamOptions) {
+                                if (repeatedStopRejection) {
+                                    strippedCompatField = false;
+                                }
+                                else if (shouldInjectPromptCacheKey && mentionsPromptCacheKey && !mentionsStreamOptions) {
                                     retriedWithoutPromptCacheKey = true;
                                     strippedCompatField = true;
                                 }
@@ -1061,7 +1322,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             const decision = cloudCode && (0, googlePoolFailover_1.isGoogleQuotaFailure)(status, errorBody)
                                 ? (0, googlePoolPolicy_1.classifyGoogleRateLimit)(errorBody, upstream.headers['retry-after'])
                                 : undefined;
-                            const retryAfter = decision?.retryAfterMs ?? (0, requestOptions_1.parseRetryAfter)(upstream.headers['retry-after']);
+                            const retryAfter = resolveUpstreamRetryAfterMs(status, upstream.headers['retry-after'], errorBody, decision);
                             upstream.destroy();
                             throw classifyUpstreamFailure(status, errorBody, {
                                 cloudCode,
@@ -1075,6 +1336,15 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         }
                         if (retriedWithoutPromptCacheKey) {
                             markCompatFieldUnsupported(promptCacheKeyOptOut, optOutKey);
+                        }
+                        if (retriedWithoutAnthropicBeta) {
+                            markCompatFieldUnsupported(anthropicBetaOptOut, optOutKey);
+                        }
+                        if (retriedWithoutCacheTtl) {
+                            markCompatFieldUnsupported(anthropicCacheTtlOptOut, optOutKey);
+                        }
+                        if (retriedWithoutStopSequences) {
+                            markCompatFieldUnsupported(stopSequencesOptOut, optOutKey);
                         }
                         const createUpstreamError = (message, errStatus, retryable, retryAfter, mayFallback) => new UpstreamError(message, errStatus, retryable, retryAfter, mayFallback);
                         const decoded = (0, streamPipeline_1.openDecodedStream)(upstream, createUpstreamError);
@@ -1107,7 +1377,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             diagnostic,
                             envelope,
                             writeCandidate,
-                            observeReplayCandidate: (candidate) => observeReplayCandidate(candidate, replayState),
+                            observeReplayCandidate: (candidate) => observeReplayCandidate(candidate, replayState, format),
                             createUpstreamError,
                             classifyUpstreamFailure,
                             onUpstreamOutput: () => {
@@ -1129,10 +1399,22 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         }
                         // Do not retain partial, failed, cancelled, or retried output. This cache
                         // outlives the per-attempt translator state, but never the proxy service.
-                        if ((format === 'openai' || format === 'openai-responses') &&
-                            !replayState.overflow &&
-                            !signal.aborted)
-                            reasoningReplay_1.reasoningReplayCache.record(originalBody, model, [{ text: replayState.reasoning, thought: true }, ...replayState.calls], replayEncryptedItems);
+                        if (supportsReasoningReplay(format) && !replayState.overflow && !signal.aborted) {
+                            if (format === 'anthropic') {
+                                const signedParts = (0, reasoningReplay_1.finalizeSignedThoughtAccumulator)(replayState.anthropic);
+                                if (signedParts !== null) {
+                                    reasoningReplay_1.reasoningReplayCache.record(originalBody, model, [...signedParts, ...replayState.calls]);
+                                }
+                            }
+                            else if (format === 'openai-responses' && replayState.calls.length === 0) {
+                                if (!replayState.outputTextOverflow && replayState.outputText.trim().length > 0) {
+                                    reasoningReplay_1.reasoningReplayCache.record(originalBody, model, [{ text: replayState.outputText }], replayEncryptedItems);
+                                }
+                            }
+                            else {
+                                reasoningReplay_1.reasoningReplayCache.record(originalBody, model, [{ text: replayState.reasoning, thought: true }, ...replayState.calls], replayEncryptedItems);
+                            }
+                        }
                         circuits.succeed(circuitKey, permit.token);
                         circuitResolved = true;
                         completed = true;

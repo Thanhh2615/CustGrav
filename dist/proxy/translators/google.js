@@ -73,6 +73,7 @@ function mapGoogleChunkToGemini(chunk, _modelName) {
         ...(candidate.groundingMetadata !== undefined ? { groundingMetadata: candidate.groundingMetadata } : {}),
         ...(candidate.citationMetadata !== undefined ? { citationMetadata: candidate.citationMetadata } : {}),
         ...(candidate.urlContextMetadata !== undefined ? { urlContextMetadata: candidate.urlContextMetadata } : {}),
+        ...(candidate.continuationToken !== undefined ? { continuationToken: candidate.continuationToken } : {}),
     };
     // Check if there's actual content or metadata to emit
     const parts = candidate.content?.parts;

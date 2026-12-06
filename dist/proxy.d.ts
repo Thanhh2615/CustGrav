@@ -42,6 +42,9 @@ export interface CustomModel {
     gateway?: boolean;
     supportsVision?: boolean;
     supportsThinking?: boolean;
+    supportsPdf?: boolean;
+    anthropicBetas?: string[];
+    anthropicCacheTtl?: '5m' | '1h';
     googleProject?: string;
     googleAccounts?: import('./googleAccounts').GoogleAccount[];
     googlePool?: import('./googleAccounts').GooglePoolOptions;
