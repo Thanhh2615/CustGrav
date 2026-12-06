@@ -497,7 +497,7 @@ function buildToolFunctionCallPart(id, name, rawArgs, modelName, toolSchemas) {
 }
 function mapAnthropicToGemini(anthRes, modelName, toolSchemas) {
     const contentBlocks = anthRes.content || [];
-    const hasNativeThinking = contentBlocks.some((block) => block.type === 'thinking');
+    const hasNativeThinking = contentBlocks.some((block) => block.type === 'thinking' || block.type === 'redacted_thinking');
     const parts = [];
     const functionCalls = [];
     for (const block of contentBlocks) {
@@ -686,12 +686,16 @@ function mapAnthropicChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
                 streamState.initialInputBlocks.add(idx);
             return null;
         }
-        if (block?.type === 'redacted_thinking' && typeof block.data === 'string' && block.data) {
-            return {
-                content: { parts: [{ thought: true, redactedThinking: block.data }], role: 'model' },
-                finishReason: 'OTHER',
-                index: 0,
-            };
+        if (block?.type === 'redacted_thinking') {
+            streamState.sawNativeThinking = true;
+            if (typeof block.data === 'string' && block.data) {
+                return {
+                    content: { parts: [{ thought: true, redactedThinking: block.data }], role: 'model' },
+                    finishReason: 'OTHER',
+                    index: 0,
+                };
+            }
+            return null;
         }
         if (block?.type === 'thinking') {
             streamState.sawNativeThinking = true;

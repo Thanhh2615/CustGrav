@@ -1677,6 +1677,58 @@ describe('Anthropic thinking and tool_choice compatibility', () => {
       mapAnthropicChunkToGemini({ type: 'message_stop' }, 'claude-opus-4-6', sk);
     });
 
+    it('leaves literal <think> untouched in JSON and SSE responses when only redacted_thinking blocks are present', () => {
+      const redactedJson = mapAnthropicToGemini(
+        {
+          content: [
+            { type: 'redacted_thinking', data: 'opaque_redacted' },
+            { type: 'text', text: '<think>literal</think>answer' },
+          ],
+          stop_reason: 'end_turn',
+        },
+        'claude-opus-4-6',
+      );
+      expect(redactedJson.candidates[0].content.parts).toEqual([
+        { thought: true, redactedThinking: 'opaque_redacted' },
+        { text: '<think>literal</think>answer' },
+      ]);
+
+      const skData = 'b2-redacted-thinking-suppresses-inline';
+      const redactedStart = mapAnthropicChunkToGemini(
+        { type: 'content_block_start', index: 0, content_block: { type: 'redacted_thinking', data: 'opaque_sse' } },
+        'claude-opus-4-6',
+        skData,
+      );
+      expect(redactedStart?.content.parts).toEqual([{ thought: true, redactedThinking: 'opaque_sse' }]);
+      expect(mapAnthropicChunkToGemini({ type: 'content_block_stop', index: 0 }, 'claude-opus-4-6', skData)).toBeNull();
+      const textAfterRedacted = mapAnthropicChunkToGemini(
+        { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: '<think>literal</think>answer' } },
+        'claude-opus-4-6',
+        skData,
+      );
+      expect(textAfterRedacted?.content.parts).toEqual([{ text: '<think>literal</think>answer' }]);
+      mapAnthropicChunkToGemini({ type: 'message_stop' }, 'claude-opus-4-6', skData);
+
+      const skEmpty = 'b2-empty-redacted-thinking-suppresses-inline';
+      expect(
+        mapAnthropicChunkToGemini(
+          { type: 'content_block_start', index: 0, content_block: { type: 'redacted_thinking', data: '' } },
+          'claude-opus-4-6',
+          skEmpty,
+        ),
+      ).toBeNull();
+      expect(
+        mapAnthropicChunkToGemini({ type: 'content_block_stop', index: 0 }, 'claude-opus-4-6', skEmpty),
+      ).toBeNull();
+      const textAfterEmptyRedacted = mapAnthropicChunkToGemini(
+        { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: '<think>literal</think>answer' } },
+        'claude-opus-4-6',
+        skEmpty,
+      );
+      expect(textAfterEmptyRedacted?.content.parts).toEqual([{ text: '<think>literal</think>answer' }]);
+      mapAnthropicChunkToGemini({ type: 'message_stop' }, 'claude-opus-4-6', skEmpty);
+    });
+
     it('exposes reusable inlineThink helpers with bounded streaming hold and unmatched-backtick recovery', () => {
       const sample = '```ts\n<think>fence</think>\n```\n`inline` plain';
       const ranges = findCodeRanges(sample);
