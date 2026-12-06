@@ -15,7 +15,7 @@ const SYNTHETIC_THOUGHT_SIGNATURE_PREFIXES = ['agym-sig-', 'byom-sig-', 'thought
 const NO_THINK_PREFIX_PATTERN = /^no-?think\//i;
 const ADAPTIVE_ANTHROPIC_PATTERN =
   /(?:^|[/.])(?:(?:claude-)?(?:opus|sonnet|haiku|fable)-|claude-)(?:4[.-][6-9]|[5-9])(?=$|[^0-9])/i;
-const DATA_URL_BASE64_PATTERN = /^data:([^;,]+)(?:;[^,]*)*;base64,([\s\S]+)$/i;
+const DATA_URL_BASE64_PATTERN = /^data:([^;,]+)(?:;[^;,]*)*;base64,([\s\S]+)$/i;
 const OVERFLOW_ERROR_PATTERN = /context[_ ]length|prompt is too long|too many tokens/i;
 
 const LEGACY_EFFORT_BUDGETS: Readonly<Record<string, number>> = {

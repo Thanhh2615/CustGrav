@@ -853,3 +853,36 @@ test('D4-16: stream() preserves static system param alongside mid-conversation d
     },
   ]);
 });
+
+test('D4-17: DATA_URL_BASE64_PATTERN avoids ReDoS on repeated semicolons and parses multi-param PDF data URLs', () => {
+  const adapter = new InspectableAnthropicAdapter('https://api.anthropic.com/v1', 'k');
+  const pathological = `data:image/png${';'.repeat(200)}notbase64`;
+  const startMs = Date.now();
+  const dropped = adapter.inspectConvertMessages([
+    {
+      role: 'user',
+      content: [
+        { type: 'image_url', image_url: { url: pathological } },
+        { type: 'text', text: 'after' },
+      ],
+    },
+  ]);
+  const elapsedMs = Date.now() - startMs;
+  assert.ok(elapsedMs < 200, `expected linear-time parse, took ${elapsedMs}ms`);
+  assert.deepEqual(dropped, [{ role: 'user', content: [{ type: 'text', text: 'after' }] }]);
+
+  const multiParamPdf = adapter.inspectConvertMessages([
+    {
+      role: 'user',
+      content: [
+        { type: 'image_url', image_url: { url: 'data:application/pdf;charset=utf-8;name=a.pdf;base64,JVBERi0=' } },
+      ],
+    },
+  ]);
+  assert.deepEqual(multiParamPdf, [
+    {
+      role: 'user',
+      content: [{ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0=' } }],
+    },
+  ]);
+});
