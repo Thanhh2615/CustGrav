@@ -742,6 +742,17 @@ describe('running-process guard and non-fatal staging cleanup', () => {
     await deploy({ resources: f.resources, restore: true }, noRunningProcesses);
     expect(fingerprint(f.resources)).toEqual(original);
     expectNoRestoreData(f.resources);
+
+    // Concurrent reclaimer guard: if another live deploy holds deploy.lock.reclaiming,
+    // a second deploy must refuse with DEPLOY_LOCKED without disturbing deploy.lock.
+    put(lockPath, 'pid=99999999\n');
+    const reclaimGuardPath = `${lockPath}.reclaiming`;
+    put(reclaimGuardPath, `pid=${process.pid}\ntoken=active-reclaimer\n`);
+    await expect(deploy(f, noRunningProcesses)).rejects.toThrow('DEPLOY_LOCKED');
+    expect(fs.existsSync(lockPath)).toBe(true);
+    expect(fs.existsSync(reclaimGuardPath)).toBe(true);
+    fs.unlinkSync(reclaimGuardPath);
+    fs.unlinkSync(lockPath);
   });
 });
 
@@ -799,6 +810,11 @@ describe('preload bundle sandbox and orphan-file invariants', () => {
       "void import('./types');",
       "declare const contextBridge: Record<string, unknown>; (contextBridge['exposeInMainWorld'] as () => void)();",
       "export function shadowedRequire(require: (id: string) => unknown) { return require('electron'); }",
+      "void (globalThis as unknown as { require: (id: string) => unknown }).require('fs');",
+      "const k = 'require'; void (globalThis as unknown as Record<string, (id: string) => unknown>)[k]('fs');",
+      "const k = 'exposeInMainWorld'; declare const contextBridge: Record<string, () => void>; contextBridge[k]();",
+      "export function dynCall(obj: Record<string, (id: string) => unknown>, key: string) { return obj[key]('fs'); }",
+      "const k = 'require'; const { [k]: hiddenReq } = globalThis as unknown as Record<string, unknown>; void hiddenReq;",
     ];
     for (const snippet of forbiddenSnippets) {
       expect(() =>
@@ -824,6 +840,11 @@ describe('preload bundle sandbox and orphan-file invariants', () => {
       "const r = require; r('fs');",
       "(require)('fs');",
       "const { exposeInMainWorld } = require('electron').contextBridge; exposeInMainWorld('evil', {});",
+      "globalThis.require('fs');",
+      "const k = 'req' + 'uire'; globalThis[k]('fs');",
+      "const k = 'exposeInMainWorld'; require('electron').contextBridge[k]('evil', {});",
+      "function bypass(o, k) { return o[k]('fs'); } bypass(globalThis, 'req' + 'uire');",
+      "const key = 'require'; const { [key]: fn } = globalThis; fn('fs');",
     ];
     for (const bad of badBundles) {
       const buildFiles: Record<string, string> = {

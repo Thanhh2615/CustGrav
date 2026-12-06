@@ -2882,6 +2882,85 @@ describe('Google fleet and native picker search', () => {
     });
   });
 
+  it('fails closed on ambiguous #N gaps without native IDs and attaches strictly to confirmed catalogDisplayName when provided', async () => {
+    const customGap = {
+      ...model,
+      name: 'models/custom',
+      displayName: 'Model',
+      provider: 'anthropic',
+      apiFormat: 'anthropic',
+      externalModelName: 'claude-opus-4-5',
+      reasoningEffort: 'high',
+    };
+    const f = await fixture(
+      `<button type="button" data-testid="model-selector-trigger" data-model-label="Model (custom #3)">
+         <span>Model (custom #3)</span>
+       </button>
+       <section id="settings"><h2>Models &amp; Usage</h2></section>`,
+      [customGap],
+    );
+    await settle();
+
+    // Case 1: Unlabeled menu with native #3 + catalog-assigned #2 gap -> must NOT misattach controls to native #3.
+    const menu = f.document.createElement('div');
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('data-state', 'open');
+    menu.innerHTML = `
+      <div>Model</div>
+      <div role="menuitem" class="flex items-center"><span>Model</span></div>
+      <div role="menuitem" class="flex items-center"><span>Model (custom)</span></div>
+      <div role="menuitem" class="flex items-center"><span>Model (custom #2)</span></div>
+      <div role="menuitem" class="flex items-center"><span>Model (custom #3)</span></div>
+      <div role="menuitem">View Usage</div>
+    `;
+    f.document.body.append(menu);
+    await settle();
+
+    const rows = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    const row2 = rows.find((r) => r.querySelector('span')?.textContent?.trim() === 'Model (custom #2)')!;
+    const row3 = rows.find((r) => r.querySelector('span')?.textContent?.trim() === 'Model (custom #3)')!;
+    expect(row3.querySelector('.agy-reasoning-control')).toBeNull();
+    expect(row2.querySelector('.agy-reasoning-control')).toBeNull();
+    const trigger = f.document.querySelector<HTMLElement>('[data-testid="model-selector-trigger"]')!;
+    expect(trigger.querySelector('.agy-trigger-effort')).toBeNull();
+
+    // Case 2: When confirmed catalogDisplayName is known ('Model (custom #2)'), controls attach strictly to #2.
+    const f2 = await fixture(
+      `<button type="button" data-testid="model-selector-trigger" data-model-label="Model (custom #3)">
+         <span>Model (custom #3)</span>
+       </button>
+       <section id="settings"><h2>Models &amp; Usage</h2></section>`,
+      [{ ...customGap, catalogDisplayName: 'Model (custom #2)' } as typeof customGap],
+    );
+    await settle();
+    const menu2 = f2.document.createElement('div');
+    menu2.setAttribute('role', 'menu');
+    menu2.setAttribute('data-state', 'open');
+    menu2.innerHTML = `
+      <div>Model</div>
+      <div role="menuitem" class="flex items-center"><span>Model</span></div>
+      <div role="menuitem" class="flex items-center"><span>Model (custom)</span></div>
+      <div role="menuitem" class="flex items-center"><span>Model (custom #2)</span></div>
+      <div role="menuitem" class="flex items-center"><span>Model (custom #3)</span></div>
+      <div role="menuitem">View Usage</div>
+    `;
+    f2.document.body.append(menu2);
+    const trigger2 = f2.document.querySelector<HTMLElement>('[data-testid="model-selector-trigger"]')!;
+    await vi.waitFor(() => {
+      const rows2 = [...menu2.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+      const confirmedRow2 = rows2.find((r) => r.querySelector('span')?.textContent?.trim() === 'Model (custom #2)')!;
+      const nativeRow3 = rows2.find((r) => r.querySelector('span')?.textContent?.trim() === 'Model (custom #3)')!;
+      expect(confirmedRow2.querySelector('.agy-reasoning-value')?.textContent).toBe('High');
+      expect(nativeRow3.querySelector('.agy-reasoning-control')).toBeNull();
+      expect(trigger2.querySelector('.agy-trigger-effort')).toBeNull();
+    });
+    trigger2.setAttribute('data-model-label', 'Model (custom #2)');
+    trigger2.querySelector('span')!.textContent = 'Model (custom #2)';
+    await vi.waitFor(() => {
+      expect(trigger2.querySelector('.agy-trigger-effort')?.textContent).toBe(' High');
+    });
+  });
+
   it('does not overwrite full customModelsCache with stripped pickerModels on cold save and refreshes on stale-target error', async () => {
     const richModel = {
       ...model,

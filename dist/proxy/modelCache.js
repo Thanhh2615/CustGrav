@@ -33,6 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.captureFileFingerprint = captureFileFingerprint;
 exports.getCachedModelsWithMeta = getCachedModelsWithMeta;
 exports.getCachedModels = getCachedModels;
 exports.invalidateCustomModelsCache = invalidateCustomModelsCache;
@@ -61,13 +62,21 @@ function extractFingerprint(stat) {
         ino: stat.ino,
     };
 }
+function captureFileFingerprint(filename) {
+    const stat = safeStat(filename);
+    return stat ? extractFingerprint(stat) : undefined;
+}
 function fingerprintMatches(stored, current) {
     return (stored.mtimeMs === current.mtimeMs &&
         stored.ctimeMs === current.ctimeMs &&
         stored.size === current.size &&
         stored.ino === current.ino);
 }
-/** Cache parsed models alongside load metadata by post-loader stat fingerprint. */
+/**
+ * Cache parsed models alongside load metadata by verified file stat fingerprint.
+ * Read-only loads only cache when beforeStat === afterStat so an external writer replacing
+ * the file mid-read can never poison the cache with stale data under the new fingerprint.
+ */
 function getCachedModelsWithMeta(filename, includeDisabled, encryptionAvailable, loader) {
     const key = cacheKey(filename, includeDisabled, encryptionAvailable);
     const beforeStat = safeStat(filename);
@@ -81,9 +90,15 @@ function getCachedModelsWithMeta(filename, includeDisabled, encryptionAvailable,
     }
     misses += 1;
     const loaded = loader();
-    // Capture stat AFTER loader() so any in-loader migration write does not immediately self-invalidate.
     const afterStat = safeStat(filename);
-    if (afterStat) {
+    const canCacheSelfWrite = loaded.fileMutated === true &&
+        afterStat !== undefined &&
+        (!loaded.writtenFingerprint || fingerprintMatches(loaded.writtenFingerprint, afterStat));
+    const canCacheReadOnly = loaded.fileMutated !== true &&
+        beforeStat !== undefined &&
+        afterStat !== undefined &&
+        fingerprintMatches(extractFingerprint(beforeStat), afterStat);
+    if (afterStat && (canCacheSelfWrite || canCacheReadOnly)) {
         cache.set(key, {
             fingerprint: extractFingerprint(afterStat),
             models: [...loaded.models],

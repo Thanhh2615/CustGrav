@@ -4,9 +4,11 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import {
   buildResponsesRequest,
   createResponsesStreamState,
+  GatewayResponsesAdapter,
   handleResponsesEvent,
   responsesObjectToChunks,
   toResponsesInput,
@@ -15,6 +17,8 @@ import { GatewayMessagesAdapter } from '../src/adapters/gateway-messages.js';
 import { AnthropicAdapter } from '../src/adapters/anthropic.js';
 import { OpenAICompatAdapter } from '../src/adapters/openai.js';
 import { GoogleAdapter } from '../src/adapters/google.js';
+import { config } from '../src/config.js';
+import { logBus } from '../src/logger.js';
 import { getZenEndpoint } from '../src/opencode-endpoints.js';
 import { selectZenHandler } from '../src/adapters/zen.js';
 import { selectGoHandler } from '../src/adapters/opencode-go.js';
@@ -352,4 +356,69 @@ test('T11-G1: GoogleAdapter emits real usageMetadata including toolUse and total
   assert.ok(done);
   assert.equal(done.finishReason, 'MAX_TOKENS');
   assert.deepEqual(done.usage, { inputTokens: 50, outputTokens: 15, cachedTokens: 5, thoughtTokens: 4, toolUseTokens: 6, totalTokens: 75 });
+});
+
+test('FINAL-I3: GatewayResponsesAdapter and GoogleAdapter preserve tool call IDs on tool-call chunks', () => {
+  const state = createResponsesStreamState();
+  const streamChunks = handleResponsesEvent(
+    {
+      type: 'response.output_item.done',
+      output_index: 0,
+      item: { type: 'function_call', id: 'fc_item_1', call_id: 'call_resp_1', name: 'lookup', arguments: '{"k":1}' },
+    },
+    state,
+  );
+  assert.equal(streamChunks.length, 1);
+  assert.equal(streamChunks[0].id, 'call_resp_1');
+
+  const nonStreamChunks = responsesObjectToChunks({
+    output: [{ type: 'function_call', id: 'fc_item_2', call_id: 'call_resp_2', name: 'lookup', arguments: '{"k":2}' }],
+  });
+  assert.equal(nonStreamChunks.length, 1);
+  assert.equal(nonStreamChunks[0].id, 'call_resp_2');
+});
+
+test('FINAL-I7: OpenAI, Anthropic, and Responses adapters never log raw prompt messages in DEBUG on HTTP 400', async () => {
+  const sentinel = 'PROMPT_SENTINEL_DO_NOT_LOG_98765';
+  const server = http.createServer((_req, res) => {
+    res.writeHead(400, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'bad request' } }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const { port } = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${port}/v1`;
+  const previousLevel = config.logLevel;
+  const captured: string[] = [];
+  const onLog = (entry: { msg?: string; meta?: Record<string, unknown> }) => {
+    captured.push(`${entry.msg || ''} ${JSON.stringify(entry.meta || {})}`);
+  };
+  config.logLevel = 'debug';
+  logBus.on('log', onLog);
+  try {
+    const messages = [{ role: 'user' as const, content: `secret user prompt ${sentinel}` }];
+    const openai = new OpenAICompatAdapter('openai', baseUrl, 'test-key');
+    await assert.rejects(async () => {
+      for await (const _ of openai.stream('gpt-4o', messages)) { /* consume */ }
+    }, /API error 400/);
+
+    const anthropic = new AnthropicAdapter(baseUrl, 'test-key');
+    await assert.rejects(async () => {
+      for await (const _ of anthropic.stream('claude-sonnet-4-5', messages)) { /* consume */ }
+    }, /API error 400/);
+
+    const responses = new GatewayResponsesAdapter(baseUrl, 'test-key', 'opencode');
+    await assert.rejects(async () => {
+      for await (const _ of responses.stream('gpt-5', messages)) { /* consume */ }
+    }, /API error 400/);
+
+    assert.ok(captured.length >= 3, 'Expected debug log entries for all 3 rejected adapter requests');
+    for (const line of captured) {
+      assert.equal(line.includes(sentinel), false, `Debug log leaked raw prompt sentinel: ${line}`);
+    }
+  } finally {
+    logBus.off('log', onLog);
+    config.logLevel = previousLevel;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

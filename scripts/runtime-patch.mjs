@@ -411,9 +411,70 @@ function patchLanguageServer(bytes, readVendorFile) {
   return applyEdits(file, source, edits);
 }
 
-function staticPropertyText(node) {
-  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+const PRIVILEGED_SANDBOX_ROOTS = new Set([
+  'globalThis',
+  'window',
+  'self',
+  'global',
+  'module',
+  'exports',
+  'process',
+  'contextBridge',
+  'electron',
+  '__electron',
+]);
+
+function unwrapExpression(node) {
+  let current = node;
+  while (
+    current &&
+    (ts.isParenthesizedExpression(current) ||
+      ts.isAsExpression(current) ||
+      ts.isSatisfiesExpression(current) ||
+      ts.isTypeAssertionExpression(current) ||
+      ts.isNonNullExpression(current))
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function resolveStaticString(node, constStrings) {
+  const expr = unwrapExpression(node);
+  if (!expr) return undefined;
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return expr.text;
+  if (ts.isIdentifier(expr) && constStrings?.has(expr.text)) return constStrings.get(expr.text);
+  if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = resolveStaticString(expr.left, constStrings);
+    const right = resolveStaticString(expr.right, constStrings);
+    if (left !== undefined && right !== undefined) return left + right;
+  }
   return undefined;
+}
+
+function isStaticKeyExpression(node) {
+  const expr = unwrapExpression(node);
+  if (!expr) return false;
+  return ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr) || ts.isNumericLiteral(expr);
+}
+
+function isPrivilegedReceiver(node, privilegedAliases) {
+  const expr = unwrapExpression(node);
+  if (!expr) return false;
+  if (ts.isIdentifier(expr)) {
+    return PRIVILEGED_SANDBOX_ROOTS.has(expr.text) || privilegedAliases.has(expr.text);
+  }
+  if (ts.isPropertyAccessExpression(expr)) {
+    return (
+      expr.name.text === 'contextBridge' ||
+      isPrivilegedReceiver(expr.expression, privilegedAliases)
+    );
+  }
+  if (ts.isCallExpression(expr)) {
+    const callee = unwrapExpression(expr.expression);
+    if (ts.isIdentifier(callee) && callee.text === 'require') return true;
+  }
+  return false;
 }
 
 function isNonValuePropertyName(node) {
@@ -433,44 +494,94 @@ function isAllowedElectronRequire(node) {
   const parent = node.parent;
   if (!parent || !ts.isCallExpression(parent) || parent.expression !== node) return false;
   if (parent.arguments.length !== 1) return false;
-  return staticPropertyText(parent.arguments[0]) === 'electron';
+  return resolveStaticString(parent.arguments[0]) === 'electron';
+}
+
+function isAllowedBundleModuleInvoke(elementAccessNode) {
+  const target = unwrapExpression(elementAccessNode.expression);
+  return ts.isIdentifier(target) && target.text === '__modules';
 }
 
 /**
  * Shared sandbox AST guard for bundled preload scripts.
- * Rejects dynamic import(), every direct/computed/destructured exposeInMainWorld access,
+ * Rejects dynamic import(), every direct/computed/destructured exposeInMainWorld or require access,
+ * non-static computed access on privileged globals/bridges, non-static computed calls (except __modules[id]()),
  * and every require reference other than a direct require('electron') call.
  */
 export function validatePreloadSandboxAst(name, tree, onViolation = unsupported) {
+  const constStrings = new Map();
+  const privilegedAliases = new Set();
+  const collectBindings = (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const folded = resolveStaticString(node.initializer, constStrings);
+      if (folded !== undefined) constStrings.set(node.name.text, folded);
+      if (isPrivilegedReceiver(node.initializer, privilegedAliases)) privilegedAliases.add(node.name.text);
+    }
+    ts.forEachChild(node, collectBindings);
+  };
+  collectBindings(tree);
+
   const walk = (node) => {
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       onViolation(name, 'custom preload must not use dynamic import()');
     }
-    if (ts.isPropertyAccessExpression(node) && node.name.text === 'exposeInMainWorld') {
-      onViolation(name, 'custom preload must not redeclare vendor bridges');
+    if (ts.isPropertyAccessExpression(node)) {
+      if (node.name.text === 'exposeInMainWorld') {
+        onViolation(name, 'custom preload must not redeclare vendor bridges');
+      }
+      if (node.name.text === 'require') {
+        onViolation(name, 'sandboxed custom preload may only require electron');
+      }
     }
     if (ts.isElementAccessExpression(node)) {
-      const prop = staticPropertyText(node.argumentExpression);
+      const prop = resolveStaticString(node.argumentExpression, constStrings);
       if (prop === 'exposeInMainWorld') {
         onViolation(name, 'custom preload must not redeclare vendor bridges');
       }
       if (prop === 'require') {
         onViolation(name, 'sandboxed custom preload may only require electron');
       }
+      if (prop === undefined && !isStaticKeyExpression(node.argumentExpression)) {
+        if (isPrivilegedReceiver(node.expression, privilegedAliases)) {
+          onViolation(name, 'dynamic computed property access on global or electron bridge objects is forbidden');
+        }
+        const parent = node.parent;
+        if (
+          parent &&
+          ts.isCallExpression(parent) &&
+          unwrapExpression(parent.expression) === node &&
+          !isAllowedBundleModuleInvoke(node)
+        ) {
+          onViolation(name, 'dynamic computed property invocation is forbidden in sandboxed preload');
+        }
+      }
     }
     if (ts.isBindingElement(node)) {
-      const boundProp = node.propertyName
-        ? ts.isIdentifier(node.propertyName)
-          ? node.propertyName.text
-          : staticPropertyText(node.propertyName)
-        : ts.isIdentifier(node.name)
-          ? node.name.text
-          : undefined;
-      if (boundProp === 'exposeInMainWorld') {
-        onViolation(name, 'custom preload must not redeclare vendor bridges');
-      }
-      if (boundProp === 'require') {
-        onViolation(name, 'sandboxed custom preload may only require electron');
+      if (node.propertyName && ts.isComputedPropertyName(node.propertyName)) {
+        const computed = resolveStaticString(node.propertyName.expression, constStrings);
+        if (computed === 'exposeInMainWorld') {
+          onViolation(name, 'custom preload must not redeclare vendor bridges');
+        }
+        if (computed === 'require') {
+          onViolation(name, 'sandboxed custom preload may only require electron');
+        }
+        if (computed === undefined) {
+          onViolation(name, 'dynamic computed destructuring is forbidden in sandboxed preload');
+        }
+      } else {
+        const boundProp = node.propertyName
+          ? ts.isIdentifier(node.propertyName)
+            ? node.propertyName.text
+            : resolveStaticString(node.propertyName, constStrings)
+          : ts.isIdentifier(node.name)
+            ? node.name.text
+            : undefined;
+        if (boundProp === 'exposeInMainWorld') {
+          onViolation(name, 'custom preload must not redeclare vendor bridges');
+        }
+        if (boundProp === 'require') {
+          onViolation(name, 'sandboxed custom preload may only require electron');
+        }
       }
     }
     if (ts.isIdentifier(node) && !isNonValuePropertyName(node)) {

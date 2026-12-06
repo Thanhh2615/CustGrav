@@ -125,41 +125,92 @@ function reclaimLockFileAtomically(lockPath) {
         return true;
     }
     catch (error) {
-        if (error.code === 'ENOENT')
-            return true;
+        return error.code === 'ENOENT';
+    }
+}
+function acquireReclaimGuard(lockPath, corruptGraceMs) {
+    const guardPath = `${lockPath}.reclaiming`;
+    const guardToken = (0, node_crypto_1.randomUUID)();
+    try {
+        writeLockFile(guardPath, guardToken);
+        return { guardPath, guardToken };
+    }
+    catch (error) {
+        if (error.code !== 'EEXIST')
+            return undefined;
+        // Another reclaimer owns the guard. Clean up only if clearly orphaned (dead PID or expired corrupt guard).
+        const existing = readLockRecord(guardPath);
+        if (existing) {
+            if (isProcessAlive(existing.pid))
+                return undefined;
+            const recheck = readLockRecord(guardPath);
+            if (recheck && recheck.token === existing.token && !isProcessAlive(recheck.pid)) {
+                reclaimLockFileAtomically(guardPath);
+            }
+            return undefined;
+        }
         try {
-            unlinkWithRetrySync(lockPath);
-            return true;
+            const stat = fs.statSync(guardPath);
+            if (Date.now() - stat.mtimeMs >= corruptGraceMs && !readLockRecord(guardPath)) {
+                reclaimLockFileAtomically(guardPath);
+            }
         }
         catch {
-            return false;
+            // Guard disappeared concurrently; caller will retry.
         }
+        return undefined;
     }
 }
 function reclaimDeadLock(lockPath, corruptGraceMs) {
     const observed = readLockRecord(lockPath);
     if (!observed) {
+        let firstStat;
         try {
-            const firstStat = fs.statSync(lockPath);
+            firstStat = fs.statSync(lockPath);
             if (Date.now() - firstStat.mtimeMs < corruptGraceMs)
                 return false;
             if (readLockRecord(lockPath))
                 return false;
-            const secondStat = fs.statSync(lockPath);
-            if (secondStat.mtimeMs !== firstStat.mtimeMs)
+        }
+        catch (error) {
+            return error.code === 'ENOENT';
+        }
+        const guard = acquireReclaimGuard(lockPath, corruptGraceMs);
+        if (!guard)
+            return false;
+        try {
+            if (readLockRecord(lockPath))
                 return false;
+            const secondStat = fs.statSync(lockPath);
+            if (secondStat.mtimeMs !== firstStat.mtimeMs ||
+                secondStat.size !== firstStat.size ||
+                secondStat.ino !== firstStat.ino) {
+                return false;
+            }
             return reclaimLockFileAtomically(lockPath);
         }
         catch (error) {
             return error.code === 'ENOENT';
         }
+        finally {
+            releaseFileLock(guard.guardPath, guard.guardToken);
+        }
     }
     if (isProcessAlive(observed.pid))
         return false;
-    const confirmed = readLockRecord(lockPath);
-    if (!confirmed || confirmed.token !== observed.token || isProcessAlive(confirmed.pid))
+    const guard = acquireReclaimGuard(lockPath, corruptGraceMs);
+    if (!guard)
         return false;
-    return reclaimLockFileAtomically(lockPath);
+    try {
+        // Re-confirm inside the serialized reclaim guard so a competing writer's live lock can never be stolen.
+        const confirmed = readLockRecord(lockPath);
+        if (!confirmed || confirmed.token !== observed.token || isProcessAlive(confirmed.pid))
+            return false;
+        return reclaimLockFileAtomically(lockPath);
+    }
+    finally {
+        releaseFileLock(guard.guardPath, guard.guardToken);
+    }
 }
 function writeLockFile(lockPath, token) {
     const fd = fs.openSync(lockPath, 'wx', 0o600);

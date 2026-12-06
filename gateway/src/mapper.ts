@@ -140,7 +140,12 @@ export function mapContentsToMessages(contents: Content[], systemInstruction?: s
         const fc = p.functionCall || {};
         const name = fc.name || p.toolName || 'unknown';
         const args = parseJSONArgs(fc.args || p.args);
-        const id = callId(name, callIndex++);
+        const explicitId =
+          (typeof fc.id === 'string' && fc.id.trim()) ||
+          (typeof p.toolCallId === 'string' && p.toolCallId.trim()) ||
+          (typeof p.id === 'string' && p.id.trim()) ||
+          '';
+        const id = explicitId || callId(name, callIndex++);
         const ids = recentCallIds.get(name) || [];
         ids.push(id);
         recentCallIds.set(name, ids);
@@ -154,8 +159,30 @@ export function mapContentsToMessages(contents: Content[], systemInstruction?: s
         const name = fr.name || p.toolName || 'unknown';
         const resultObj = fr.response || p.result || {};
         const contentStr = typeof resultObj === 'string' ? resultObj : JSON.stringify(parseJSONArgs(resultObj));
+        const explicitId =
+          (typeof fr.id === 'string' && fr.id.trim()) ||
+          (typeof p.toolCallId === 'string' && p.toolCallId.trim()) ||
+          (typeof p.id === 'string' && p.id.trim()) ||
+          '';
         const ids = recentCallIds.get(name) || [];
-        const id = ids.shift() || callId(name, callIndex++);
+        let id: string;
+        if (explicitId) {
+          id = explicitId;
+          const idx = ids.indexOf(explicitId);
+          if (idx !== -1) {
+            ids.splice(idx, 1);
+          } else {
+            for (const queue of recentCallIds.values()) {
+              const qIdx = queue.indexOf(explicitId);
+              if (qIdx !== -1) {
+                queue.splice(qIdx, 1);
+                break;
+              }
+            }
+          }
+        } else {
+          id = ids.shift() || callId(name, callIndex++);
+        }
         messages.push({ role: 'tool', tool_call_id: id, content: contentStr });
       }
       // Antigravity can put validation failures beside an otherwise empty tool

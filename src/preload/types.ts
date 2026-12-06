@@ -4,6 +4,7 @@ import { ipcRenderer } from 'electron';
 export interface CustomModelEntry {
   name: string;
   displayName?: string;
+  catalogDisplayName?: string;
   description?: string;
   provider: string;
   apiKey: string;
@@ -294,6 +295,7 @@ export interface PreloadState {
   customModelsCache: { models: CustomModelEntry[]; ts: number };
   knownNativeLabels: Set<string>;
   customCatalogLabels: Map<string, string>;
+  ambiguousCustomModels: Set<string>;
   onSyncModelTriggerEffort: (sourceModels?: CustomModelEntry[]) => void;
   onRenderCustomModelsList: () => Promise<void>;
   onModelsChanged: () => Promise<void>;
@@ -316,6 +318,7 @@ export function createPreloadState(): PreloadState {
     customModelsCache: { models: [], ts: 0 },
     knownNativeLabels: new Set<string>(),
     customCatalogLabels: new Map<string, string>(),
+    ambiguousCustomModels: new Set<string>(),
     onSyncModelTriggerEffort: () => {},
     onRenderCustomModelsList: async () => {},
     onModelsChanged: async () => {},

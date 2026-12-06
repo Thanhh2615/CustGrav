@@ -401,8 +401,17 @@ export class AnthropicAdapter implements ModelAdapter {
     });
     if (!response.ok) {
       const err = await response.text().catch(() => 'unknown');
-      logger.debug(`[${this.provider}] rejected body`, {
-        body: JSON.stringify(body).substring(0, 4000),
+      const rawMessages = Array.isArray(body['messages']) ? (body['messages'] as Array<Record<string, unknown>>) : [];
+      const rawTools = Array.isArray(body['tools']) ? (body['tools'] as unknown[]) : [];
+      logger.debug(`[${this.provider}] rejected request metadata`, {
+        status: response.status,
+        model: body['model'],
+        stream: body['stream'],
+        messageCount: rawMessages.length,
+        roles: rawMessages.map(m => String(m?.['role'] ?? 'unknown')),
+        toolCount: rawTools.length,
+        bodyKeys: Object.keys(body),
+        bodyBytes: Buffer.byteLength(JSON.stringify(body), 'utf8'),
       });
       throw new Error(`[${this.provider}] API error ${response.status}: ${err}`);
     }

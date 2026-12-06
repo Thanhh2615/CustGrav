@@ -680,6 +680,47 @@ describe('real upstream HTTP routing', () => {
       expect(requests).toBe(1);
       expect(fallbacks).toBe(0);
     });
+
+    it('completes an OpenAI Responses stream cleanly when output_item.done finalizes arguments after a partial delta', async () => {
+      const upstream = await serve((_req, res) => {
+        res.setHeader('Content-Type', 'text/event-stream');
+        sse(res, {
+          type: 'response.output_item.added',
+          output_index: 0,
+          item: { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'lookup', arguments: '' },
+        });
+        sse(res, {
+          type: 'response.function_call_arguments.delta',
+          output_index: 0,
+          item_id: 'fc_1',
+          delta: '{"id":',
+        });
+        sse(res, {
+          type: 'response.output_item.done',
+          output_index: 0,
+          item: { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'lookup', arguments: '{"id":1}' },
+        });
+        sse(res, {
+          type: 'response.completed',
+          response: {
+            status: 'completed',
+            output: [{ type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'lookup', arguments: '{"id":1}' }],
+          },
+        });
+        res.end();
+      });
+      const configured = model(upstream, {
+        provider: 'openai-responses',
+        apiFormat: 'openai-responses',
+      });
+      const response = await fetch(await proxy([configured], true));
+      expect(response.status).toBe(200);
+      const bodyText = await response.text();
+      expect(bodyText).not.toContain('event: error');
+      expect(bodyText).not.toContain('incomplete tool arguments');
+      expect(bodyText).toContain('"name":"lookup"');
+      expect(bodyText).toContain('"id":1');
+    });
   });
 
   it.each([400, 422])(

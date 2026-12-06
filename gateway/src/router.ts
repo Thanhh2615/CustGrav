@@ -201,11 +201,38 @@ export async function postValidatedWebhook(
   payload: string,
   options: PostWebhookOptions = {},
 ): Promise<{ ok: boolean; status: number }> {
-  const resolved = await resolveValidatedWebhook(rawUrl, options);
+  const timeoutMs = Math.max(1, options.timeoutMs ?? 5000);
+  const deadline = Date.now() + timeoutMs;
+  const resolved = await new Promise<Awaited<ReturnType<typeof resolveValidatedWebhook>>>((resolve, reject) => {
+    let done = false;
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      reject(new Error('Webhook request timed out'));
+    }, timeoutMs);
+    timer.unref?.();
+    resolveValidatedWebhook(rawUrl, options).then(
+      value => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      err => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+  const remainingMs = deadline - Date.now();
+  if (remainingMs <= 0) {
+    throw new Error('Webhook request timed out');
+  }
   const isHttps = resolved.url.protocol === 'https:';
   const defaultPort = isHttps ? 443 : 80;
   const port = resolved.url.port ? Number(resolved.url.port) : defaultPort;
-  const timeoutMs = options.timeoutMs ?? 5000;
   const pinnedLookup = ((_host: string, opts: any, cb?: any) => {
     const callback = typeof opts === 'function' ? opts : cb;
     if (typeof opts === 'object' && opts?.all) {
@@ -231,12 +258,16 @@ export async function postValidatedWebhook(
   const doRequest = options.requestImpl ?? (isHttps ? https.request : http.request);
   return await new Promise<{ ok: boolean; status: number }>((resolve, reject) => {
     let settled = false;
+    let activeRes: http.IncomingMessage | undefined;
+    let totalTimer: NodeJS.Timeout | undefined;
     const finish = (fn: () => void) => {
       if (settled) return;
       settled = true;
+      if (totalTimer) clearTimeout(totalTimer);
       fn();
     };
     const req = doRequest(requestOptions, res => {
+      activeRes = res;
       const status = res.statusCode ?? 0;
       res.resume();
       if (status >= 300 && status < 400) {
@@ -247,9 +278,15 @@ export async function postValidatedWebhook(
       res.on('end', () => finish(() => resolve({ ok: status >= 200 && status < 300, status })));
       res.on('error', err => finish(() => reject(err)));
     });
-    req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error('Webhook request timed out'));
-    });
+    const abortOnTimeout = () => {
+      const timeoutErr = new Error('Webhook request timed out');
+      activeRes?.destroy(timeoutErr);
+      req.destroy(timeoutErr);
+      finish(() => reject(timeoutErr));
+    };
+    totalTimer = setTimeout(abortOnTimeout, remainingMs);
+    totalTimer.unref?.();
+    req.setTimeout(remainingMs, abortOnTimeout);
     req.on('error', err => finish(() => reject(err)));
     req.write(payload);
     req.end();

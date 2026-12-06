@@ -127,6 +127,36 @@ describe('mapContentsToMessages', () => {
     ]);
   });
 
+  it('preserves explicit tool call IDs and matches out-of-order same-name functionResponse results by ID', () => {
+    const result = mapContentsToMessages([
+      {
+        role: 'model',
+        parts: [
+          { functionCall: { id: 'toolu_A', name: 'lookup', args: { target: 'A' } } },
+          { functionCall: { id: 'toolu_B', name: 'lookup', args: { target: 'B' } } },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          { functionResponse: { id: 'toolu_B', name: 'lookup', response: { value: 'result-B' } } },
+          { functionResponse: { id: 'toolu_A', name: 'lookup', response: { value: 'result-A' } } },
+        ],
+      },
+    ]);
+
+    const assistantMsg = result.messages[0];
+    assert.equal(assistantMsg.role, 'assistant');
+    assert.deepEqual(
+      assistantMsg.tool_calls?.map((tc) => tc.id),
+      ['toolu_A', 'toolu_B'],
+    );
+    assert.deepEqual(result.messages.slice(1), [
+      { role: 'tool', tool_call_id: 'toolu_B', content: '{"value":"result-B"}' },
+      { role: 'tool', tool_call_id: 'toolu_A', content: '{"value":"result-A"}' },
+    ]);
+  });
+
   it('defers feedback until consecutive parallel tool-response messages finish', () => {
     const result = mapContentsToMessages([
       {

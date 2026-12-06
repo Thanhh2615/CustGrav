@@ -59,15 +59,78 @@ function isTypeOrPropertyName(node) {
   return false;
 }
 
+const PRIVILEGED_TS_ROOTS = new Set([
+  'globalThis',
+  'window',
+  'self',
+  'global',
+  'module',
+  'exports',
+  'process',
+  'contextBridge',
+  'electron',
+]);
+
+function unwrapTsExpr(node) {
+  let current = node;
+  while (
+    current &&
+    (ts.isParenthesizedExpression(current) ||
+      ts.isAsExpression(current) ||
+      ts.isSatisfiesExpression(current) ||
+      ts.isTypeAssertionExpression(current) ||
+      ts.isNonNullExpression(current))
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function resolveTsStaticString(node, constStrings) {
+  const expr = unwrapTsExpr(node);
+  if (!expr) return undefined;
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return expr.text;
+  if (ts.isIdentifier(expr) && constStrings?.has(expr.text)) return constStrings.get(expr.text);
+  if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = resolveTsStaticString(expr.left, constStrings);
+    const right = resolveTsStaticString(expr.right, constStrings);
+    if (left !== undefined && right !== undefined) return left + right;
+  }
+  return undefined;
+}
+
+function isTsPrivilegedReceiver(node, aliases) {
+  const expr = unwrapTsExpr(node);
+  if (!expr) return false;
+  if (ts.isIdentifier(expr)) return PRIVILEGED_TS_ROOTS.has(expr.text) || aliases.has(expr.text);
+  if (ts.isPropertyAccessExpression(expr)) {
+    return expr.name.text === 'contextBridge' || isTsPrivilegedReceiver(expr.expression, aliases);
+  }
+  return false;
+}
+
 /**
  * Inspect the pre-transpile TypeScript AST so dynamic import(), computed
- * exposeInMainWorld, aliased/parenthesized/shadowed require, and unapproved
+ * exposeInMainWorld, aliased/parenthesized/shadowed/property require, non-static
+ * computed access on privileged globals, dynamic computed calls, and unapproved
  * module imports are rejected before CommonJS lowering can obscure them.
  */
 function validatePreloadTsAst(fileName, sourceFile) {
   const fail = (detail) => {
     throw new Error(`Disallowed preload construct in ${fileName}: ${detail}`);
   };
+  const constStrings = new Map();
+  const privilegedAliases = new Set();
+  const collectBindings = (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const folded = resolveTsStaticString(node.initializer, constStrings);
+      if (folded !== undefined) constStrings.set(node.name.text, folded);
+      if (isTsPrivilegedReceiver(node.initializer, privilegedAliases)) privilegedAliases.add(node.name.text);
+    }
+    ts.forEachChild(node, collectBindings);
+  };
+  collectBindings(sourceFile);
+
   const checkSpecifier = (specNode) => {
     if (!specNode || !ts.isStringLiteral(specNode)) {
       fail('non-literal module specifier');
@@ -90,24 +153,47 @@ function validatePreloadTsAst(fileName, sourceFile) {
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       fail('dynamic import() is forbidden');
     }
-    if (ts.isPropertyAccessExpression(node) && node.name.text === 'exposeInMainWorld') {
-      fail('exposeInMainWorld is forbidden');
+    if (ts.isPropertyAccessExpression(node)) {
+      if (node.name.text === 'exposeInMainWorld') fail('exposeInMainWorld is forbidden');
+      if (node.name.text === 'require') fail('property access .require is forbidden');
     }
     if (ts.isElementAccessExpression(node)) {
-      const prop = staticLiteralText(node.argumentExpression);
+      const prop = resolveTsStaticString(node.argumentExpression, constStrings);
       if (prop === 'exposeInMainWorld') fail('computed exposeInMainWorld access is forbidden');
       if (prop === 'require') fail('computed require access is forbidden');
+      const unwrappedArg = unwrapTsExpr(node.argumentExpression);
+      const isLiteralKey =
+        unwrappedArg &&
+        (ts.isStringLiteral(unwrappedArg) ||
+          ts.isNoSubstitutionTemplateLiteral(unwrappedArg) ||
+          ts.isNumericLiteral(unwrappedArg));
+      if (prop === undefined && !isLiteralKey) {
+        if (isTsPrivilegedReceiver(node.expression, privilegedAliases)) {
+          fail('dynamic computed access on global or electron bridge objects is forbidden');
+        }
+        const parent = node.parent;
+        if (parent && ts.isCallExpression(parent) && unwrapTsExpr(parent.expression) === node) {
+          fail('dynamic computed invocation is forbidden in preload TS');
+        }
+      }
     }
     if (ts.isBindingElement(node)) {
-      const boundProp = node.propertyName
-        ? ts.isIdentifier(node.propertyName)
-          ? node.propertyName.text
-          : staticLiteralText(node.propertyName)
-        : ts.isIdentifier(node.name)
-          ? node.name.text
-          : undefined;
-      if (boundProp === 'exposeInMainWorld') fail('destructured exposeInMainWorld is forbidden');
-      if (boundProp === 'require') fail('destructured require is forbidden');
+      if (node.propertyName && ts.isComputedPropertyName(node.propertyName)) {
+        const computed = resolveTsStaticString(node.propertyName.expression, constStrings);
+        if (computed === 'exposeInMainWorld') fail('destructured exposeInMainWorld is forbidden');
+        if (computed === 'require') fail('destructured require is forbidden');
+        if (computed === undefined) fail('dynamic computed destructuring is forbidden in preload TS');
+      } else {
+        const boundProp = node.propertyName
+          ? ts.isIdentifier(node.propertyName)
+            ? node.propertyName.text
+            : resolveTsStaticString(node.propertyName, constStrings)
+          : ts.isIdentifier(node.name)
+            ? node.name.text
+            : undefined;
+        if (boundProp === 'exposeInMainWorld') fail('destructured exposeInMainWorld is forbidden');
+        if (boundProp === 'require') fail('destructured require is forbidden');
+      }
     }
     if (ts.isIdentifier(node) && !isTypeOrPropertyName(node)) {
       if (node.text === 'exposeInMainWorld') fail('exposeInMainWorld identifier is forbidden');

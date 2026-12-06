@@ -70,6 +70,7 @@ function createPreloadState() {
         customModelsCache: { models: [], ts: 0 },
         knownNativeLabels: new Set(),
         customCatalogLabels: new Map(),
+        ambiguousCustomModels: new Set(),
         onSyncModelTriggerEffort: () => { },
         onRenderCustomModelsList: async () => { },
         onModelsChanged: async () => { },
@@ -3346,10 +3347,13 @@ function createPickerObserver(state) {
             return undefined;
         let found;
         for (const entry of enabledModels) {
+            if (state.ambiguousCustomModels.has(entry.name))
+                continue;
             const baseLabel = String(entry.displayName || entry.name).trim();
             const shortName = String(entry.name).replace(/^models\//, '');
-            const resolved = state.customCatalogLabels.get(entry.name);
-            if (resolved && resolved !== label)
+            const confirmed = (typeof entry.catalogDisplayName === 'string' && entry.catalogDisplayName.trim()) ||
+                state.customCatalogLabels.get(entry.name);
+            if (!confirmed || confirmed !== label)
                 continue;
             if (parseNumberedDisambig(label, baseLabel, shortName) !== null) {
                 if (found)
@@ -3416,6 +3420,10 @@ function createPickerObserver(state) {
                     candidates.push([row, matched]);
                     rowCounts.set(matched.name, (rowCounts.get(matched.name) || 0) + 1);
                     matchedEntries.add(matched.name);
+                    state.ambiguousCustomModels.delete(matched.name);
+                    const leaf = rowLeafLabel(row);
+                    if (leaf)
+                        recordCatalogLabel(matched.name, leaf);
                 }
                 else {
                     recordNativeLabel(rowLeafLabel(row));
@@ -3426,6 +3434,7 @@ function createPickerObserver(state) {
             if (label)
                 unlabeledRows.push([row, label]);
         }
+        const unlabeledLabelSet = new Set(unlabeledRows.map(([, label]) => label));
         const consumedRows = new Set();
         for (const entry of enabledModels) {
             if (matchedEntries.has(entry.name))
@@ -3435,8 +3444,10 @@ function createPickerObserver(state) {
             const disambig = `${baseLabel} (${shortName})`;
             if (disambigCounts.get(disambig) !== 1)
                 continue;
+            const confirmedLabel = (typeof entry.catalogDisplayName === 'string' && entry.catalogDisplayName.trim()) ||
+                state.customCatalogLabels.get(entry.name) ||
+                '';
             const numberedMatches = [];
-            let maxSuffix = 0;
             for (const [row, label] of unlabeledRows) {
                 if (consumedRows.has(row) || baseLabelCounts.has(label) || state.knownNativeLabels.has(label))
                     continue;
@@ -3444,16 +3455,39 @@ function createPickerObserver(state) {
                 if (suffix === null)
                     continue;
                 numberedMatches.push({ row, label, suffix });
-                if (suffix > maxSuffix)
-                    maxSuffix = suffix;
             }
             if (!numberedMatches.length)
                 continue;
-            let winningLabel = '';
+            const confirmedItem = confirmedLabel
+                ? numberedMatches.find((item) => item.label === confirmedLabel)
+                : undefined;
+            // When multiple #N candidates exist without native IDs or a confirmed catalog label
+            // (for example native #3 alongside catalog-assigned #2), identity is ambiguous: fail closed.
+            const singleUnambiguous = !confirmedItem &&
+                numberedMatches.length === 1 &&
+                (unlabeledLabelSet.has(disambig) || state.knownNativeLabels.has(disambig))
+                ? numberedMatches[0]
+                : undefined;
+            const winner = confirmedItem || singleUnambiguous;
+            if (!winner) {
+                for (const item of numberedMatches) {
+                    consumedRows.add(item.row);
+                }
+                matchedEntries.add(entry.name);
+                if (!state.ambiguousCustomModels.has(entry.name)) {
+                    state.ambiguousCustomModels.add(entry.name);
+                    learnedCatalogLabel = true;
+                }
+                state.customCatalogLabels.delete(entry.name);
+                if (baseLabel)
+                    recordNativeLabel(baseLabel);
+                recordNativeLabel(disambig);
+                continue;
+            }
+            state.ambiguousCustomModels.delete(entry.name);
             for (const item of numberedMatches) {
                 consumedRows.add(item.row);
-                if (item.suffix === maxSuffix) {
-                    winningLabel = item.label;
+                if (item.row === winner.row) {
                     candidates.push([item.row, entry]);
                     rowCounts.set(entry.name, (rowCounts.get(entry.name) || 0) + 1);
                     matchedEntries.add(entry.name);
@@ -3462,8 +3496,7 @@ function createPickerObserver(state) {
                     recordNativeLabel(item.label);
                 }
             }
-            if (winningLabel)
-                recordCatalogLabel(entry.name, winningLabel);
+            recordCatalogLabel(entry.name, winner.label);
             if (baseLabel)
                 recordNativeLabel(baseLabel);
             recordNativeLabel(disambig);
@@ -4376,8 +4409,11 @@ function createPickerObserver(state) {
         }
         const uniqueByLabel = new Map();
         for (const entry of enabledModels) {
+            if (state.ambiguousCustomModels.has(entry.name))
+                continue;
             const baseLabel = String(entry.displayName || entry.name).trim();
-            const resolved = state.customCatalogLabels.get(entry.name);
+            const resolved = (typeof entry.catalogDisplayName === 'string' && entry.catalogDisplayName.trim()) ||
+                state.customCatalogLabels.get(entry.name);
             if (baseLabel &&
                 baseLabelCounts.get(baseLabel) === 1 &&
                 !state.knownNativeLabels.has(baseLabel) &&
@@ -4386,9 +4422,12 @@ function createPickerObserver(state) {
             }
         }
         for (const entry of enabledModels) {
+            if (state.ambiguousCustomModels.has(entry.name))
+                continue;
             const baseLabel = String(entry.displayName || entry.name).trim();
             const disambig = `${baseLabel} (${String(entry.name).replace(/^models\//, '')})`;
-            const resolved = state.customCatalogLabels.get(entry.name);
+            const resolved = (typeof entry.catalogDisplayName === 'string' && entry.catalogDisplayName.trim()) ||
+                state.customCatalogLabels.get(entry.name);
             if (disambigCounts.get(disambig) === 1 &&
                 !baseLabelCounts.has(disambig) &&
                 !state.knownNativeLabels.has(disambig) &&

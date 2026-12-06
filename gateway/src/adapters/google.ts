@@ -91,7 +91,8 @@ export class GoogleAdapter implements ModelAdapter {
           const args = typeof part.functionCall.args === 'string'
             ? adapter.parseToolArgs(part.functionCall.args)
             : (part.functionCall.args || {});
-          yield { type: 'tool-call', name: part.functionCall.name, args };
+          const id = typeof part.functionCall.id === 'string' && part.functionCall.id ? part.functionCall.id : undefined;
+          yield { type: 'tool-call', ...(id ? { id } : {}), name: part.functionCall.name, args };
         }
       }
       if (typeof candidate.finishReason === 'string' && candidate.finishReason) {

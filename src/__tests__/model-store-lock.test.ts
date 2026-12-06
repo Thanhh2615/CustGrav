@@ -4,6 +4,8 @@ const fsMock = vi.hoisted(() => ({
   renameFailures: 0,
   renameCalls: 0,
   fsyncCalls: 0,
+  onAfterReadFileSync: undefined as ((target: string, count: number) => void) | undefined,
+  readCounts: new Map<string, number>(),
 }));
 
 const promisesMock = vi.hoisted(() => ({
@@ -19,6 +21,15 @@ vi.mock('node:fs', async (importOriginal) => {
       fsMock.fsyncCalls += 1;
       return actual.fsyncSync(...args);
     },
+    readFileSync: ((...args: Parameters<typeof actual.readFileSync>) => {
+      const result = actual.readFileSync(...args);
+      if (fsMock.onAfterReadFileSync && typeof args[0] === 'string') {
+        const next = (fsMock.readCounts.get(args[0]) ?? 0) + 1;
+        fsMock.readCounts.set(args[0], next);
+        fsMock.onAfterReadFileSync(args[0], next);
+      }
+      return result;
+    }) as typeof actual.readFileSync,
     renameSync: (...args: Parameters<typeof actual.renameSync>) => {
       fsMock.renameCalls += 1;
       if (fsMock.renameFailures > 0) {
@@ -55,6 +66,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { ModelStore, writeJsonAtomic } from '../modelStore';
+import { acquireFileLockSync, releaseFileLock } from '../fileLock';
 import { StorageManager } from '../storage';
 
 const directories: string[] = [];
@@ -161,19 +173,86 @@ describe('cross-process model store lockfile', () => {
     let released = false;
     const tickLoop = () => {
       immediateTicks += 1;
-      if (!released) setImmediate(tickLoop);
+      if (!released && immediateTicks < 10) setImmediate(tickLoop);
     };
     setImmediate(tickLoop);
 
     const savePromise = store.saveAsync(entry);
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(immediateTicks).toBeGreaterThanOrEqual(2);
-
-    released = true;
-    fs.unlinkSync(lockPath);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(immediateTicks).toBeGreaterThanOrEqual(2);
+    } finally {
+      released = true;
+      if (fs.existsSync(lockPath)) fs.unlinkSync(lockPath);
+    }
     await savePromise;
     expect(store.read()).toHaveLength(1);
     expect(fs.existsSync(lockPath)).toBe(false);
+  }, 10_000);
+
+  it('never steals a live lock acquired by a competing reclaimer before the reclaim guard is entered', () => {
+    const root = directory();
+    const lockPath = path.join(root, 'custom_models.json.lock');
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: 99999999, token: 'dead-token', createdAt: Date.now() - 10_000 }),
+    );
+    let swapped = false;
+    fsMock.readCounts.clear();
+    fsMock.onAfterReadFileSync = (target, count) => {
+      // Simulate Writer A winning the reclaim guard, reclaiming dead-token, and creating a fresh live lock
+      // right after Writer B's initial dead-PID observation (1st read), before Writer B enters .reclaiming.
+      if (!swapped && target === lockPath && count === 1) {
+        swapped = true;
+        fs.writeFileSync(
+          lockPath,
+          JSON.stringify({ pid: process.pid, token: 'writer-a-live', createdAt: Date.now() }),
+        );
+      }
+    };
+    try {
+      expect(() =>
+        acquireFileLockSync(lockPath, 'writer-b', {
+          timeoutMs: 180,
+          initialDelayMs: 15,
+          maxDelayMs: 40,
+          label: 'race-test',
+        }),
+      ).toThrow(/Timed out waiting for the race-test lock/);
+      expect(swapped).toBe(true);
+      const surviving = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { pid: number; token: string };
+      expect(surviving.pid).toBe(process.pid);
+      expect(surviving.token).toBe('writer-a-live');
+    } finally {
+      fsMock.onAfterReadFileSync = undefined;
+      fsMock.readCounts.clear();
+      releaseFileLock(lockPath, 'writer-a-live');
+    }
+  });
+
+  it('refuses to reclaim a dead lock while another live process holds the .reclaiming guard', () => {
+    const root = directory();
+    const lockPath = path.join(root, 'custom_models.json.lock');
+    const guardPath = `${lockPath}.reclaiming`;
+    const deadPayload = JSON.stringify({ pid: 99999999, token: 'dead-token', createdAt: Date.now() - 10_000 });
+    const guardPayload = JSON.stringify({ pid: process.pid, token: 'active-reclaimer', createdAt: Date.now() });
+    fs.writeFileSync(lockPath, deadPayload);
+    fs.writeFileSync(guardPath, guardPayload);
+    try {
+      expect(() =>
+        acquireFileLockSync(lockPath, 'writer-b', {
+          timeoutMs: 150,
+          initialDelayMs: 15,
+          maxDelayMs: 40,
+          label: 'reclaim-guard-test',
+        }),
+      ).toThrow(/Timed out waiting for the reclaim-guard-test lock/);
+      expect(fs.readFileSync(lockPath, 'utf8')).toBe(deadPayload);
+      expect(fs.readFileSync(guardPath, 'utf8')).toBe(guardPayload);
+    } finally {
+      releaseFileLock(guardPath, 'active-reclaimer');
+      if (fs.existsSync(lockPath)) fs.unlinkSync(lockPath);
+    }
   });
 });
 

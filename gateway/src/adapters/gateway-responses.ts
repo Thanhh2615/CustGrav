@@ -151,7 +151,18 @@ export function handleResponsesEvent(
         try {
           args = parseToolArgs(rawArgs);
         } catch { /* keep empty */ }
-        return [{ type: 'tool-call', name: item.name || state.toolNames.get(key) || 'unknown', args }];
+        const id =
+          (typeof item.call_id === 'string' && item.call_id) ||
+          (typeof item.id === 'string' && item.id) ||
+          undefined;
+        return [
+          {
+            type: 'tool-call',
+            ...(id ? { id } : {}),
+            name: item.name || state.toolNames.get(key) || 'unknown',
+            args,
+          },
+        ];
       }
       return [];
     }
@@ -179,7 +190,16 @@ export function responsesObjectToChunks(data: any): StreamChunk[] {
       try {
         args = parseToolArgs(item.arguments || '{}');
       } catch { /* keep empty */ }
-      chunks.push({ type: 'tool-call', name: item.name || 'unknown', args });
+      const id =
+        (typeof item.call_id === 'string' && item.call_id) ||
+        (typeof item.id === 'string' && item.id) ||
+        undefined;
+      chunks.push({
+        type: 'tool-call',
+        ...(id ? { id } : {}),
+        name: item.name || 'unknown',
+        args,
+      });
     }
   }
   return chunks;
@@ -223,8 +243,19 @@ export class GatewayResponsesAdapter implements ModelAdapter {
     });
     if (!response.ok) {
       const err = await response.text().catch(() => 'unknown');
-      logger.debug(`[${this.provider}] rejected body for ${model}`, {
-        body: JSON.stringify(body).substring(0, 4000),
+      const inputItems = Array.isArray((body as Record<string, unknown>)['input'])
+        ? ((body as Record<string, unknown>)['input'] as unknown[])
+        : [];
+      const toolItems = Array.isArray((body as Record<string, unknown>)['tools'])
+        ? ((body as Record<string, unknown>)['tools'] as unknown[])
+        : [];
+      logger.debug(`[${this.provider}] rejected request metadata for ${model}`, {
+        status: response.status,
+        model,
+        inputCount: inputItems.length,
+        toolCount: toolItems.length,
+        bodyKeys: Object.keys(body as Record<string, unknown>),
+        bodyBytes: Buffer.byteLength(JSON.stringify(body), 'utf8'),
       });
       throw new Error(`[${this.provider}] API error ${response.status}: ${err}`);
     }

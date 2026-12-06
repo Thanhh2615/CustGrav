@@ -590,10 +590,17 @@ export class OpenAICompatAdapter implements ModelAdapter {
     });
     if (!response.ok) {
       const err = await response.text().catch(() => 'unknown');
-      // Debug-level exact body: 400s like "[1214] messages illegal" are only
-      // diagnosable with the precise payload. Never logged at default levels.
-      logger.debug(`[${this.provider}] rejected body for ${body['model']}`, {
-        body: JSON.stringify(body).substring(0, 4000),
+      const rawMessages = Array.isArray(body['messages']) ? (body['messages'] as Array<Record<string, unknown>>) : [];
+      const rawTools = Array.isArray(body['tools']) ? (body['tools'] as unknown[]) : [];
+      logger.debug(`[${this.provider}] rejected request metadata for ${String(body['model'] ?? 'unknown')}`, {
+        status: response.status,
+        model: body['model'],
+        stream: body['stream'],
+        messageCount: rawMessages.length,
+        roles: rawMessages.map(m => String(m?.['role'] ?? 'unknown')),
+        toolCount: rawTools.length,
+        bodyKeys: Object.keys(body),
+        bodyBytes: Buffer.byteLength(JSON.stringify(body), 'utf8'),
       });
       throw new Error(`[${this.provider}] API error ${response.status}: ${err}`);
     }

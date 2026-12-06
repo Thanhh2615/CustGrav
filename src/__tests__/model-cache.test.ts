@@ -3,7 +3,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  captureFileFingerprint,
   getCachedModels,
+  getCachedModelsWithMeta,
   getCustomModelsCacheStats,
   invalidateCustomModelsCache,
 } from '../proxy/modelCache';
@@ -56,12 +58,17 @@ describe('proxy model cache', () => {
       fs.writeFileSync(filePath, '{"models":[{"name":"models/plain","apiKey":"enc:migrated-ciphertext"}]}', 'utf8');
       const future = new Date(Date.now() + 2000);
       fs.utimesSync(filePath, future, future);
-      return [{ name: 'models/plain', apiKey: 'secret' }];
+      return {
+        models: [{ name: 'models/plain', apiKey: 'secret' }],
+        meta: [],
+        fileMutated: true,
+        writtenFingerprint: captureFileFingerprint(filePath),
+      };
     });
     const before = getCustomModelsCacheStats();
 
-    const first = getCachedModels(filePath, false, true, loader);
-    const second = getCachedModels(filePath, false, true, loader);
+    const first = getCachedModelsWithMeta(filePath, false, true, loader).models;
+    const second = getCachedModelsWithMeta(filePath, false, true, loader).models;
 
     const after = getCustomModelsCacheStats();
     expect(first).toEqual([{ name: 'models/plain', apiKey: 'secret' }]);
@@ -130,5 +137,27 @@ describe('proxy model cache', () => {
     expect(getCachedModels(missingPath, false, false, loader)).toEqual([{ name: 'models/in-memory' }]);
     expect(getCachedModels(missingPath, false, false, loader)).toEqual([{ name: 'models/in-memory' }]);
     expect(loader).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache stale models under a newer fingerprint when another process replaces the file during a read-only load', () => {
+    const filePath = createTempFile('{"models":[{"name":"models/v1"}]}');
+    const first = getCachedModelsWithMeta(filePath, false, true, () => {
+      // Simulate loader reading v1 while another process replaces the file with v2 before loader returns.
+      const snapshot = [{ name: 'models/v1' }];
+      fs.writeFileSync(filePath, '{"models":[{"name":"models/v2","updated":true}]}', 'utf8');
+      const future = new Date(Date.now() + 4000);
+      fs.utimesSync(filePath, future, future);
+      return { models: snapshot, meta: ['stale-diag'] };
+    });
+    expect(first.models).toEqual([{ name: 'models/v1' }]);
+
+    const freshLoader = vi.fn(() => {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as { models: Array<{ name: string }> };
+      return { models: parsed.models, meta: [] as string[] };
+    });
+    const second = getCachedModelsWithMeta(filePath, false, true, freshLoader);
+    expect(freshLoader).toHaveBeenCalledTimes(1);
+    expect(second.models).toEqual([{ name: 'models/v2', updated: true }]);
+    expect(second.meta).toEqual([]);
   });
 });

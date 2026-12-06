@@ -136,7 +136,7 @@ async function generate(req: http.IncomingMessage, res: http.ServerResponse, mod
   let text = '', thought = '', provider = '', resolvedModel = model;
   let actualUsage: StreamUsage | undefined;
   let actualFinishReason: string | undefined;
-  const calls: { name: string; args: Record<string, unknown> }[] = [];
+  const calls: { id?: string; name: string; args: Record<string, unknown> }[] = [];
   const attempts: unknown[] = [];
   const emit = async (parts: unknown[], finish = false) => {
     const finalPromptTokens = actualUsage?.inputTokens ?? estimatedPromptTokens;
@@ -178,7 +178,13 @@ async function generate(req: http.IncomingMessage, res: http.ServerResponse, mod
         if (chunk.usage) actualUsage = { ...actualUsage, ...chunk.usage };
         continue;
       }
-      if (chunk.type === 'tool-call') calls.push({ name: chunk.name, args: chunk.args });
+      if (chunk.type === 'tool-call') {
+        calls.push({
+          ...(typeof chunk.id === 'string' && chunk.id ? { id: chunk.id } : {}),
+          name: chunk.name,
+          args: chunk.args,
+        });
+      }
       if (chunk.type === 'text') { text += chunk.content; if (streaming) await emit([{ text: chunk.content }]); }
       if (chunk.type === 'thought') { thought += chunk.content; if (streaming) await emit([{ thought: true, text: chunk.content }]); }
     }

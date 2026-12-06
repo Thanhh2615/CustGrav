@@ -137,7 +137,13 @@ import {
 } from './proxy/shared';
 
 // Model configuration & capability detection
-import { getCachedModels, getCachedModelsWithMeta, invalidateCustomModelsCache } from './proxy/modelCache';
+import {
+  captureFileFingerprint,
+  getCachedModels,
+  getCachedModelsWithMeta,
+  invalidateCustomModelsCache,
+  type FileFingerprint,
+} from './proxy/modelCache';
 import { CloudCodeRouting } from './proxy/cloudCodeRouting';
 import {
   catalogModelSlug,
@@ -485,9 +491,16 @@ function loadCustomModelsUncached(
   filePath: string,
   options: { includeDisabled?: boolean } = {},
   encryptionAvailable = false,
-): { models: CustomModel[]; meta: UnreadableEncryptedModel[] } {
+): {
+  models: CustomModel[];
+  meta: UnreadableEncryptedModel[];
+  fileMutated?: boolean;
+  writtenFingerprint?: FileFingerprint;
+} {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { validateCustomModel } = require('./schemaValidator');
+  const captureFp = () =>
+    typeof captureFileFingerprint === 'function' ? captureFileFingerprint(filePath) : undefined;
 
   if (!fs.existsSync(filePath)) {
     const defaultModels = {
@@ -520,6 +533,8 @@ function loadCustomModelsUncached(
         },
       ],
     };
+    let createdDefault = false;
+    let writtenFingerprint: FileFingerprint | undefined;
     try {
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
       (defaultModels.models as CustomModel[]).forEach((m) => {
@@ -527,6 +542,8 @@ function loadCustomModelsUncached(
       });
       const encrypted = cryptoStore.encryptModels(defaultModels.models);
       fs.writeFileSync(filePath, JSON.stringify({ models: encrypted }, null, 2), 'utf-8');
+      createdDefault = true;
+      writtenFingerprint = captureFp();
     } catch (e) {
       log.error('[Proxy] Failed to write default custom_models.json', e);
     }
@@ -535,9 +552,13 @@ function loadCustomModelsUncached(
         defaultModels.models as unknown as Parameters<typeof cryptoStore.decryptModels>[0],
       ) as unknown as CustomModel[],
       meta: [],
+      fileMutated: createdDefault,
+      writtenFingerprint,
     };
   }
 
+  let fileMutated = false;
+  let writtenFingerprint: FileFingerprint | undefined;
   try {
     const models = readModelConfig(filePath) as CustomModel[];
 
@@ -599,6 +620,8 @@ function loadCustomModelsUncached(
       }
       try {
         writeJsonAtomic(filePath, { models: encryptedModels });
+        fileMutated = true;
+        writtenFingerprint = captureFp();
         log.info('[Proxy] Successfully migrated custom_models.json to encrypted format.');
         // Continue through validation and enabled filtering below.
       } catch (err) {
@@ -707,7 +730,7 @@ function loadCustomModelsUncached(
       );
     }
 
-    return { models: validModels, meta: unreadableList };
+    return { models: validModels, meta: unreadableList, fileMutated, writtenFingerprint };
   } catch (e) {
     log.error('[Proxy] Failed to parse custom_models.json', e);
     return { models: [], meta: [] };

@@ -191,7 +191,7 @@ test('tool calls flush at DONE and normalize against this request schema', async
   try {
     const response = await generate(false, { tools: [{ functionDeclarations: [{ name: 'lookup', parameters: { type: 'OBJECT', properties: { Limit: { type: 'INTEGER' } }, required: ['Limit'] } }] }] });
     const value = await response.json() as any;
-    assert.deepEqual(value.candidates[0].content.parts.find((p:any) => p.functionCall)?.functionCall, { name: 'lookup', args: { Limit: 2 } });
+    assert.deepEqual(value.candidates[0].content.parts.find((p:any) => p.functionCall)?.functionCall, { id: 'call-1', name: 'lookup', args: { Limit: 2 } });
   } finally { mockTools = false; }
 });
 

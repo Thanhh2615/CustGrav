@@ -563,11 +563,12 @@ function isProcessAlive(pid) {
   }
 }
 
-function parseDeployLockPid(contents) {
-  const match = /^pid=(\d+)\r?\n?$/.exec(contents);
+function parseDeployLockRecord(contents) {
+  const match = /^pid=(\d+)(?:\r?\ntoken=([^\r\n]+))?\r?\n?$/.exec(contents);
   if (!match) return undefined;
   const pid = Number(match[1]);
-  return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+  if (!Number.isInteger(pid) || pid <= 0) return undefined;
+  return { pid, token: match[2] || '' };
 }
 
 function reclaimDeployLockAtomically(home, lock) {
@@ -577,13 +578,52 @@ function reclaimDeployLockAtomically(home, lock) {
     removeOwned(home, claimed);
     return true;
   } catch (error) {
-    if (error?.code === 'ENOENT') return true;
+    return error?.code === 'ENOENT';
+  }
+}
+
+function releaseDeployLockByToken(home, lock, token) {
+  try {
+    const raw = fs.readFileSync(lock, 'utf8');
+    const record = parseDeployLockRecord(raw);
+    if (!record || record.token !== token) return;
+    removeOwned(home, lock);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+}
+
+function acquireDeployReclaimGuard(home, lock) {
+  const guardPath = `${lock}.reclaiming`;
+  const guardToken = randomUUID();
+  try {
+    const fd = fs.openSync(guardPath, 'wx');
     try {
-      removeOwned(home, lock);
-      return true;
-    } catch {
-      return false;
+      fs.writeFileSync(fd, `pid=${process.pid}\ntoken=${guardToken}\n`);
+    } finally {
+      fs.closeSync(fd);
     }
+    return { guardPath, guardToken };
+  } catch (error) {
+    if (error?.code !== 'EEXIST') return undefined;
+    try {
+      const existingRaw = fs.readFileSync(guardPath, 'utf8');
+      const existing = parseDeployLockRecord(existingRaw);
+      if (existing) {
+        if (isProcessAlive(existing.pid)) return undefined;
+        if (fs.readFileSync(guardPath, 'utf8') === existingRaw) {
+          reclaimDeployLockAtomically(home, guardPath);
+        }
+        return undefined;
+      }
+      const stat = fs.statSync(guardPath);
+      if (Date.now() - stat.mtimeMs >= DEPLOY_CORRUPT_LOCK_GRACE_MS) {
+        reclaimDeployLockAtomically(home, guardPath);
+      }
+    } catch {
+      // Guard disappeared or unreadable; fail closed on this attempt.
+    }
+    return undefined;
   }
 }
 
@@ -594,36 +634,67 @@ function tryReclaimDeployLock(home, lock) {
   } catch (error) {
     return error?.code === 'ENOENT';
   }
-  const pid = parseDeployLockPid(raw);
-  if (pid !== undefined) {
-    if (isProcessAlive(pid)) return false;
+  const parsed = parseDeployLockRecord(raw);
+  if (parsed !== undefined) {
+    if (isProcessAlive(parsed.pid)) return false;
+    const guard = acquireDeployReclaimGuard(home, lock);
+    if (!guard) return false;
     try {
-      if (fs.readFileSync(lock, 'utf8') !== raw) return false;
+      const recheckRaw = fs.readFileSync(lock, 'utf8');
+      if (recheckRaw !== raw) return false;
+      const rechecked = parseDeployLockRecord(recheckRaw);
+      if (!rechecked || isProcessAlive(rechecked.pid)) return false;
+      return reclaimDeployLockAtomically(home, lock);
     } catch (error) {
       return error?.code === 'ENOENT';
+    } finally {
+      try {
+        releaseDeployLockByToken(home, guard.guardPath, guard.guardToken);
+      } catch {
+        // Best-effort guard cleanup.
+      }
     }
-    return reclaimDeployLockAtomically(home, lock);
   }
+  let firstStat;
   try {
-    const firstStat = fs.statSync(lock);
+    firstStat = fs.statSync(lock);
     if (Date.now() - firstStat.mtimeMs < DEPLOY_CORRUPT_LOCK_GRACE_MS) return false;
+  } catch (error) {
+    return error?.code === 'ENOENT';
+  }
+  const guard = acquireDeployReclaimGuard(home, lock);
+  if (!guard) return false;
+  try {
     const secondRaw = fs.readFileSync(lock, 'utf8');
-    if (parseDeployLockPid(secondRaw) !== undefined) return false;
+    if (parseDeployLockRecord(secondRaw) !== undefined) return false;
     const secondStat = fs.statSync(lock);
-    if (secondStat.mtimeMs !== firstStat.mtimeMs) return false;
+    if (
+      secondStat.mtimeMs !== firstStat.mtimeMs ||
+      secondStat.size !== firstStat.size ||
+      secondStat.ino !== firstStat.ino
+    ) {
+      return false;
+    }
     return reclaimDeployLockAtomically(home, lock);
   } catch (error) {
     return error?.code === 'ENOENT';
+  } finally {
+    try {
+      releaseDeployLockByToken(home, guard.guardPath, guard.guardToken);
+    } catch {
+      // Best-effort guard cleanup.
+    }
   }
 }
 
 function acquireDeployLock(home, lock) {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
+      const token = randomUUID();
       const fd = fs.openSync(lock, 'wx');
       let initialized = false;
       try {
-        fs.writeFileSync(fd, `pid=${process.pid}\n`);
+        fs.writeFileSync(fd, `pid=${process.pid}\ntoken=${token}\n`);
         initialized = true;
       } finally {
         if (!initialized) {
@@ -639,7 +710,7 @@ function acquireDeployLock(home, lock) {
           }
         }
       }
-      return fd;
+      return { fd, token };
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error;
       if (!tryReclaimDeployLock(home, lock)) break;
@@ -673,7 +744,7 @@ export async function deploy(options = {}, operations = {}) {
   assertNoLinks(home, meta);
   fs.mkdirSync(meta, { recursive: true });
   const lock = path.join(meta, 'deploy.lock');
-  const lockFd = acquireDeployLock(home, lock);
+  const { fd: lockFd, token: lockToken } = acquireDeployLock(home, lock);
   let staging;
   let keepStaging = false;
   let originalBackup;
@@ -816,7 +887,7 @@ export async function deploy(options = {}, operations = {}) {
     }
     if (!keepStaging) {
       try {
-        removeOwned(home, lock);
+        releaseDeployLockByToken(home, lock, lockToken);
       } catch (error) {
         if (succeeded) warnings.push(`Deploy lock ${lock} could not be removed (${error.code || error.message}).`);
       }

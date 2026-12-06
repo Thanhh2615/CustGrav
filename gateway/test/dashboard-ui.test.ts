@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import { JSDOM } from 'jsdom';
 import { BUILTIN_PROVIDERS } from '../src/provider-catalog.js';
 import { validateWebhookUrl } from '../src/dashboard.js';
@@ -339,4 +340,46 @@ test('postValidatedWebhook pins resolved IP to socket lookup, keeps TLS serverna
       }),
     /redirect/i,
   );
+});
+
+test('postValidatedWebhook enforces a hard total deadline even when upstream continuously drips bytes', async () => {
+  const timers: NodeJS.Timeout[] = [];
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    let count = 0;
+    const tick = setInterval(() => {
+      if (res.destroyed || res.writableEnded) {
+        clearInterval(tick);
+        return;
+      }
+      count++;
+      res.write('x');
+      if (count >= 12) {
+        clearInterval(tick);
+        res.end();
+      }
+    }, 35);
+    timers.push(tick);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const { port } = server.address() as { port: number };
+  const started = Date.now();
+  try {
+    await assert.rejects(
+      () =>
+        postValidatedWebhook('https://hooks.example/slow-drip', '{"event":"failover"}', {
+          timeoutMs: 140,
+          lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+          requestImpl: ((_opts: any, onResponse: any) =>
+            http.request({ host: '127.0.0.1', port, method: 'POST', path: '/slow-drip' }, onResponse)) as any,
+        }),
+      /timed out/i,
+    );
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 340, `Expected hard total deadline well below 420ms, took ${elapsed}ms`);
+  } finally {
+    for (const t of timers) clearInterval(t);
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

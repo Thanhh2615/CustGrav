@@ -351,6 +351,7 @@ function loadCustomModels(options = {}) {
 function loadCustomModelsUncached(filePath, options = {}, encryptionAvailable = false) {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { validateCustomModel } = require('./schemaValidator');
+    const captureFp = () => typeof modelCache_1.captureFileFingerprint === 'function' ? (0, modelCache_1.captureFileFingerprint)(filePath) : undefined;
     if (!fs.existsSync(filePath)) {
         const defaultModels = {
             models: [
@@ -382,6 +383,8 @@ function loadCustomModelsUncached(filePath, options = {}, encryptionAvailable = 
                 },
             ],
         };
+        let createdDefault = false;
+        let writtenFingerprint;
         try {
             fs.mkdirSync(path.dirname(filePath), { recursive: true });
             defaultModels.models.forEach((m) => {
@@ -389,6 +392,8 @@ function loadCustomModelsUncached(filePath, options = {}, encryptionAvailable = 
             });
             const encrypted = cryptoStore.encryptModels(defaultModels.models);
             fs.writeFileSync(filePath, JSON.stringify({ models: encrypted }, null, 2), 'utf-8');
+            createdDefault = true;
+            writtenFingerprint = captureFp();
         }
         catch (e) {
             electron_log_1.default.error('[Proxy] Failed to write default custom_models.json', e);
@@ -396,8 +401,12 @@ function loadCustomModelsUncached(filePath, options = {}, encryptionAvailable = 
         return {
             models: cryptoStore.decryptModels(defaultModels.models),
             meta: [],
+            fileMutated: createdDefault,
+            writtenFingerprint,
         };
     }
+    let fileMutated = false;
+    let writtenFingerprint;
     try {
         const models = (0, modelStore_1.readModelConfig)(filePath);
         // Auto-migration check. The retired base64 form was saved with the encrypted flags set, so it is
@@ -448,6 +457,8 @@ function loadCustomModelsUncached(filePath, options = {}, encryptionAvailable = 
             }
             try {
                 (0, modelStore_1.writeJsonAtomic)(filePath, { models: encryptedModels });
+                fileMutated = true;
+                writtenFingerprint = captureFp();
                 electron_log_1.default.info('[Proxy] Successfully migrated custom_models.json to encrypted format.');
                 // Continue through validation and enabled filtering below.
             }
@@ -547,7 +558,7 @@ function loadCustomModelsUncached(filePath, options = {}, encryptionAvailable = 
         if (validModels.length < decrypted.length) {
             electron_log_1.default.info(`[Proxy] Loaded ${validModels.length}/${decrypted.length} valid models (${decrypted.length - validModels.length} skipped)`);
         }
-        return { models: validModels, meta: unreadableList };
+        return { models: validModels, meta: unreadableList, fileMutated, writtenFingerprint };
     }
     catch (e) {
         electron_log_1.default.error('[Proxy] Failed to parse custom_models.json', e);

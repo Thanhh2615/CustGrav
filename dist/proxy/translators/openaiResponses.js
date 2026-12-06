@@ -526,6 +526,8 @@ function mapOpenAIResponsesChunkToGemini(chunk, modelName, streamKey, toolSchema
         const callId = explicitCallId || existing?.id || itemId;
         const name = (typeof item.name === 'string' && item.name) || existing?.name || '';
         const args = resolveResponsesItemDoneArguments(context.toolCalls, chunk);
+        // Finalize and clear pending partial delta state so response.completed does not re-validate stale fragments.
+        delete context.toolCalls[key];
         cursor.emittedToolsByIndex.set(key, { itemId, callId: explicitCallId });
         if (itemId)
             cursor.emittedItemIds.add(itemId);
