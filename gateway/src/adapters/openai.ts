@@ -8,7 +8,6 @@ import { openAIEndpoint, workersAIBaseUrl } from '../provider-endpoints.js';
 
 const OPEN_THINK = '<think>';
 const CLOSE_THINK = '</think>';
-const CODE_FENCE = '```';
 
 function mapOpenAIFinishReason(reason: unknown): string | undefined {
   if (typeof reason !== 'string' || !reason) return undefined;
@@ -28,6 +27,13 @@ function extractOpenAIUsage(raw: Record<string, any> | null | undefined): Stream
   if (typeof cached === 'number') { usage.cachedTokens = cached; hasAny = true; }
   const thought = raw.completion_tokens_details?.reasoning_tokens ?? raw.reasoning_tokens;
   if (typeof thought === 'number') { usage.thoughtTokens = thought; hasAny = true; }
+  if (typeof raw.total_tokens === 'number') {
+    usage.totalTokens = raw.total_tokens;
+    hasAny = true;
+  } else if (usage.inputTokens !== undefined && usage.outputTokens !== undefined) {
+    // OpenAI completion_tokens already includes reasoning_tokens, so total is prompt + completion.
+    usage.totalTokens = usage.inputTokens + usage.outputTokens;
+  }
   return hasAny ? usage : undefined;
 }
 
@@ -48,7 +54,9 @@ function longestPartialPrefixSuffix(text: string, tokens: readonly string[]): nu
 function createThinkTagParser(getSessionId?: () => string | undefined) {
   let pending = '';
   let inThink = false;
-  let inFence = false;
+  let fence: { char: '`' | '~'; len: number } | null = null;
+  let inlineCodeLen = 0;
+  let atLineStart = true;
 
   const makeChunk = (type: 'text' | 'thought', content: string): StreamChunk => {
     const sessionId = getSessionId?.();
@@ -65,6 +73,7 @@ function createThinkTagParser(getSessionId?: () => string | undefined) {
             if (endIdx > 0) yield makeChunk('thought', pending.slice(0, endIdx));
             pending = pending.slice(endIdx + CLOSE_THINK.length);
             inThink = false;
+            atLineStart = false;
             continue;
           }
           const keep = longestPartialPrefixSuffix(pending, [CLOSE_THINK]);
@@ -75,43 +84,173 @@ function createThinkTagParser(getSessionId?: () => string | undefined) {
           }
           break;
         }
-        if (inFence) {
-          const fenceEnd = pending.indexOf(CODE_FENCE);
-          if (fenceEnd >= 0) {
-            const cut = fenceEnd + CODE_FENCE.length;
-            yield makeChunk('text', pending.slice(0, cut));
-            pending = pending.slice(cut);
-            inFence = false;
+
+        if (fence) {
+          const nlIdx = pending.indexOf('\n');
+          if (nlIdx >= 0) {
+            const line = pending.slice(0, nlIdx + 1);
+            if (atLineStart) {
+              const stripped = line.replace(/\r?\n$/, '');
+              const m = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(stripped);
+              if (m && m[1][0] === fence.char && m[1].length >= fence.len) {
+                fence = null;
+              }
+            }
+            yield makeChunk('text', line);
+            pending = pending.slice(nlIdx + 1);
+            atLineStart = true;
             continue;
           }
-          const keep = longestPartialPrefixSuffix(pending, [CODE_FENCE]);
-          const emitLen = pending.length - keep;
+          if (!atLineStart) {
+            yield makeChunk('text', pending);
+            pending = '';
+            break;
+          }
+          const fenceChar = fence.char;
+          const partialCloseRe = new RegExp(`^ {0,3}${fenceChar}*[ \\t]*\\r?$`);
+          if (partialCloseRe.test(pending)) {
+            break;
+          }
+          yield makeChunk('text', pending);
+          pending = '';
+          atLineStart = false;
+          break;
+        }
+
+        if (inlineCodeLen > 0) {
+          const blankMatch = /\r?\n\r?\n/.exec(pending);
+          const btIdx = pending.indexOf('`');
+          if (blankMatch && (btIdx < 0 || blankMatch.index < btIdx)) {
+            const cut = blankMatch.index + blankMatch[0].length;
+            yield makeChunk('text', pending.slice(0, cut));
+            pending = pending.slice(cut);
+            inlineCodeLen = 0;
+            atLineStart = true;
+            continue;
+          }
+          if (btIdx >= 0) {
+            if (btIdx > 0) {
+              const prefix = pending.slice(0, btIdx);
+              yield makeChunk('text', prefix);
+              atLineStart = prefix.endsWith('\n');
+              pending = pending.slice(btIdx);
+            }
+            let runEnd = 0;
+            while (runEnd < pending.length && pending[runEnd] === '`') runEnd++;
+            if (runEnd === pending.length) break;
+            yield makeChunk('text', pending.slice(0, runEnd));
+            pending = pending.slice(runEnd);
+            atLineStart = false;
+            if (runEnd === inlineCodeLen) inlineCodeLen = 0;
+            continue;
+          }
+          const hold = pending.endsWith('\r\n') ? 2 : pending.endsWith('\n') || pending.endsWith('\r') ? 1 : 0;
+          const emitLen = pending.length - hold;
           if (emitLen > 0) {
-            yield makeChunk('text', pending.slice(0, emitLen));
+            const chunk = pending.slice(0, emitLen);
+            yield makeChunk('text', chunk);
+            atLineStart = chunk.endsWith('\n');
             pending = pending.slice(emitLen);
           }
           break;
         }
-        const fenceIdx = pending.indexOf(CODE_FENCE);
+
+        if (atLineStart) {
+          let spaces = 0;
+          while (spaces < pending.length && spaces < 3 && pending[spaces] === ' ') spaces++;
+          if (spaces === pending.length && spaces <= 3) break;
+          const ch = pending[spaces];
+          if (ch === '`' || ch === '~') {
+            let runEnd = spaces;
+            while (runEnd < pending.length && pending[runEnd] === ch) runEnd++;
+            if (runEnd === pending.length) break;
+            const runLen = runEnd - spaces;
+            if (runLen >= 3) {
+              const nlIdx = pending.indexOf('\n', runEnd);
+              if (ch === '`') {
+                const infoEnd = nlIdx >= 0 ? nlIdx : pending.length;
+                const infoStr = pending.slice(runEnd, infoEnd);
+                if (infoStr.includes('`')) {
+                  yield makeChunk('text', pending.slice(0, runEnd));
+                  pending = pending.slice(runEnd);
+                  inlineCodeLen = runLen;
+                  atLineStart = false;
+                  continue;
+                }
+                if (nlIdx < 0) break;
+                yield makeChunk('text', pending.slice(0, nlIdx + 1));
+                pending = pending.slice(nlIdx + 1);
+                fence = { char: '`', len: runLen };
+                atLineStart = true;
+                continue;
+              }
+              if (nlIdx >= 0) {
+                yield makeChunk('text', pending.slice(0, nlIdx + 1));
+                pending = pending.slice(nlIdx + 1);
+                fence = { char: '~', len: runLen };
+                atLineStart = true;
+              } else {
+                yield makeChunk('text', pending.slice(0, runEnd));
+                pending = pending.slice(runEnd);
+                fence = { char: '~', len: runLen };
+                atLineStart = false;
+              }
+              continue;
+            }
+            yield makeChunk('text', pending.slice(0, runEnd));
+            pending = pending.slice(runEnd);
+            if (ch === '`') inlineCodeLen = runLen;
+            atLineStart = false;
+            continue;
+          }
+        }
+
+        const nlIdx = pending.indexOf('\n');
+        const btIdx = pending.indexOf('`');
         const thinkIdx = pending.indexOf(OPEN_THINK);
-        if (fenceIdx >= 0 && (thinkIdx < 0 || fenceIdx < thinkIdx)) {
-          const cut = fenceIdx + CODE_FENCE.length;
-          yield makeChunk('text', pending.slice(0, cut));
-          pending = pending.slice(cut);
-          inFence = true;
+        const candidates = [
+          nlIdx >= 0 ? { kind: 'nl' as const, idx: nlIdx } : null,
+          btIdx >= 0 ? { kind: 'bt' as const, idx: btIdx } : null,
+          thinkIdx >= 0 ? { kind: 'think' as const, idx: thinkIdx } : null,
+        ].filter((c): c is NonNullable<typeof c> => c !== null);
+
+        if (candidates.length > 0) {
+          candidates.sort((a, b) => a.idx - b.idx);
+          const first = candidates[0];
+          if (first.kind === 'nl') {
+            yield makeChunk('text', pending.slice(0, first.idx + 1));
+            pending = pending.slice(first.idx + 1);
+            atLineStart = true;
+            continue;
+          }
+          if (first.kind === 'think') {
+            if (first.idx > 0) yield makeChunk('text', pending.slice(0, first.idx));
+            pending = pending.slice(first.idx + OPEN_THINK.length);
+            inThink = true;
+            atLineStart = false;
+            continue;
+          }
+          if (first.idx > 0) {
+            yield makeChunk('text', pending.slice(0, first.idx));
+            pending = pending.slice(first.idx);
+            atLineStart = false;
+          }
+          let runEnd = 0;
+          while (runEnd < pending.length && pending[runEnd] === '`') runEnd++;
+          if (runEnd === pending.length) break;
+          yield makeChunk('text', pending.slice(0, runEnd));
+          pending = pending.slice(runEnd);
+          inlineCodeLen = runEnd;
+          atLineStart = false;
           continue;
         }
-        if (thinkIdx >= 0) {
-          if (thinkIdx > 0) yield makeChunk('text', pending.slice(0, thinkIdx));
-          pending = pending.slice(thinkIdx + OPEN_THINK.length);
-          inThink = true;
-          continue;
-        }
-        const keep = longestPartialPrefixSuffix(pending, [OPEN_THINK, CODE_FENCE]);
+
+        const keep = longestPartialPrefixSuffix(pending, [OPEN_THINK]);
         const emitLen = pending.length - keep;
         if (emitLen > 0) {
           yield makeChunk('text', pending.slice(0, emitLen));
           pending = pending.slice(emitLen);
+          atLineStart = false;
         }
         break;
       }
@@ -374,7 +513,12 @@ export class OpenAICompatAdapter implements ModelAdapter {
     tools?: Record<string, unknown>,
     config?: Record<string, unknown>,
   ): Record<string, unknown> {
-    const body: Record<string, unknown> = { model, messages: this.serializeMessages(messages), stream: true };
+    const body: Record<string, unknown> = {
+      model,
+      messages: this.serializeMessages(messages),
+      stream: true,
+      stream_options: { include_usage: true },
+    };
     if (tools && Object.keys(tools).length > 0) {
       body.tools = Object.entries(tools).map(([name, tool]: [string, any]) => ({
         type: 'function',

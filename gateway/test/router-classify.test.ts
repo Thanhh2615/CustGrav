@@ -236,3 +236,40 @@ test('B3: DISABLE_GLOBAL_FALLBACK=1 blocks second-pass global fallback to unconf
     else process.env.DISABLE_GLOBAL_FALLBACK = prev;
   }
 });
+
+test('B4: Router preserves valid empty-content SAFETY completion without failover', async () => {
+  const triedProviders: string[] = [];
+  const resolver = {
+    routingMode: 'priority-chain',
+    defaultModel: 'primary-model',
+    getProvidersForModel: () => ['primary', 'secondary'],
+    getFallbackModels: (m: string) => [m],
+    resolve: (m: string) => m,
+    getProviderMap: () => ({}),
+    getDefaultModel: () => 'primary-model',
+  };
+  const router = new Router([], resolver as any, { retries: 0, backoffMs: 1 });
+  (router as any).adapters.set('primary', {
+    provider: 'primary',
+    async *stream() {
+      triedProviders.push('primary');
+      yield { type: 'done' as const, finishReason: 'SAFETY', usage: { inputTokens: 10, outputTokens: 0 } };
+    },
+  });
+  (router as any).adapters.set('secondary', {
+    provider: 'secondary',
+    async *stream() {
+      triedProviders.push('secondary');
+      yield { type: 'text' as const, content: 'fallback-should-not-run' };
+    },
+  });
+  const chunks: StreamChunk[] = [];
+  for await (const c of router.execute(['primary', 'secondary'], 'demo', [{ role: 'user', content: 'blocked' }])) {
+    chunks.push(c);
+  }
+  assert.deepEqual(triedProviders, ['primary']);
+  const done = chunks.find(c => c.type === 'done');
+  assert.ok(done, 'expected SAFETY done chunk to be yielded');
+  assert.equal(done.finishReason, 'SAFETY');
+  assert.equal(chunks.some(c => c.type === 'error'), false);
+});

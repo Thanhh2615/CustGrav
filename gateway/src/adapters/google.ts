@@ -12,6 +12,8 @@ function extractGoogleUsage(raw: Record<string, any> | null | undefined): Stream
   if (typeof raw.candidatesTokenCount === 'number') { usage.outputTokens = raw.candidatesTokenCount; hasAny = true; }
   if (typeof raw.cachedContentTokenCount === 'number') { usage.cachedTokens = raw.cachedContentTokenCount; hasAny = true; }
   if (typeof raw.thoughtsTokenCount === 'number') { usage.thoughtTokens = raw.thoughtsTokenCount; hasAny = true; }
+  if (typeof raw.toolUsePromptTokenCount === 'number') { usage.toolUseTokens = raw.toolUsePromptTokenCount; hasAny = true; }
+  if (typeof raw.totalTokenCount === 'number') { usage.totalTokens = raw.totalTokenCount; hasAny = true; }
   return hasAny ? usage : undefined;
 }
 

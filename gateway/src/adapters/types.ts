@@ -5,6 +5,8 @@ export interface StreamUsage {
   outputTokens?: number;
   cachedTokens?: number;
   thoughtTokens?: number;
+  toolUseTokens?: number;
+  totalTokens?: number;
 }
 
 export interface StreamChunk {

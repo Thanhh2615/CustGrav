@@ -217,7 +217,7 @@ export async function* streamResponse(
 export async function generateResponse(
   mapped: MappedRequest,
   modelId?: string,
-): Promise<{ text: string; finishReason: string | null }> {
+): Promise<{ text: string; finishReason: string | null; usage?: StreamUsage }> {
   const model = modelId || 'default';
   const r = getRouter();
   const providerIds = config.providers.filter(p => p.enabled).sort((a,b) => a.priority - b.priority).map(p => p.id);
@@ -235,12 +235,16 @@ export async function generateResponse(
 
     let text = '';
     let finishReason: string | undefined;
+    let usage: StreamUsage | undefined;
     for await (const chunk of gen) {
       if (chunk.type === 'text') text += chunk.content || '';
-      if (chunk.type === 'done' && chunk.finishReason) finishReason = chunk.finishReason;
+      if (chunk.type === 'done') {
+        if (chunk.finishReason) finishReason = chunk.finishReason;
+        if (chunk.usage) usage = { ...usage, ...chunk.usage };
+      }
       if (chunk.type === 'error') throw new Error(chunk.content);
     }
-    return { text, finishReason: finishReason || 'STOP' };
+    return { text, finishReason: finishReason || 'STOP', ...(usage ? { usage } : {}) };
   } catch (err: any) {
     logger.error(`[engine] generate error`, { error: err.message });
     return { text: `Error: ${err.message}`, finishReason: 'ERROR' };

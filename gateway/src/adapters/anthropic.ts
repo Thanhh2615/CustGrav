@@ -84,25 +84,41 @@ export class AnthropicAdapter implements ModelAdapter {
     // each other. Anthropic's SSE protocol assigns a unique `index` to each
     // content_block_start/delta/stop triplet.
     const toolBlocks = new Map<number, { id?: string; name: string; args: string }>();
-    const usage: StreamUsage = {};
+    let uncachedInputTokens: number | undefined;
+    let cacheCreationInputTokens: number | undefined;
+    let cacheReadInputTokens: number | undefined;
+    let outputTokens: number | undefined;
     let hasUsage = false;
     let finishReason: string | undefined;
     let emittedDone = false;
 
     const mergeUsage = (raw: Record<string, unknown> | null | undefined): void => {
       if (!raw || typeof raw !== 'object') return;
-      if (typeof raw.input_tokens === 'number') { usage.inputTokens = raw.input_tokens; hasUsage = true; }
-      if (typeof raw.output_tokens === 'number') { usage.outputTokens = raw.output_tokens; hasUsage = true; }
-      const cached =
-        (typeof raw.cache_read_input_tokens === 'number' ? raw.cache_read_input_tokens : 0) +
-        (typeof raw.cache_creation_input_tokens === 'number' ? raw.cache_creation_input_tokens : 0);
-      if (
-        typeof raw.cache_read_input_tokens === 'number' ||
-        typeof raw.cache_creation_input_tokens === 'number'
-      ) {
-        usage.cachedTokens = cached;
-        hasUsage = true;
+      if (typeof raw.input_tokens === 'number') { uncachedInputTokens = raw.input_tokens; hasUsage = true; }
+      if (typeof raw.cache_creation_input_tokens === 'number') { cacheCreationInputTokens = raw.cache_creation_input_tokens; hasUsage = true; }
+      if (typeof raw.cache_read_input_tokens === 'number') { cacheReadInputTokens = raw.cache_read_input_tokens; hasUsage = true; }
+      if (typeof raw.output_tokens === 'number') { outputTokens = raw.output_tokens; hasUsage = true; }
+    };
+
+    const buildUsage = (): StreamUsage | undefined => {
+      if (!hasUsage) return undefined;
+      const usage: StreamUsage = {};
+      const hasInput =
+        uncachedInputTokens !== undefined ||
+        cacheCreationInputTokens !== undefined ||
+        cacheReadInputTokens !== undefined;
+      if (hasInput) {
+        usage.inputTokens =
+          (uncachedInputTokens ?? 0) +
+          (cacheCreationInputTokens ?? 0) +
+          (cacheReadInputTokens ?? 0);
       }
+      if (outputTokens !== undefined) usage.outputTokens = outputTokens;
+      if (cacheReadInputTokens !== undefined) usage.cachedTokens = cacheReadInputTokens;
+      if (usage.inputTokens !== undefined && usage.outputTokens !== undefined) {
+        usage.totalTokens = usage.inputTokens + usage.outputTokens;
+      }
+      return usage;
     };
 
     const parseDataLine = (line: string): string | null => {
@@ -187,10 +203,11 @@ export class AnthropicAdapter implements ModelAdapter {
         }
         toolBlocks.clear();
         emittedDone = true;
+        const finalUsage = buildUsage();
         yield {
           type: 'done',
           ...(finishReason ? { finishReason } : {}),
-          ...(hasUsage ? { usage: { ...usage } } : {}),
+          ...(finalUsage ? { usage: finalUsage } : {}),
         };
         return true;
       }
@@ -212,10 +229,11 @@ export class AnthropicAdapter implements ModelAdapter {
           if (data === null) continue;
           if (data === '[DONE]') {
             emittedDone = true;
+            const finalUsage = buildUsage();
             yield {
               type: 'done',
               ...(finishReason ? { finishReason } : {}),
-              ...(hasUsage ? { usage: { ...usage } } : {}),
+              ...(finalUsage ? { usage: finalUsage } : {}),
             };
             return;
           }
@@ -233,8 +251,13 @@ export class AnthropicAdapter implements ModelAdapter {
       if (buffer.trim()) {
         const data = parseDataLine(buffer);
         if (data && data !== '[DONE]') {
+          let event: any;
+          let parsedOk = false;
           try {
-            const event = JSON.parse(data);
+            event = JSON.parse(data);
+            parsedOk = true;
+          } catch { /* ignore trailing malformed fragment */ }
+          if (parsedOk) {
             const gen = handleEvent(this, event);
             let step = gen.next();
             while (!step.done) {
@@ -242,7 +265,7 @@ export class AnthropicAdapter implements ModelAdapter {
               step = gen.next();
             }
             if (step.value) return;
-          } catch { /* ignore trailing malformed fragment */ }
+          }
         }
       }
       for (const [, block] of toolBlocks) {
@@ -255,10 +278,11 @@ export class AnthropicAdapter implements ModelAdapter {
       }
       toolBlocks.clear();
       if (!emittedDone && (finishReason || hasUsage)) {
+        const finalUsage = buildUsage();
         yield {
           type: 'done',
           ...(finishReason ? { finishReason } : {}),
-          ...(hasUsage ? { usage: { ...usage } } : {}),
+          ...(finalUsage ? { usage: finalUsage } : {}),
         };
       }
     } finally {

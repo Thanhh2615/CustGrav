@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { BUILTIN_PROVIDERS } from '../src/provider-catalog.js';
 import { validateWebhookUrl } from '../src/dashboard.js';
+import { postValidatedWebhook } from '../src/router.js';
 
 const html = fs.readFileSync(new URL('../dashboard/index.html', import.meta.url), 'utf8');
 function definition(name: string, next: string): string {
@@ -266,4 +267,76 @@ test('validateWebhookUrl rejects non-https, loopback, link-local, RFC1918, and D
     lookup: async () => [{ address: '93.184.216.34', family: 4 }],
   });
   assert.equal(ok.href, 'https://hooks.example/ok');
+});
+
+test('postValidatedWebhook pins resolved IP to socket lookup, keeps TLS servername, and rejects 3xx redirects', async () => {
+  let lookupCalls = 0;
+  let capturedOpts: any = null;
+  const fakeRequest = (opts: any, onResponse: (res: any) => void) => {
+    capturedOpts = opts;
+    const req: any = {
+      on() { return req; },
+      setTimeout() { return req; },
+      write() {},
+      end() {
+        queueMicrotask(() => {
+          onResponse({ statusCode: 204, resume() {}, on(ev: string, fn: () => void) { if (ev === 'end') queueMicrotask(fn); } });
+        });
+      },
+      destroy() {},
+    };
+    return req;
+  };
+  const result = await postValidatedWebhook(
+    'https://hooks.example/event',
+    JSON.stringify({ event: 'test' }),
+    {
+      lookup: async () => {
+        lookupCalls++;
+        return [{ address: '93.184.216.34', family: 4 }];
+      },
+      requestImpl: fakeRequest as any,
+    },
+  );
+  assert.deepEqual(result, { ok: true, status: 204 });
+  assert.equal(lookupCalls, 1, 'DNS lookup must run once during validation and never re-resolve at connect time');
+  assert.equal(capturedOpts.hostname, 'hooks.example');
+  assert.equal(capturedOpts.servername, 'hooks.example');
+  // Verify the custom socket lookup returns the exact pinned IP for both single and { all: true } modes
+  const single = await new Promise<{ address: string; family: number }>((resolve, reject) => {
+    capturedOpts.lookup('hooks.example', {}, (err: any, address: string, family: number) =>
+      err ? reject(err) : resolve({ address, family }),
+    );
+  });
+  assert.deepEqual(single, { address: '93.184.216.34', family: 4 });
+  const all = await new Promise<Array<{ address: string; family: number }>>((resolve, reject) => {
+    capturedOpts.lookup('hooks.example', { all: true }, (err: any, entries: Array<{ address: string; family: number }>) =>
+      err ? reject(err) : resolve(entries),
+    );
+  });
+  assert.deepEqual(all, [{ address: '93.184.216.34', family: 4 }]);
+
+  // 3xx redirect must fail closed
+  const redirectRequest = (_opts: any, onResponse: (res: any) => void) => {
+    const req: any = {
+      on() { return req; },
+      setTimeout() { return req; },
+      write() {},
+      end() {
+        queueMicrotask(() => {
+          onResponse({ statusCode: 302, headers: { location: 'http://169.254.169.254/' }, resume() {}, on() {} });
+        });
+      },
+      destroy() {},
+    };
+    return req;
+  };
+  await assert.rejects(
+    () =>
+      postValidatedWebhook('https://hooks.example/redirect', '{}', {
+        lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+        requestImpl: redirectRequest as any,
+      }),
+    /redirect/i,
+  );
 });

@@ -28,3 +28,25 @@ test('CLI setup/start/status/stop works in an isolated profile without desktop p
     await assert.rejects(fetch(`http://127.0.0.1:${first.generationPort}/health`));
   } finally { try { await run(['stop']); } catch { /* already stopped */ } }
 });
+
+test('CLI stop succeeds when AG_GATEWAY_ADMIN_TOKEN is configured separately from AG_GATEWAY_TOKEN', { timeout: 30000 }, async () => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-gateway-admin-stop-'));
+  const adminToken = 'dedicated-admin-shutdown-token-123456';
+  const run = (args: string[], extraEnv: Record<string, string> = {}) => new Promise<string>((resolve, reject) => {
+    const child = spawn(process.execPath, ['dist/cli.js', ...args], {
+      env: { ...process.env, AG_GATEWAY_DATA_DIR: profile, AG_GATEWAY_ADMIN_TOKEN: adminToken, ...extraEnv },
+      windowsHide: true,
+    });
+    let output = ''; child.stdout.on('data', c => output += c); child.stderr.on('data', c => output += c);
+    child.on('error', reject); child.on('exit', code => code ? reject(new Error(output)) : resolve(output));
+  });
+  await run(['setup', '--non-interactive']);
+  await run(['config', 'set', 'PROXY_PORT', '0']);
+  await run(['config', 'set', 'API_PORT', '0']);
+  try {
+    assert.match(await run(['start']), /Gateway started/);
+    assert.match(await run(['stop']), /shutdown requested/);
+    for (let i = 0; i < 30 && fs.existsSync(path.join(profile, 'runtime.json')); i++) await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(fs.existsSync(path.join(profile, 'runtime.json')), false);
+  } finally { try { await run(['stop']); } catch { /* already stopped */ } }
+});

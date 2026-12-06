@@ -20,6 +20,7 @@ export interface RequestRecord {
   cost?: number;
   attempts?: number;
   failoverEvents?: string;
+  finishReason?: string;
   requestInput?: Record<string, unknown>;
 }
 
@@ -43,6 +44,7 @@ class RequestStore extends EventEmitter {
       attempts: record.attempts,
       cost: record.cost,
       failoverEvents: record.failoverEvents,
+      finishReason: record.finishReason,
     });
     if (record.requestInput) db.saveRequestSnapshot(record.id, record.requestInput);
     const { requestInput: _snapshot, ...publicRecord } = record;

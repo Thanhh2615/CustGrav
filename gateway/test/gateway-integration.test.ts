@@ -578,7 +578,36 @@ test('real upstream usage and finish_reason propagate to Gemini JSON and SSE res
     assert.equal(last.candidates[0].finishReason, 'MAX_TOKENS');
     assert.equal(last.usageMetadata.promptTokenCount, 321);
     assert.equal(last.usageMetadata.candidatesTokenCount, 64);
+
+    // requestStore / SQLite must persist finish_reason alongside real usage tokens
+    const db = new DatabaseSync(path.join(process.env.AG_GATEWAY_DATA_DIR!, 'data', 'gateway.db'), { readOnly: true });
+    try {
+      const row = db.prepare("SELECT finish_reason, prompt_tokens, output_tokens FROM requests WHERE direction = 'outgoing' ORDER BY timestamp DESC LIMIT 1").get() as any;
+      assert.equal(row.finish_reason, 'MAX_TOKENS');
+      assert.equal(row.prompt_tokens, 321);
+      assert.equal(row.output_tokens, 64);
+    } finally {
+      db.close();
+    }
+
+    // generateResponse must also preserve real usage & finishReason
+    const { generateResponse } = await import('../src/engine.js');
+    const direct = await generateResponse({ messages: [{ role: 'user', content: 'direct test' }] } as any, 'demo');
+    assert.equal(direct.finishReason, 'MAX_TOKENS');
+    assert.deepEqual(direct.usage, { inputTokens: 321, outputTokens: 64, cachedTokens: 12, thoughtTokens: 9, totalTokens: 385 });
   } finally {
     mockRealUsage = false;
   }
+});
+
+test('fallback prompt token estimate does not double-count system instructions after injectContext', async () => {
+  const hugeSystem = 'S'.repeat(4000);
+  const res = await generate(false, {
+    systemInstruction: { parts: [{ text: hugeSystem }] },
+    contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+  });
+  assert.equal(res.status, 200);
+  const body = await res.json() as any;
+  // 4000 chars / 4 = 1000 tokens; double-counting would exceed 2000 tokens!
+  assert.ok(body.usageMetadata.promptTokenCount < 1600, `expected single-counted system tokens, got ${body.usageMetadata.promptTokenCount}`);
 });

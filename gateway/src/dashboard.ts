@@ -10,7 +10,7 @@ import { logger, logBus, getRecentLogs, clearLogBuffer, getLogStats } from './lo
 import { poolFetch } from './http-pool.js';
 import { requestStore } from './request-store.js';
 import { reloadRouter, streamResponse } from './engine.js';
-import { validateWebhookUrl } from './router.js';
+import { postValidatedWebhook, validateWebhookUrl } from './router.js';
 export { validateWebhookUrl };
 import * as db from './db.js';
 import { USER_ENV_PATH, USER_LOGS_DIR, dataFile } from './data-paths.js';
@@ -459,20 +459,9 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
     if (url.pathname === '/api/webhook-test' && method === 'POST') {
       const webhookUrl = config.failoverWebhookUrl;
       if (!webhookUrl) { jsonResp(res, { ok: false, error: 'No FAILOVER_WEBHOOK_URL configured' }, 400); return; }
-      validateWebhookUrl(webhookUrl)
-        .then(validUrl => {
-          const body = JSON.stringify({ event: 'test', timestamp: new Date().toISOString(), message: 'Antigravity webhook test' });
-          return fetch(validUrl.toString(), {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body,
-            redirect: 'error',
-            signal: AbortSignal.timeout(5000),
-          }).then(async r => {
-            await r.body?.cancel().catch(() => {});
-            jsonResp(res, { ok: r.ok, status: r.status });
-          });
-        })
+      const body = JSON.stringify({ event: 'test', timestamp: new Date().toISOString(), message: 'Antigravity webhook test' });
+      postValidatedWebhook(webhookUrl, body)
+        .then(result => jsonResp(res, { ok: result.ok, status: result.status }))
         .catch((e: any) => jsonResp(res, { ok: false, error: e.message }, 400));
       return;
     }

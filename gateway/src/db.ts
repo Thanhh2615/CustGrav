@@ -53,8 +53,9 @@ export function init(): void {
     CREATE INDEX IF NOT EXISTS idx_logs_timestamp ON logs(timestamp);
   `);
 
-  // Migration: add failover_events column if missing
+  // Migration: add failover_events and finish_reason columns if missing
   try { db.exec("ALTER TABLE requests ADD COLUMN failover_events TEXT"); } catch { /* already exists */ }
+  try { db.exec("ALTER TABLE requests ADD COLUMN finish_reason TEXT"); } catch { /* already exists */ }
 }
 
 export function insertRequest(r: {
@@ -63,12 +64,13 @@ export function insertRequest(r: {
   type: string; content: string; promptTokens?: number;
   outputTokens?: number; toolCalls?: string; error?: string;
   durationMs?: number; attempts?: number; cost?: number; failoverEvents?: string;
+  finishReason?: string;
 }): void {
   const stmt = db.prepare(`
-    INSERT OR REPLACE INTO requests (id, session_id, timestamp, model, resolved_model, provider, direction, type, content, prompt_tokens, output_tokens, tool_calls, error, duration_ms, attempts, cost, failover_events)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT OR REPLACE INTO requests (id, session_id, timestamp, model, resolved_model, provider, direction, type, content, prompt_tokens, output_tokens, tool_calls, error, duration_ms, attempts, cost, failover_events, finish_reason)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  stmt.run(r.id, r.sessionId || null, r.timestamp, r.model, r.resolvedModel, r.provider, r.direction, r.type, r.content, r.promptTokens || 0, r.outputTokens || 0, r.toolCalls || null, r.error || null, r.durationMs || null, r.attempts || 1, r.cost || 0, r.failoverEvents || null);
+  stmt.run(r.id, r.sessionId || null, r.timestamp, r.model, r.resolvedModel, r.provider, r.direction, r.type, r.content, r.promptTokens || 0, r.outputTokens || 0, r.toolCalls || null, r.error || null, r.durationMs || null, r.attempts || 1, r.cost || 0, r.failoverEvents || null, r.finishReason || null);
 }
 
 export function getAllRequests(limit = 500, offset = 0): any[] {

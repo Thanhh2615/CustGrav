@@ -1,5 +1,7 @@
 import { setTimeout as wait } from 'node:timers/promises';
 import dns from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import { checkBlocked } from './blocklist.js';
 import { checkRateLimit, recordRequest } from './rate-limiter.js';
@@ -10,10 +12,42 @@ import { createAdapter } from './adapter.js';
 import type { ModelAdapter, StreamChunk } from './adapters/types.js';
 import type { OpenAIMessage } from './mapper.js';
 import type { ModelResolver } from './models.js';
-import { poolFetch } from './http-pool.js';
 
 export interface WebhookValidationOptions {
   lookup?: (hostname: string, options: { all: true }) => Promise<Array<{ address: string; family: number }>>;
+}
+
+export interface ResolvedWebhookTarget {
+  url: URL;
+  hostname: string;
+  address: string;
+  family: 4 | 6;
+}
+
+export interface PostWebhookOptions extends WebhookValidationOptions {
+  timeoutMs?: number;
+  requestImpl?: (
+    options: https.RequestOptions,
+    callback: (res: http.IncomingMessage) => void,
+  ) => http.ClientRequest;
+}
+
+const NON_EMPTY_TERMINAL_FINISH_REASONS = new Set([
+  'SAFETY',
+  'RECITATION',
+  'BLOCKLIST',
+  'PROHIBITED_CONTENT',
+  'SPII',
+  'IMAGE_SAFETY',
+  'MALFORMED_FUNCTION_CALL',
+  'MAX_TOKENS',
+]);
+
+function isValidTerminalWithoutContent(doneChunk?: StreamChunk): boolean {
+  return Boolean(
+    doneChunk?.finishReason &&
+      NON_EMPTY_TERMINAL_FINISH_REASONS.has(doneChunk.finishReason.toUpperCase()),
+  );
 }
 
 function isBlockedIPv4Octets(a: number, b: number, c: number, d: number): boolean {
@@ -100,8 +134,11 @@ function isBlockedIPAddress(address: string): boolean {
   return true;
 }
 
-/** Validate a failover webhook URL against SSRF (HTTPS-only + DNS/IP private-network blocklist). */
-export async function validateWebhookUrl(rawUrl: string, options: WebhookValidationOptions = {}): Promise<URL> {
+/** Resolve and validate a failover webhook URL against SSRF, pinning the verified IP address. */
+export async function resolveValidatedWebhook(
+  rawUrl: string,
+  options: WebhookValidationOptions = {},
+): Promise<ResolvedWebhookTarget> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl.trim());
@@ -123,11 +160,12 @@ export async function validateWebhookUrl(rawUrl: string, options: WebhookValidat
   if (!hostLower || hostLower === 'localhost' || hostLower.endsWith('.localhost')) {
     if (!isAllowlistedHost) throw new Error('Webhook URL cannot target localhost or loopback');
   }
-  if (net.isIP(hostLower)) {
+  const ipVersion = net.isIP(hostLower);
+  if (ipVersion) {
     if (!isAllowlistedHost && isBlockedIPAddress(hostLower)) {
       throw new Error('Webhook URL cannot target a private, loopback, or link-local IP address');
     }
-    return parsed;
+    return { url: parsed, hostname: hostLower, address: hostLower, family: ipVersion === 6 ? 6 : 4 };
   }
   const lookupFn = options.lookup ?? ((h: string, opts: { all: true }) => dns.lookup(h, opts));
   let records: Array<{ address: string; family: number }>;
@@ -146,24 +184,83 @@ export async function validateWebhookUrl(rawUrl: string, options: WebhookValidat
       }
     }
   }
-  return parsed;
+  const pinned = records[0];
+  const pinnedFamily: 4 | 6 = pinned.family === 6 || net.isIP(pinned.address) === 6 ? 6 : 4;
+  return { url: parsed, hostname: hostLower, address: pinned.address, family: pinnedFamily };
+}
+
+/** Validate a failover webhook URL against SSRF (HTTPS-only + DNS/IP private-network blocklist). */
+export async function validateWebhookUrl(rawUrl: string, options: WebhookValidationOptions = {}): Promise<URL> {
+  const resolved = await resolveValidatedWebhook(rawUrl, options);
+  return resolved.url;
+}
+
+/** POST JSON to a validated webhook URL pinned strictly to its pre-validated IP (prevents DNS rebinding & redirects). */
+export async function postValidatedWebhook(
+  rawUrl: string,
+  payload: string,
+  options: PostWebhookOptions = {},
+): Promise<{ ok: boolean; status: number }> {
+  const resolved = await resolveValidatedWebhook(rawUrl, options);
+  const isHttps = resolved.url.protocol === 'https:';
+  const defaultPort = isHttps ? 443 : 80;
+  const port = resolved.url.port ? Number(resolved.url.port) : defaultPort;
+  const timeoutMs = options.timeoutMs ?? 5000;
+  const pinnedLookup = ((_host: string, opts: any, cb?: any) => {
+    const callback = typeof opts === 'function' ? opts : cb;
+    if (typeof opts === 'object' && opts?.all) {
+      callback(null, [{ address: resolved.address, family: resolved.family }]);
+    } else {
+      callback(null, resolved.address, resolved.family);
+    }
+  }) as any;
+  const requestOptions: https.RequestOptions = {
+    protocol: resolved.url.protocol,
+    hostname: resolved.hostname,
+    port,
+    path: `${resolved.url.pathname}${resolved.url.search}`,
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'content-length': Buffer.byteLength(payload),
+      host: resolved.url.host,
+    },
+    lookup: pinnedLookup,
+    ...(isHttps && !net.isIP(resolved.hostname) ? { servername: resolved.hostname } : {}),
+  };
+  const doRequest = options.requestImpl ?? (isHttps ? https.request : http.request);
+  return await new Promise<{ ok: boolean; status: number }>((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      fn();
+    };
+    const req = doRequest(requestOptions, res => {
+      const status = res.statusCode ?? 0;
+      res.resume();
+      if (status >= 300 && status < 400) {
+        req.destroy();
+        finish(() => reject(new Error(`Webhook redirects are not allowed (HTTP ${status})`)));
+        return;
+      }
+      res.on('end', () => finish(() => resolve({ ok: status >= 200 && status < 300, status })));
+      res.on('error', err => finish(() => reject(err)));
+    });
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error('Webhook request timed out'));
+    });
+    req.on('error', err => finish(() => reject(err)));
+    req.write(payload);
+    req.end();
+  });
 }
 
 function fireFailoverWebhook(provider: string, model: string, error: string, status: string): void {
   const url = config.failoverWebhookUrl;
   if (!url) return;
   const body = JSON.stringify({ event: 'failover', provider, model, error, status, timestamp: new Date().toISOString() });
-  void validateWebhookUrl(url)
-    .then(validUrl =>
-      poolFetch(validUrl.toString(), {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body,
-        redirect: 'error',
-        signal: AbortSignal.timeout(5000),
-      } as any),
-    )
-    .catch(() => {});
+  void postValidatedWebhook(url, body).catch(() => {});
 }
 
 export interface RouterOptions {
@@ -415,7 +512,7 @@ export class Router {
               if (((chunk.type === 'text' || chunk.type === 'thought') && chunk.content) || chunk.type === 'tool-call') hasStreamedData = true;
               yield { ...chunk, provider: providerId, resolvedModel };
             }
-            if (!hasStreamedData) throw new Error('Provider returned an empty completion');
+            if (!hasStreamedData && !isValidTerminalWithoutContent(pendingDone)) throw new Error('Provider returned an empty completion');
             if (pendingDone) yield { ...pendingDone, provider: providerId, resolvedModel };
             logger.info(`[router] ${providerId} succeeded with ${resolvedModel}`);
             return;
@@ -589,7 +686,7 @@ export class Router {
                 if (((chunk.type === 'text' || chunk.type === 'thought') && chunk.content) || chunk.type === 'tool-call') hasStreamedData = true;
                 yield { ...chunk, provider: providerId, resolvedModel };
               }
-              if (!hasStreamedData) throw new Error('Provider returned an empty completion');
+              if (!hasStreamedData && !isValidTerminalWithoutContent(pendingDone)) throw new Error('Provider returned an empty completion');
               if (pendingDone) yield { ...pendingDone, provider: providerId, resolvedModel };
               logger.info(`[router] ${providerId} succeeded with ${resolvedModel} (fallback)`);
               return;

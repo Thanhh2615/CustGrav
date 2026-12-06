@@ -61,7 +61,16 @@ async function main(): Promise<void> {
   }
   if (command === 'stop') {
     try { await health(); } catch { console.log('Gateway is already stopped.'); return; }
-    const response = await fetch(`${address()}/admin/shutdown`, { method: 'POST', headers: { Authorization: `Bearer ${process.env.AG_GATEWAY_TOKEN || settings.AG_GATEWAY_TOKEN}` }, signal: AbortSignal.timeout(5000) });
+    const explicitAdmin = process.env.AG_GATEWAY_ADMIN_TOKEN || settings.AG_GATEWAY_ADMIN_TOKEN;
+    const stopToken = explicitAdmin || process.env.AG_GATEWAY_TOKEN || settings.AG_GATEWAY_TOKEN;
+    const response = await fetch(`${address()}/admin/shutdown`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${stopToken}`,
+        ...(explicitAdmin ? { 'x-ag-admin-token': explicitAdmin } : {}),
+      },
+      signal: AbortSignal.timeout(5000),
+    });
     if (!response.ok) throw new Error(`Stop rejected (HTTP ${response.status})`);
     console.log('Gateway shutdown requested.'); return;
   }

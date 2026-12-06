@@ -237,8 +237,34 @@ test('T11-A1: AnthropicAdapter reads thinking_delta, preserves tool_use.id, emit
   const done = out.find(c => c.type === 'done');
   assert.ok(done);
   assert.equal(done.finishReason, 'MAX_TOKENS');
-  assert.deepEqual(done.usage, { inputTokens: 120, outputTokens: 45, cachedTokens: 30 });
+  assert.deepEqual(done.usage, { inputTokens: 150, outputTokens: 45, cachedTokens: 30, totalTokens: 195 });
   assert.equal(out.some(c => c.type === 'text' && c.content === 'must-not-appear'), false);
+});
+
+test('T11-A3: AnthropicAdapter sums uncached + cache creation + cache read input tokens, preserves cache_read across message_delta, and propagates trailing error events', async () => {
+  const adapter = new AnthropicAdapter('https://api.anthropic.com/v1', 'k');
+  (adapter as any).fetchResponse = async () =>
+    sseResponse([
+      'data: {"type":"message_start","message":{"usage":{"input_tokens":100,"cache_creation_input_tokens":40,"cache_read_input_tokens":60,"output_tokens":2}}}\n\n' +
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n' +
+        'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":18}}\n\n' +
+        'data: {"type":"message_stop"}\n\n',
+    ]);
+  const out = [];
+  for await (const c of adapter.stream('claude-x', [{ role: 'user', content: 'hi' }])) out.push(c);
+  const done = out.find(c => c.type === 'done');
+  assert.ok(done);
+  assert.deepEqual(done.usage, { inputTokens: 200, outputTokens: 18, cachedTokens: 60, totalTokens: 218 });
+
+  // Trailing error event without trailing newline must still throw instead of being swallowed
+  (adapter as any).fetchResponse = async () =>
+    sseResponse(['data: {"type":"error","error":{"message":"overloaded_error"}}']);
+  await assert.rejects(
+    async () => {
+      for await (const _ of adapter.stream('claude-x', [{ role: 'user', content: 'hi' }])) { /* consume */ }
+    },
+    /overloaded_error/,
+  );
 });
 
 test('T11-A2: AnthropicAdapter.convertMessages merges consecutive tool messages into one user message', () => {
@@ -284,19 +310,46 @@ test('T11-O1: OpenAICompatAdapter keeps <think> inside fenced code blocks as tex
   const done = out.find(c => c.type === 'done');
   assert.ok(done);
   assert.equal(done.finishReason, 'MAX_TOKENS');
-  assert.deepEqual(done.usage, { inputTokens: 88, outputTokens: 22, cachedTokens: 10, thoughtTokens: 7 });
+  assert.deepEqual(done.usage, { inputTokens: 88, outputTokens: 22, cachedTokens: 10, thoughtTokens: 7, totalTokens: 110 });
 });
 
-test('T11-G1: GoogleAdapter emits real usageMetadata and finishReason on done chunk', async () => {
+test('T11-O2: OpenAICompatAdapter requests stream_options.include_usage on streaming requests', () => {
+  const adapter = new OpenAICompatAdapter('openai', 'https://api.openai.com/v1', 'k');
+  const body = (adapter as any).buildRequest('gpt-4o', [{ role: 'user', content: 'hi' }]);
+  assert.equal(body.stream, true);
+  assert.deepEqual(body.stream_options, { include_usage: true });
+});
+
+test('T11-O3: OpenAICompatAdapter keeps <think> inside inline code and 4-backtick fences containing 3-backtick lines as text', async () => {
+  const adapter = new OpenAICompatAdapter('openai', 'https://api.openai.com/v1', 'k');
+  (adapter as any).fetchWithRetry = async () =>
+    sseResponse([
+      `data: ${JSON.stringify({ choices: [{ delta: { content: 'Use `<think>inline</think>` and `` `<thi' } }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: { content: 'nk>double</think>` `` then:\n````md\n```\n<think>nested</think>\n```\n``' } }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: { content: '``\n<think>real-thought</think>answer' }, finish_reason: 'stop' }] })}\n\n`,
+      'data: [DONE]\n\n',
+    ]);
+  const out = [];
+  for await (const c of adapter.stream('gpt-test', [{ role: 'user', content: 'hi' }])) out.push(c);
+  const thought = out.filter(c => c.type === 'thought').map(c => c.content).join('');
+  const text = out.filter(c => c.type === 'text').map(c => c.content).join('');
+  assert.equal(thought, 'real-thought');
+  assert.equal(
+    text,
+    'Use `<think>inline</think>` and `` `<think>double</think>` `` then:\n````md\n```\n<think>nested</think>\n```\n````\nanswer',
+  );
+});
+
+test('T11-G1: GoogleAdapter emits real usageMetadata including toolUse and totalTokenCount on done chunk', async () => {
   const adapter = new GoogleAdapter('https://generativelanguage.googleapis.com', 'k');
   (adapter as any).fetchResponse = async () =>
     sseResponse([
-      `data:${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'hi' }] }, finishReason: 'MAX_TOKENS' }], usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 15, cachedContentTokenCount: 5, thoughtsTokenCount: 4 } })}\n\n`,
+      `data:${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'hi' }] }, finishReason: 'MAX_TOKENS' }], usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 15, cachedContentTokenCount: 5, thoughtsTokenCount: 4, toolUsePromptTokenCount: 6, totalTokenCount: 75 } })}\n\n`,
     ]);
   const out = [];
   for await (const c of adapter.stream('gemini-2.5-flash', [{ role: 'user', content: 'hi' }])) out.push(c);
   const done = out.find(c => c.type === 'done');
   assert.ok(done);
   assert.equal(done.finishReason, 'MAX_TOKENS');
-  assert.deepEqual(done.usage, { inputTokens: 50, outputTokens: 15, cachedTokens: 5, thoughtTokens: 4 });
+  assert.deepEqual(done.usage, { inputTokens: 50, outputTokens: 15, cachedTokens: 5, thoughtTokens: 4, toolUseTokens: 6, totalTokens: 75 });
 });

@@ -120,7 +120,16 @@ async function generate(req: http.IncomingMessage, res: http.ServerResponse, mod
   (mapped.providerOptions ||= {} as any as NonNullable<typeof mapped.providerOptions>);
   (mapped.providerOptions as any).sessionId = session;
   const id = randomUUID(), start = Date.now(), now = new Date().toISOString();
-  const estimatedPromptTokens = estimateTokens(JSON.stringify(mapped));
+  const hasDuplicateSystem =
+    !!mapped.system &&
+    mapped.messages.some(m => m.role === 'system' && typeof m.content === 'string' && m.content === mapped.system);
+  const estimatedPromptTokens = estimateTokens(
+    JSON.stringify({
+      messages: mapped.messages,
+      ...(hasDuplicateSystem ? {} : { system: mapped.system }),
+      ...(mapped.tools ? { tools: mapped.tools } : {}),
+    }),
+  );
   const fullPrompt = JSON.stringify(input.contents);
   db.upsertSession(conversation, { startedAt: now });
   requestStore.push({ id: `${id}:in`, sessionId: conversation, timestamp: now, model, resolvedModel: '', direction: 'incoming', type: 'text', content: fullPrompt, promptTokens: 0, requestInput: requestSnapshot });
@@ -132,12 +141,19 @@ async function generate(req: http.IncomingMessage, res: http.ServerResponse, mod
   const emit = async (parts: unknown[], finish = false) => {
     const finalPromptTokens = actualUsage?.inputTokens ?? estimatedPromptTokens;
     const finalOutputTokens = actualUsage?.outputTokens ?? estimateTokens(text + thought);
+    const totalTokenCount =
+      actualUsage?.totalTokens ??
+      finalPromptTokens +
+        finalOutputTokens +
+        (actualUsage?.thoughtTokens ?? 0) +
+        (actualUsage?.toolUseTokens ?? 0);
     const usageMetadata = {
       promptTokenCount: finalPromptTokens,
       candidatesTokenCount: finalOutputTokens,
-      totalTokenCount: finalPromptTokens + finalOutputTokens,
+      totalTokenCount,
       ...(actualUsage?.cachedTokens !== undefined ? { cachedContentTokenCount: actualUsage.cachedTokens } : {}),
       ...(actualUsage?.thoughtTokens !== undefined ? { thoughtsTokenCount: actualUsage.thoughtTokens } : {}),
+      ...(actualUsage?.toolUseTokens !== undefined ? { toolUsePromptTokenCount: actualUsage.toolUseTokens } : {}),
     };
     const chunk = {
       candidates: [{ index: 0, content: { role: 'model', parts }, ...(finish ? { finishReason: actualFinishReason || 'STOP' } : {}) }],
@@ -176,7 +192,7 @@ async function generate(req: http.IncomingMessage, res: http.ServerResponse, mod
     if (streaming) res.end();
     const promptTokens = actualUsage?.inputTokens ?? estimatedPromptTokens;
     const outputTokens = actualUsage?.outputTokens ?? estimateTokens(text + thought);
-    requestStore.push({ id: `${id}:out`, sessionId: conversation, timestamp: new Date().toISOString(), model, resolvedModel, provider, direction: 'outgoing', type: calls.length ? 'tool-call' : 'text', content: text, toolCalls: calls, promptTokens, outputTokens,
+    requestStore.push({ id: `${id}:out`, sessionId: conversation, timestamp: new Date().toISOString(), model, resolvedModel, provider, direction: 'outgoing', type: calls.length ? 'tool-call' : 'text', content: text, toolCalls: calls, promptTokens, outputTokens, finishReason: actualFinishReason || 'STOP',
       duration: Date.now() - start, cost: calculateCost(provider, resolvedModel, promptTokens, outputTokens), failoverEvents: JSON.stringify(attempts) });
     db.upsertSession(conversation, { endedAt: new Date().toISOString(), requestCount: db.getSessionContent(conversation).filter((r:any) => r.direction === 'outgoing').length });
   } catch (error: any) {
