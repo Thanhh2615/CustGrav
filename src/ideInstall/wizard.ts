@@ -3,9 +3,11 @@
  */
 
 import { app, BrowserWindow, ipcMain, dialog } from 'electron';
+import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
 import log from 'electron-log/main';
+import { isAllowedIpcSender } from '../customIpc';
 import { shouldShowIdeInstallWizard } from './constants';
 import { IDE_OLD_DATA_DIR, IDE_NEW_DATA_DIR, IDE_BACKUP_DATA_DIR } from '../paths';
 import { copyUserData, downloadAndInstallIde } from './service';
@@ -49,6 +51,9 @@ export function showIdeInstallWizard(): Promise<void> {
     }
 
     const html = getWizardHtml(iconBase64);
+    const wizardTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ide-wizard-'));
+    const wizardHtmlPath = path.join(wizardTempDir, 'wizard.html');
+    fs.writeFileSync(wizardHtmlPath, html, { encoding: 'utf8', mode: 0o600 });
     let isResolved = false;
 
     const cleanup = () => {
@@ -57,10 +62,18 @@ export function showIdeInstallWizard(): Promise<void> {
       }
       isResolved = true;
       ipcMain.removeHandler('wizard:complete');
+      try {
+        fs.rmSync(wizardTempDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of temporary wizard markup.
+      }
       resolve();
     };
 
-    ipcMain.handle('wizard:complete', async (_event, shouldDownload: boolean) => {
+    ipcMain.handle('wizard:complete', async (event, shouldDownload: boolean) => {
+      if (!isAllowedIpcSender(event) || event.sender !== wizardWindow.webContents) {
+        throw new Error('IPC_ORIGIN_DENIED');
+      }
       cleanup();
       wizardWindow.close();
       if (shouldDownload) {
@@ -104,7 +117,7 @@ export function showIdeInstallWizard(): Promise<void> {
       void doSetup();
     });
 
-    void wizardWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    void wizardWindow.loadFile(wizardHtmlPath);
   });
 }
 

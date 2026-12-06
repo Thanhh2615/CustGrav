@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { ModelStore } from '../modelStore';
 import type { DiscoveredModel } from '../modelManagement';
 import * as codec from '../cryptoStore';
-import { cloudflareRequest, expiresOn, isAccountWorkersModel, setupWorkersAi } from '../workersAiSetup';
+import { cloudflareRequest, expiresOn, isAccountWorkersModel, setupWorkersAi, WorkersAiSetupError } from '../workersAiSetup';
 import type { CloudflareTransport } from '../workersAiSetup';
 import { maskedPrompt, parseWorkersAiOptions, readSecretInput, runWorkersAiCli } from '../../scripts/workers-ai.mjs';
 
@@ -204,33 +204,76 @@ describe('safe optional Workers AI onboarding', () => {
     expect(error.message).not.toContain(bootstrap);
   });
 
-  it('accepts Cloudflare expires_on within 60 seconds clock skew and rejects larger drift', async () => {
+  it('reports manual revocation guidance when DELETE rollback resolves with success=false', async () => {
     const f = fixture();
     const original = f.request.getMockImplementation()!;
     f.request.mockImplementation(async (...args) => {
-      const result = await original(...args);
-      if (args[2] === 'POST') {
-        const requested = Date.parse(String((args[3] as Record<string, unknown>).expires_on));
-        (result.result as Record<string, unknown>).expires_on = new Date(requested + 2000).toISOString();
-      }
-      return result;
+      if (args[2] === 'DELETE') return { success: false };
+      return original(...args);
     });
-    const ok = await setupWorkersAi({ ...f.options, mode: 'create', token: bootstrap, expiresInDays: 30 }, f.deps);
-    expect(ok.tokenId).toBe(createdId);
+    f.manager.discoverModels.mockRejectedValue(new Error(`provider leak ${token}`));
+    const error = await setupWorkersAi({ ...f.options, mode: 'create', token: bootstrap }, f.deps).catch(
+      (value) => value,
+    );
+    expect(error.message).toContain(`Token ${createdId} was created but was not saved`);
+    expect(error.message).not.toMatch(/automatically revoked/i);
+    expect(error.message).toMatch(/Automatic revocation failed/i);
+    expect(error.message).not.toContain(token);
+    expect(error.message).not.toContain(bootstrap);
+  });
 
-    const f2 = fixture();
-    const original2 = f2.request.getMockImplementation()!;
-    f2.request.mockImplementation(async (...args) => {
-      const result = await original2(...args);
-      if (args[2] === 'POST') {
-        const requested = Date.parse(String((args[3] as Record<string, unknown>).expires_on));
-        (result.result as Record<string, unknown>).expires_on = new Date(requested + 61_000).toISOString();
-      }
-      return result;
-    });
-    await expect(
-      setupWorkersAi({ ...f2.options, mode: 'create', token: bootstrap, expiresInDays: 30 }, f2.deps),
-    ).rejects.toThrow('did not confirm');
+  it('never forwards untrusted error messages from callbacks even when throwing WorkersAiSetupError', async () => {
+    const f = fixture();
+    const leaked = `untrusted-secret-${token}`;
+    const error = await setupWorkersAi(
+      {
+        ...f.options,
+        mode: 'create',
+        token: bootstrap,
+        chooseModels: async () => {
+          throw new WorkersAiSetupError(leaked);
+        },
+      },
+      f.deps,
+    ).catch((value) => value);
+    expect(error).toBeInstanceOf(WorkersAiSetupError);
+    expect(error.message).not.toContain(leaked);
+    expect(error.message).not.toContain(token);
+    expect(error.message).toContain('Workers AI setup failed; no secret was printed.');
+    expect(error.message).toContain(`Token ${createdId} was created but was not saved`);
+  });
+
+  it('accepts Cloudflare expires_on within ±60_000 ms clock skew and rejects ±60_001 ms drift', async () => {
+    for (const deltaMs of [2_000, 60_000, -60_000]) {
+      const f = fixture();
+      const original = f.request.getMockImplementation()!;
+      f.request.mockImplementation(async (...args) => {
+        const result = await original(...args);
+        if (args[2] === 'POST') {
+          const requested = Date.parse(String((args[3] as Record<string, unknown>).expires_on));
+          (result.result as Record<string, unknown>).expires_on = new Date(requested + deltaMs).toISOString();
+        }
+        return result;
+      });
+      const ok = await setupWorkersAi({ ...f.options, mode: 'create', token: bootstrap, expiresInDays: 30 }, f.deps);
+      expect(ok.tokenId).toBe(createdId);
+    }
+
+    for (const deltaMs of [60_001, -60_001]) {
+      const f = fixture();
+      const original = f.request.getMockImplementation()!;
+      f.request.mockImplementation(async (...args) => {
+        const result = await original(...args);
+        if (args[2] === 'POST') {
+          const requested = Date.parse(String((args[3] as Record<string, unknown>).expires_on));
+          (result.result as Record<string, unknown>).expires_on = new Date(requested + deltaMs).toISOString();
+        }
+        return result;
+      });
+      await expect(
+        setupWorkersAi({ ...f.options, mode: 'create', token: bootstrap, expiresInDays: 30 }, f.deps),
+      ).rejects.toThrow('did not confirm');
+    }
   });
 
   it('paginates accounts before asking for a selection', async () => {

@@ -42,9 +42,11 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.showIdeInstallWizard = showIdeInstallWizard;
 exports.maybeShowIdeInstallWizard = maybeShowIdeInstallWizard;
 const electron_1 = require("electron");
+const os = __importStar(require("os"));
 const path = __importStar(require("path"));
 const fs = __importStar(require("fs"));
 const main_1 = __importDefault(require("electron-log/main"));
+const customIpc_1 = require("../customIpc");
 const constants_1 = require("./constants");
 const paths_1 = require("../paths");
 const service_1 = require("./service");
@@ -86,6 +88,9 @@ function showIdeInstallWizard() {
             main_1.default.error(`[IDE Wizard] Failed to read icon: ${e}`);
         }
         const html = (0, wizardHtml_1.getWizardHtml)(iconBase64);
+        const wizardTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ide-wizard-'));
+        const wizardHtmlPath = path.join(wizardTempDir, 'wizard.html');
+        fs.writeFileSync(wizardHtmlPath, html, { encoding: 'utf8', mode: 0o600 });
         let isResolved = false;
         const cleanup = () => {
             if (isResolved) {
@@ -93,9 +98,18 @@ function showIdeInstallWizard() {
             }
             isResolved = true;
             electron_1.ipcMain.removeHandler('wizard:complete');
+            try {
+                fs.rmSync(wizardTempDir, { recursive: true, force: true });
+            }
+            catch {
+                // Best-effort cleanup of temporary wizard markup.
+            }
             resolve();
         };
-        electron_1.ipcMain.handle('wizard:complete', async (_event, shouldDownload) => {
+        electron_1.ipcMain.handle('wizard:complete', async (event, shouldDownload) => {
+            if (!(0, customIpc_1.isAllowedIpcSender)(event) || event.sender !== wizardWindow.webContents) {
+                throw new Error('IPC_ORIGIN_DENIED');
+            }
             cleanup();
             wizardWindow.close();
             if (shouldDownload) {
@@ -137,7 +151,7 @@ function showIdeInstallWizard() {
             wizardWindow.show();
             void doSetup();
         });
-        void wizardWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+        void wizardWindow.loadFile(wizardHtmlPath);
     });
 }
 /**

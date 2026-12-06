@@ -9,8 +9,13 @@ import * as cryptoStore from './cryptoStore';
 const API = 'https://api.cloudflare.com/client/v4';
 const ACCOUNT_SCOPE = 'com.cloudflare.api.account';
 const ID = /^[a-f0-9]{32}$/i;
+const INTERNAL_WORKERS_AI_ERROR = Symbol('WorkersAiSetupInternalError');
 export class WorkersAiSetupError extends Error {}
-const fail = (message: string) => new WorkersAiSetupError(message);
+const fail = (message: string): WorkersAiSetupError => {
+  const err = new WorkersAiSetupError(message);
+  (err as WorkersAiSetupError & { [INTERNAL_WORKERS_AI_ERROR]?: boolean })[INTERNAL_WORKERS_AI_ERROR] = true;
+  return err;
+};
 interface CloudflareEnvelope {
   success?: boolean;
   result?: unknown;
@@ -401,13 +406,15 @@ export async function setupWorkersAi(options: WorkersAiSetupOptions, dependencie
       ...(createdId ? { tokenId: createdId, expiresOn: expiry } : {}),
     };
   } catch (error) {
-    const safe =
-      error instanceof WorkersAiSetupError ? error.message : 'Workers AI setup failed; no secret was printed.';
+    const isTrustedInternalError =
+      error instanceof WorkersAiSetupError &&
+      (error as WorkersAiSetupError & { [INTERNAL_WORKERS_AI_ERROR]?: boolean })[INTERNAL_WORKERS_AI_ERROR] === true;
+    const safe = isTrustedInternalError ? error.message : 'Workers AI setup failed; no secret was printed.';
     if (createdId) {
       let revoked = false;
       try {
-        await request(`/accounts/${account}/tokens/${createdId}`, inputToken, 'DELETE');
-        revoked = true;
+        const deleteResponse = await request(`/accounts/${account}/tokens/${createdId}`, inputToken, 'DELETE');
+        revoked = deleteResponse?.success === true;
       } catch {
         revoked = false;
       }

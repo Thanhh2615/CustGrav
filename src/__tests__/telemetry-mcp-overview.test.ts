@@ -678,6 +678,63 @@ describe('read-only telemetry MCP server', () => {
     expect(JSON.stringify(status)).not.toContain(real.token);
   });
 
+  it('passes configured proxy token to /metrics and surfaces HTTP 401 auth errors instead of reporting degraded health', async () => {
+    const dataDirectory = tempDirectory('agy-telemetry-auth-');
+    const secretToken = 'telemetry-metrics-secret-token-123';
+    const port = await listen((req, res) => {
+      if (req.url === '/health') {
+        res.end(JSON.stringify({ status: 'ok', uptime: 42 }));
+        return;
+      }
+      if (req.url === '/metrics') {
+        if (req.headers.authorization !== `Bearer ${secretToken}`) {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Proxy authentication token required' }));
+          return;
+        }
+        res.end(
+          JSON.stringify({
+            uptimeSec: 42,
+            active: 1,
+            requests: 9,
+            succeeded: 8,
+            failed: 1,
+            unreadableEncryptedModels: [{ name: 'models/locked', reason: 'DECRYPTION_FAILED' }],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    // Without token: must report clear auth error instead of silently claiming desktop-readonly with blank metrics.
+    const unauthedClient = await connectTelemetry({ dataDirectory, proxyPort: port });
+    const unauthed = (await unauthedClient.callTool({ name: 'byom_status', arguments: {} })) as ToolResult;
+    expect(unauthed.isError).toBe(true);
+    expect(unauthed.content[0].text).toMatch(/401|CUSTGRAV_PROXY_TOKEN|authentication/i);
+
+    // With configured proxyToken: retrieves metrics + unreadableEncryptedModels and never leaks the token.
+    const authedServer = createTelemetryServer(
+      { dataDirectory, proxyPort: port, proxyToken: secretToken } as { dataDirectory: string; proxyPort: number },
+      { timeoutMs: 1000 },
+    );
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await authedServer.connect(serverTransport);
+    const authedClient = new Client({ name: 'telemetry-auth-test', version: '1.0.0' });
+    clients.push(authedClient);
+    await authedClient.connect(clientTransport);
+
+    const status = parseTool((await authedClient.callTool({ name: 'byom_status', arguments: {} })) as ToolResult);
+    expect(status.mode).toBe('desktop-readonly');
+    expect(status.metrics).toMatchObject({
+      requests: 9,
+      succeeded: 8,
+      failed: 1,
+      unreadableEncryptedModels: [{ name: 'models/locked', reason: 'DECRYPTION_FAILED' }],
+    });
+    expect(JSON.stringify(status)).not.toContain(secretToken);
+  });
+
   it('rejects unknown tool arguments and tool names', async () => {
     const fixture = await readonlyFixture();
     const client = await connectTelemetry({ dataDirectory: fixture.dataDirectory, proxyPort: fixture.port });

@@ -145,7 +145,11 @@ export interface GoogleOAuthDependencies {
   fetchUserInfo?: typeof fetchGoogleUserInfo;
   now?: () => number;
   resolveNativeClient?: () => GoogleNativeClient;
+  /** Optional server factory for deterministic dual-stack/lifecycle unit tests. */
+  createServer?: typeof http.createServer;
 }
+
+const RECOVERABLE_IPV6_BIND_ERRORS = new Set(['EADDRNOTAVAIL', 'EAFNOSUPPORT', 'EADDRINUSE']);
 
 function cancellation(message = 'Google login cancelled'): Error {
   return Object.assign(new Error(message), { name: 'AbortError' });
@@ -330,6 +334,10 @@ export async function loginGoogleAccount(
         reply(400, 'Login state did not match. Continue using the browser window opened by the application.');
         return;
       }
+      if (exchanging) {
+        reply(409, 'Login is already being completed.');
+        return;
+      }
       if (callback.searchParams.has('error')) {
         reply(400, 'Google login was not approved. You can close this page.');
         finish(new Error('Google login was denied or cancelled.'));
@@ -338,10 +346,6 @@ export async function loginGoogleAccount(
       const code = callback.searchParams.get('code');
       if (!code || code.length > 4096 || callback.searchParams.getAll('code').length !== 1) {
         reply(400, 'Authorization code is missing or invalid.');
-        return;
-      }
-      if (exchanging) {
-        reply(409, 'Login is already being completed.');
         return;
       }
       exchanging = true;
@@ -413,7 +417,8 @@ export async function loginGoogleAccount(
       target.maxConnections = 8;
       target.on('connection', (socket) => socket.setTimeout(10000, () => socket.destroy()));
     };
-    const server = http.createServer(handleCallback);
+    const createServer = dependencies.createServer || http.createServer;
+    const server = createServer(handleCallback);
     configureCallbackServer(server);
     server.on('error', () => finish(new Error('Could not open the local Google login callback')));
     options.signal?.addEventListener('abort', onAbort, { once: true });
@@ -448,7 +453,7 @@ export async function loginGoogleAccount(
           .catch(() => finish(new Error('Could not open the browser for Google login')));
       };
       if (callbackHost === 'localhost') {
-        const companion = http.createServer(handleCallback);
+        const companion = createServer(handleCallback);
         configureCallbackServer(companion);
         ipv6Server = companion;
         let companionSettled = false;
@@ -457,12 +462,18 @@ export async function loginGoogleAccount(
           companionSettled = true;
           launchBrowser();
         };
-        companion.once('error', () => {
+        const onCompanionStartupError = (err: NodeJS.ErrnoException) => {
+          companion.off('listening', onCompanionListening);
           if (ipv6Server === companion) ipv6Server = undefined;
           closeServer(companion);
-          proceed();
-        });
-        companion.once('listening', () => {
+          if (err?.code && RECOVERABLE_IPV6_BIND_ERRORS.has(err.code)) {
+            proceed();
+            return;
+          }
+          finish(new Error('Could not open the local Google login callback'));
+        };
+        const onCompanionListening = () => {
+          companion.off('error', onCompanionStartupError);
           if (finished) {
             closeServer(companion);
             return;
@@ -471,13 +482,13 @@ export async function loginGoogleAccount(
             // Post-listen IPv6 socket errors should not abort an active IPv4 login attempt.
           });
           proceed();
-        });
+        };
+        companion.once('error', onCompanionStartupError);
+        companion.once('listening', onCompanionListening);
         try {
           companion.listen({ host: '::1', port: address.port, ipv6Only: true });
-        } catch {
-          if (ipv6Server === companion) ipv6Server = undefined;
-          closeServer(companion);
-          proceed();
+        } catch (err) {
+          onCompanionStartupError(err as NodeJS.ErrnoException);
         }
         return;
       }

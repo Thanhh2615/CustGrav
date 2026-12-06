@@ -182,7 +182,11 @@ function requestJson(port, route, { method = 'GET', body, timeoutMs = DEFAULT_TI
       },
       (response) => {
         if (response.statusCode !== 200) {
-          finish(new TelemetryError(`Service returned HTTP ${response.statusCode || 0}.`));
+          finish(
+            Object.assign(new TelemetryError(`Service returned HTTP ${response.statusCode || 0}.`), {
+              statusCode: response.statusCode || 0,
+            }),
+          );
           response.destroy();
           request.destroy();
           return;
@@ -388,10 +392,20 @@ function finiteOr(...values) {
 
 async function collectReadonly(options, timeoutMs) {
   const endpoint = `http://127.0.0.1:${options.proxyPort}`;
+  const proxyToken = safeString(options.proxyToken) || safeString(process.env.CUSTGRAV_PROXY_TOKEN);
   const [healthResult, metricsResult] = await Promise.allSettled([
     requestJson(options.proxyPort, '/health', { timeoutMs, limit: MAX_RESPONSE_BYTES }),
-    requestJson(options.proxyPort, '/metrics', { timeoutMs, limit: MAX_RESPONSE_BYTES }),
+    requestJson(options.proxyPort, '/metrics', {
+      timeoutMs,
+      limit: MAX_RESPONSE_BYTES,
+      ...(proxyToken ? { token: proxyToken } : {}),
+    }),
   ]);
+  if (metricsResult.status === 'rejected' && metricsResult.reason?.statusCode === 401) {
+    throw new TelemetryError(
+      'Proxy /metrics authentication failed (HTTP 401). Set CUSTGRAV_PROXY_TOKEN for telemetry access.',
+    );
+  }
   const health = healthResult.status === 'fulfilled' ? healthResult.value : undefined;
   const metrics =
     metricsResult.status === 'fulfilled' && metricsResult.value && typeof metricsResult.value === 'object'
@@ -407,7 +421,7 @@ async function collectReadonly(options, timeoutMs) {
     diagnostics: deriveDiagnostics(metrics),
     ...(reachable ? {} : { hint: 'Start the owned proxy with npm run proxy:start to enable live telemetry.' }),
   });
-  return snapshot;
+  return proxyToken ? { ...snapshot, secrets: [proxyToken] } : snapshot;
 }
 
 async function collect(options, timeoutMs) {

@@ -49,10 +49,15 @@ const cryptoStore = __importStar(require("./cryptoStore"));
 const API = 'https://api.cloudflare.com/client/v4';
 const ACCOUNT_SCOPE = 'com.cloudflare.api.account';
 const ID = /^[a-f0-9]{32}$/i;
+const INTERNAL_WORKERS_AI_ERROR = Symbol('WorkersAiSetupInternalError');
 class WorkersAiSetupError extends Error {
 }
 exports.WorkersAiSetupError = WorkersAiSetupError;
-const fail = (message) => new WorkersAiSetupError(message);
+const fail = (message) => {
+    const err = new WorkersAiSetupError(message);
+    err[INTERNAL_WORKERS_AI_ERROR] = true;
+    return err;
+};
 function checkedAccount(value) {
     if (typeof value !== 'string' || !ID.test(value))
         throw fail('Account ID must contain exactly 32 hexadecimal characters.');
@@ -388,12 +393,14 @@ async function setupWorkersAi(options, dependencies = {}) {
         };
     }
     catch (error) {
-        const safe = error instanceof WorkersAiSetupError ? error.message : 'Workers AI setup failed; no secret was printed.';
+        const isTrustedInternalError = error instanceof WorkersAiSetupError &&
+            error[INTERNAL_WORKERS_AI_ERROR] === true;
+        const safe = isTrustedInternalError ? error.message : 'Workers AI setup failed; no secret was printed.';
         if (createdId) {
             let revoked = false;
             try {
-                await request(`/accounts/${account}/tokens/${createdId}`, inputToken, 'DELETE');
-                revoked = true;
+                const deleteResponse = await request(`/accounts/${account}/tokens/${createdId}`, inputToken, 'DELETE');
+                revoked = deleteResponse?.success === true;
             }
             catch {
                 revoked = false;

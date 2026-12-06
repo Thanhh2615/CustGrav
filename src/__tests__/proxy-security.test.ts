@@ -56,6 +56,26 @@ function request(port: number, target: string, headers: Record<string, string> =
   });
 }
 
+function rawRequest(port: number, payload: string): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host: '127.0.0.1', port }, () => {
+      socket.end(payload);
+    });
+    let raw = '';
+    socket.setEncoding('utf8');
+    socket.on('data', (chunk) => (raw += chunk));
+    socket.on('error', reject);
+    socket.on('end', () => {
+      const statusMatch = /^HTTP\/1\.\d\s+(\d+)/.exec(raw);
+      const separator = raw.indexOf('\r\n\r\n');
+      resolve({
+        status: statusMatch ? Number(statusMatch[1]) : 0,
+        body: separator >= 0 ? raw.slice(separator + 4) : '',
+      });
+    });
+  });
+}
+
 async function fixture(options: ProxyStartOptions = {}, overrides: Record<string, unknown> = {}) {
   const directory = fs.mkdtempSync(path.join(tmpdir(), 'agy-security-'));
   directories.push(directory);
@@ -274,6 +294,66 @@ describe('desktop proxy HTTP boundaries', () => {
       ).toBe(401);
       expect(
         (await request(app.port, '/metrics', { 'X-Custgrav-Token': 'wrong-token' }, undefined, 'GET')).status,
+      ).toBe(401);
+      // Ambiguous/malformed authentication headers must be rejected with 401.
+      expect(
+        (
+          await request(
+            app.port,
+            '/metrics',
+            {
+              Authorization: 'Bearer unit-test-metrics-secret-token',
+              'X-Custgrav-Token': 'unit-test-metrics-secret-token',
+            },
+            undefined,
+            'GET',
+          )
+        ).status,
+      ).toBe(401);
+      expect(
+        (
+          await request(
+            app.port,
+            '/metrics',
+            {
+              Authorization: 'Basic not-bearer',
+              'X-Custgrav-Token': 'unit-test-metrics-secret-token',
+            },
+            undefined,
+            'GET',
+          )
+        ).status,
+      ).toBe(401);
+      expect(
+        (await request(app.port, '/metrics', { Authorization: 'Basic unit-test-metrics-secret-token' }, undefined, 'GET'))
+          .status,
+      ).toBe(401);
+      expect(
+        (
+          await request(
+            app.port,
+            '/metrics',
+            { Authorization: 'Bearer unit-test-metrics-secret-token extra' },
+            undefined,
+            'GET',
+          )
+        ).status,
+      ).toBe(401);
+      expect(
+        (
+          await rawRequest(
+            app.port,
+            `GET /metrics HTTP/1.1\r\nHost: 127.0.0.1:${app.port}\r\nX-Custgrav-Token: unit-test-metrics-secret-token\r\nX-Custgrav-Token: unit-test-metrics-secret-token\r\nConnection: close\r\n\r\n`,
+          )
+        ).status,
+      ).toBe(401);
+      expect(
+        (
+          await rawRequest(
+            app.port,
+            `GET /metrics HTTP/1.1\r\nHost: 127.0.0.1:${app.port}\r\nAuthorization: Bearer unit-test-metrics-secret-token\r\nAuthorization: Bearer unit-test-metrics-secret-token\r\nConnection: close\r\n\r\n`,
+          )
+        ).status,
       ).toBe(401);
       expect(
         (

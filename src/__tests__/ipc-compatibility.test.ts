@@ -113,13 +113,15 @@ function createFixture(customOnly = false) {
     './tray': {},
     './ideInstall/constants': { getIdeInstallPath: () => idePath },
   };
+  const updateItems = vi.fn(async () => undefined);
+  const getItems = vi.fn(() => ({}));
   const updater = loadModule('updater', dependencies);
   const customIpc = loadModule('customIpc', dependencies);
   if (customOnly) {
     customIpc.registerCustomModelHandlers();
   } else {
     const ipc = loadModule('ipcHandlers', { ...dependencies, './updater': updater, './customIpc': customIpc });
-    ipc.registerIpcHandlers({});
+    ipc.registerIpcHandlers({ getItems, updateItems });
   }
   const globals = { window: { addEventListener: vi.fn() } };
   const customPreload = loadModule('customPreload', dependencies, globals);
@@ -127,6 +129,8 @@ function createFixture(customOnly = false) {
   if (!customOnly) loadModule('preload', { ...dependencies, './customPreload': customPreload, './contextUsagePreload': contextUsagePreload }, globals);
   return {
     handlers,
+    getItems,
+    updateItems,
     invoke: electron.ipcRenderer.invoke,
     invokeWithEvent: async (event: unknown, channel: string, ...args: unknown[]) => {
       const handler = handlers.get(channel);
@@ -426,12 +430,16 @@ describe('standalone custom model addon', () => {
     }
   });
 
-  it('enforces WINDOW_ORIGIN-aware IPC senderFrame validation across all custom model channels', async () => {
-    const fixture = createFixture(true);
+  it('enforces WINDOW_ORIGIN-aware IPC senderFrame validation across all registered channels with zero side effects', async () => {
+    const fixture = createFixture(false);
     for (const allowedUrl of [
       'https://127.0.0.1:50999/',
+      'https://127.0.0.1/',
       'https://localhost:50999/index.html',
+      'https://localhost/',
       'http://127.0.0.1:50999/',
+      'http://127.0.0.1/',
+      'http://localhost/',
       'file:///app/index.html',
       'app://antigravity/index.html',
       'vscode-file://vscode-app/index.html',
@@ -441,23 +449,40 @@ describe('standalone custom model addon', () => {
       ).resolves.toEqual([]);
     }
 
-    for (const deniedEvent of [
+    const deniedEvents = [
       {},
       { senderFrame: null },
       { senderFrame: { url: '' } },
       { senderFrame: { url: 'https://evil.example/' } },
       { senderFrame: { url: 'http://192.168.1.5:50999/' } },
       { senderFrame: { url: 'https://127.0.0.1.evil.example/' } },
+      { senderFrame: { url: 'https://user:pass@127.0.0.1:50999/' } },
+      { senderFrame: { url: 'http://user@localhost/' } },
       { senderFrame: { url: 'data:text/html,<h1>x</h1>' } },
       { senderFrame: { url: 'javascript:alert(1)' } },
       { senderFrame: { url: 'file://evil.host/share/index.html' } },
-    ]) {
+      { senderFrame: { url: 'file:////server/share/index.html' } },
+      { senderFrame: { url: 'file:///%5C%5Cserver/share/index.html' } },
+    ];
+
+    for (const deniedEvent of deniedEvents) {
       await expect(fixture.invokeWithEvent(deniedEvent, 'storage:get-custom-models')).rejects.toThrow(
         'IPC_ORIGIN_DENIED',
       );
-      await expect(fixture.invokeWithEvent(deniedEvent, 'storage:save-custom-model', {})).rejects.toThrow(
+      await expect(fixture.invokeWithEvent(deniedEvent, 'storage:update-items', { k: 'v' })).rejects.toThrow(
         'IPC_ORIGIN_DENIED',
       );
     }
+
+    // Every single registered IPC channel must reject untrusted origins before mutating state.
+    const foreign = { senderFrame: { url: 'https://evil.example/' } };
+    for (const channel of fixture.handlers.keys()) {
+      await expect(fixture.invokeWithEvent(foreign, channel, {})).rejects.toThrow('IPC_ORIGIN_DENIED');
+    }
+    expect(fixture.updateItems).not.toHaveBeenCalled();
+    expect(fixture.getItems).not.toHaveBeenCalled();
+    expect(fixture.showOpenDialog).not.toHaveBeenCalled();
+    expect(fixture.showItemInFolder).not.toHaveBeenCalled();
+    expect(fixture.writeFile).not.toHaveBeenCalled();
   });
 });

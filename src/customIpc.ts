@@ -20,8 +20,15 @@ export function isAllowedIpcSender(event: { senderFrame?: { url?: string } | nul
     return host === '127.0.0.1' || host === 'localhost';
   }
   if (parsed.protocol === 'file:') {
+    if (parsed.username || parsed.password) return false;
     if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') return false;
-    return !/^[\\/]{2}/.test(parsed.pathname);
+    let decodedPathname = parsed.pathname;
+    try {
+      decodedPathname = decodeURIComponent(parsed.pathname);
+    } catch {
+      return false;
+    }
+    return !/^[\\/]{2}/.test(parsed.pathname) && !/^[\\/]{2}/.test(decodedPathname);
   }
   if (parsed.protocol === 'app:' || parsed.protocol === 'vscode-file:') {
     return !parsed.username && !parsed.password;

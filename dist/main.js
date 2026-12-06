@@ -39,6 +39,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const electron_1 = require("electron");
 const main_1 = __importDefault(require("electron-log/main"));
 const ipcHandlers_1 = require("./ipcHandlers");
+const customIpc_1 = require("./customIpc");
 const fs = __importStar(require("fs"));
 const crypto = __importStar(require("crypto"));
 const readline = __importStar(require("readline"));
@@ -144,7 +145,9 @@ electron_1.app
     }
     // Register IPC handlers
     (0, ipcHandlers_1.registerIpcHandlers)(storageManager);
-    electron_1.ipcMain.handle('deep-link:get-stored', () => {
+    electron_1.ipcMain.handle('deep-link:get-stored', (event) => {
+        if (!(0, customIpc_1.isAllowedIpcSender)(event))
+            throw new Error('IPC_ORIGIN_DENIED');
         const link = pendingDeepLink;
         pendingDeepLink = null; // Clear after read
         return link;

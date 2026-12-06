@@ -1,3 +1,5 @@
+/** Explicit Google desktop OAuth login with PKCE and a fresh loopback callback per attempt. */
+import * as http from 'node:http';
 import { GoogleNativeClient } from './googleNativeClient';
 export declare const GOOGLE_AUTHORIZATION_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 export declare const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -41,6 +43,8 @@ export interface GoogleOAuthDependencies {
     fetchUserInfo?: typeof fetchGoogleUserInfo;
     now?: () => number;
     resolveNativeClient?: () => GoogleNativeClient;
+    /** Optional server factory for deterministic dual-stack/lifecycle unit tests. */
+    createServer?: typeof http.createServer;
 }
 /** Returns credentials to the main process only. IPC callers must store them before returning a redacted account. */
 export declare function loginGoogleAccount(options: GoogleLoginOptions, openExternal: (url: string) => Promise<unknown>, dependencies?: GoogleOAuthDependencies): Promise<GoogleLoginAccount>;

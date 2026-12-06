@@ -9,14 +9,24 @@ import { updateTrayAgentCount } from './tray';
 import { StorageManager } from './storage';
 import { getIdeInstallPath } from './ideInstall/constants';
 
-import { registerCustomModelHandlers } from './customIpc';
+import { isAllowedIpcSender, registerCustomModelHandlers } from './customIpc';
 
 /**
  * Registers all IPC handlers for the main process.
  */
 export function registerIpcHandlers(storageManager: StorageManager): void {
+  const handle = <Args extends unknown[], Result>(
+    channel: string,
+    listener: (event: Parameters<Parameters<typeof ipcMain.handle>[1]>[0], ...args: Args) => Result,
+  ): void => {
+    ipcMain.handle(channel, async (event, ...args) => {
+      if (!isAllowedIpcSender(event)) throw new Error('IPC_ORIGIN_DENIED');
+      return await listener(event, ...(args as Args));
+    });
+  };
+
   // Dialog
-  ipcMain.handle('dialog:open-workspace', async () => {
+  handle('dialog:open-workspace', async () => {
     const result = await dialog.showOpenDialog({
       properties: ['openDirectory', 'createDirectory'],
       title: 'Open workspace',
@@ -26,7 +36,7 @@ export function registerIpcHandlers(storageManager: StorageManager): void {
     }
     return result.filePaths[0];
   });
-  ipcMain.handle('dialog:open-workspaces', async () => {
+  handle('dialog:open-workspaces', async () => {
     const result = await dialog.showOpenDialog({
       properties: ['openDirectory', 'createDirectory', 'multiSelections'],
       title: 'Open workspaces',
@@ -35,11 +45,11 @@ export function registerIpcHandlers(storageManager: StorageManager): void {
   });
 
   // Auto-updater
-  ipcMain.handle('updater:get-state', () => getUpdaterState());
-  ipcMain.handle('updater:apply', async () => {
+  handle('updater:get-state', () => getUpdaterState());
+  handle('updater:apply', async () => {
     broadcastState({ type: 'ready' });
   });
-  ipcMain.handle('updater:quit-and-install', () => {
+  handle('updater:quit-and-install', () => {
     if (!app.isPackaged) {
       console.log('[AutoUpdater] Skipping quitAndInstall (requires a packaged app).');
       return;
@@ -48,7 +58,7 @@ export function registerIpcHandlers(storageManager: StorageManager): void {
   });
 
   // Notifications
-  ipcMain.handle(
+  handle(
     'notification:send',
     (_event, options: { title: string; body: string; silent?: boolean; payload?: unknown }) => {
       const notification = new Notification({
@@ -75,7 +85,7 @@ export function registerIpcHandlers(storageManager: StorageManager): void {
 
   // Note: copied from our desktop AGY implementation:
   // vs/platform/nativeNotification/electron-main/electronNotificationService.ts
-  ipcMain.handle('notification:open-system-preferences', async () => {
+  handle('notification:open-system-preferences', async () => {
     if (process.platform === 'darwin') {
       void shell.openExternal('x-apple.systempreferences:com.apple.preference.notifications');
     } else if (process.platform === 'win32') {
@@ -101,16 +111,16 @@ export function registerIpcHandlers(storageManager: StorageManager): void {
   });
 
   // Storage
-  ipcMain.handle('storage:get-items', async () => {
+  handle('storage:get-items', async () => {
     return storageManager.getItems();
   });
-  ipcMain.handle('storage:update-items', async (_event, changes: Record<string, string | null>) => {
+  handle('storage:update-items', async (_event, changes: Record<string, string | null>) => {
     await storageManager.updateItems(changes);
   });
   registerCustomModelHandlers();
 
   // Logs
-  ipcMain.handle('logs:electron', async () => {
+  handle('logs:electron', async () => {
     try {
       const logPath = log.transports.file.getFile().path;
       const contents = await fs.readFile(logPath, 'utf-8');
@@ -121,7 +131,7 @@ export function registerIpcHandlers(storageManager: StorageManager): void {
   });
 
   // Sidecar extension custom scheme
-  ipcMain.handle('extensions:send-authorities', async (_event, authorities: Record<string, string>) => {
+  handle('extensions:send-authorities', async (_event, authorities: Record<string, string>) => {
     extensionAuthorities.clear();
     for (const [key, value] of Object.entries(authorities)) {
       extensionAuthorities.set(key, value);
@@ -129,12 +139,12 @@ export function registerIpcHandlers(storageManager: StorageManager): void {
   });
 
   // Agent
-  ipcMain.handle('agent:update-active-count', async (_event, count: number) => {
+  handle('agent:update-active-count', async (_event, count: number) => {
     updateTrayAgentCount(count);
   });
 
   // Window
-  ipcMain.handle('window:set-title-bar-overlay', async (_event, options: { color: string; symbolColor: string }) => {
+  handle('window:set-title-bar-overlay', async (_event, options: { color: string; symbolColor: string }) => {
     const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
     if (win && process.platform === 'win32') {
       win.setTitleBarOverlay({
@@ -144,35 +154,35 @@ export function registerIpcHandlers(storageManager: StorageManager): void {
       });
     }
   });
-  ipcMain.handle('window:minimize', async () => {
+  handle('window:minimize', async () => {
     const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
     if (win) {
       win.minimize();
     }
   });
-  ipcMain.handle('window:maximize', async () => {
+  handle('window:maximize', async () => {
     const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
     if (win) {
       win.maximize();
     }
   });
-  ipcMain.handle('window:unmaximize', async () => {
+  handle('window:unmaximize', async () => {
     const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
     if (win) {
       win.unmaximize();
     }
   });
-  ipcMain.handle('window:is-maximized', async () => {
+  handle('window:is-maximized', async () => {
     const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
     return win ? win.isMaximized() : false;
   });
-  ipcMain.handle('window:close', async () => {
+  handle('window:close', async () => {
     const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
     if (win) {
       win.close();
     }
   });
-  ipcMain.handle('window:toggle-devtools', async () => {
+  handle('window:toggle-devtools', async () => {
     const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
     if (win) {
       win.webContents.toggleDevTools();
@@ -180,17 +190,17 @@ export function registerIpcHandlers(storageManager: StorageManager): void {
   });
 
   // Auto-updater manual check
-  ipcMain.handle('updater:check-for-updates', () => {
+  handle('updater:check-for-updates', () => {
     checkForUpdates(true);
   });
 
   // Safe external shell launch
-  ipcMain.handle('shell:open-external', async (_event, url: string) => {
+  handle('shell:open-external', async (_event, url: string) => {
     if (url.startsWith('https://') || url.startsWith('http://')) {
       await shell.openExternal(url);
     }
   });
-  ipcMain.handle('shell:reveal-in-file-picker', async (_event, filePath: string) => {
+  handle('shell:reveal-in-file-picker', async (_event, filePath: string) => {
     if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0') || !path.isAbsolute(filePath)) {
       throw new Error('Expected an absolute filesystem path');
     }
@@ -199,7 +209,7 @@ export function registerIpcHandlers(storageManager: StorageManager): void {
     shell.showItemInFolder(filePath);
   });
 
-  ipcMain.handle('ide:is-installed', async () => {
+  handle('ide:is-installed', async () => {
     try {
       const installation = await fs.stat(getIdeInstallPath());
       return installation.isDirectory();

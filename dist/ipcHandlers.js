@@ -51,8 +51,15 @@ const customIpc_1 = require("./customIpc");
  * Registers all IPC handlers for the main process.
  */
 function registerIpcHandlers(storageManager) {
+    const handle = (channel, listener) => {
+        electron_1.ipcMain.handle(channel, async (event, ...args) => {
+            if (!(0, customIpc_1.isAllowedIpcSender)(event))
+                throw new Error('IPC_ORIGIN_DENIED');
+            return await listener(event, ...args);
+        });
+    };
     // Dialog
-    electron_1.ipcMain.handle('dialog:open-workspace', async () => {
+    handle('dialog:open-workspace', async () => {
         const result = await electron_1.dialog.showOpenDialog({
             properties: ['openDirectory', 'createDirectory'],
             title: 'Open workspace',
@@ -62,7 +69,7 @@ function registerIpcHandlers(storageManager) {
         }
         return result.filePaths[0];
     });
-    electron_1.ipcMain.handle('dialog:open-workspaces', async () => {
+    handle('dialog:open-workspaces', async () => {
         const result = await electron_1.dialog.showOpenDialog({
             properties: ['openDirectory', 'createDirectory', 'multiSelections'],
             title: 'Open workspaces',
@@ -70,11 +77,11 @@ function registerIpcHandlers(storageManager) {
         return result.canceled || result.filePaths.length === 0 ? undefined : result.filePaths;
     });
     // Auto-updater
-    electron_1.ipcMain.handle('updater:get-state', () => (0, updater_1.getUpdaterState)());
-    electron_1.ipcMain.handle('updater:apply', async () => {
+    handle('updater:get-state', () => (0, updater_1.getUpdaterState)());
+    handle('updater:apply', async () => {
         (0, updater_1.broadcastState)({ type: 'ready' });
     });
-    electron_1.ipcMain.handle('updater:quit-and-install', () => {
+    handle('updater:quit-and-install', () => {
         if (!electron_1.app.isPackaged) {
             console.log('[AutoUpdater] Skipping quitAndInstall (requires a packaged app).');
             return;
@@ -82,7 +89,7 @@ function registerIpcHandlers(storageManager) {
         electron_updater_1.autoUpdater.quitAndInstall();
     });
     // Notifications
-    electron_1.ipcMain.handle('notification:send', (_event, options) => {
+    handle('notification:send', (_event, options) => {
         const notification = new electron_1.Notification({
             title: options.title,
             body: options.body,
@@ -105,7 +112,7 @@ function registerIpcHandlers(storageManager) {
     });
     // Note: copied from our desktop AGY implementation:
     // vs/platform/nativeNotification/electron-main/electronNotificationService.ts
-    electron_1.ipcMain.handle('notification:open-system-preferences', async () => {
+    handle('notification:open-system-preferences', async () => {
         if (process.platform === 'darwin') {
             void electron_1.shell.openExternal('x-apple.systempreferences:com.apple.preference.notifications');
         }
@@ -133,15 +140,15 @@ function registerIpcHandlers(storageManager) {
         }
     });
     // Storage
-    electron_1.ipcMain.handle('storage:get-items', async () => {
+    handle('storage:get-items', async () => {
         return storageManager.getItems();
     });
-    electron_1.ipcMain.handle('storage:update-items', async (_event, changes) => {
+    handle('storage:update-items', async (_event, changes) => {
         await storageManager.updateItems(changes);
     });
     (0, customIpc_1.registerCustomModelHandlers)();
     // Logs
-    electron_1.ipcMain.handle('logs:electron', async () => {
+    handle('logs:electron', async () => {
         try {
             const logPath = main_1.default.transports.file.getFile().path;
             const contents = await fs.readFile(logPath, 'utf-8');
@@ -152,18 +159,18 @@ function registerIpcHandlers(storageManager) {
         }
     });
     // Sidecar extension custom scheme
-    electron_1.ipcMain.handle('extensions:send-authorities', async (_event, authorities) => {
+    handle('extensions:send-authorities', async (_event, authorities) => {
         customScheme_1.extensionAuthorities.clear();
         for (const [key, value] of Object.entries(authorities)) {
             customScheme_1.extensionAuthorities.set(key, value);
         }
     });
     // Agent
-    electron_1.ipcMain.handle('agent:update-active-count', async (_event, count) => {
+    handle('agent:update-active-count', async (_event, count) => {
         (0, tray_1.updateTrayAgentCount)(count);
     });
     // Window
-    electron_1.ipcMain.handle('window:set-title-bar-overlay', async (_event, options) => {
+    handle('window:set-title-bar-overlay', async (_event, options) => {
         const win = electron_1.BrowserWindow.getFocusedWindow() || electron_1.BrowserWindow.getAllWindows()[0];
         if (win && process.platform === 'win32') {
             win.setTitleBarOverlay({
@@ -173,51 +180,51 @@ function registerIpcHandlers(storageManager) {
             });
         }
     });
-    electron_1.ipcMain.handle('window:minimize', async () => {
+    handle('window:minimize', async () => {
         const win = electron_1.BrowserWindow.getFocusedWindow() || electron_1.BrowserWindow.getAllWindows()[0];
         if (win) {
             win.minimize();
         }
     });
-    electron_1.ipcMain.handle('window:maximize', async () => {
+    handle('window:maximize', async () => {
         const win = electron_1.BrowserWindow.getFocusedWindow() || electron_1.BrowserWindow.getAllWindows()[0];
         if (win) {
             win.maximize();
         }
     });
-    electron_1.ipcMain.handle('window:unmaximize', async () => {
+    handle('window:unmaximize', async () => {
         const win = electron_1.BrowserWindow.getFocusedWindow() || electron_1.BrowserWindow.getAllWindows()[0];
         if (win) {
             win.unmaximize();
         }
     });
-    electron_1.ipcMain.handle('window:is-maximized', async () => {
+    handle('window:is-maximized', async () => {
         const win = electron_1.BrowserWindow.getFocusedWindow() || electron_1.BrowserWindow.getAllWindows()[0];
         return win ? win.isMaximized() : false;
     });
-    electron_1.ipcMain.handle('window:close', async () => {
+    handle('window:close', async () => {
         const win = electron_1.BrowserWindow.getFocusedWindow() || electron_1.BrowserWindow.getAllWindows()[0];
         if (win) {
             win.close();
         }
     });
-    electron_1.ipcMain.handle('window:toggle-devtools', async () => {
+    handle('window:toggle-devtools', async () => {
         const win = electron_1.BrowserWindow.getFocusedWindow() || electron_1.BrowserWindow.getAllWindows()[0];
         if (win) {
             win.webContents.toggleDevTools();
         }
     });
     // Auto-updater manual check
-    electron_1.ipcMain.handle('updater:check-for-updates', () => {
+    handle('updater:check-for-updates', () => {
         (0, updater_1.checkForUpdates)(true);
     });
     // Safe external shell launch
-    electron_1.ipcMain.handle('shell:open-external', async (_event, url) => {
+    handle('shell:open-external', async (_event, url) => {
         if (url.startsWith('https://') || url.startsWith('http://')) {
             await electron_1.shell.openExternal(url);
         }
     });
-    electron_1.ipcMain.handle('shell:reveal-in-file-picker', async (_event, filePath) => {
+    handle('shell:reveal-in-file-picker', async (_event, filePath) => {
         if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0') || !path.isAbsolute(filePath)) {
             throw new Error('Expected an absolute filesystem path');
         }
@@ -225,7 +232,7 @@ function registerIpcHandlers(storageManager) {
         await fs.stat(filePath);
         electron_1.shell.showItemInFolder(filePath);
     });
-    electron_1.ipcMain.handle('ide:is-installed', async () => {
+    handle('ide:is-installed', async () => {
         try {
             const installation = await fs.stat((0, constants_1.getIdeInstallPath)());
             return installation.isDirectory();

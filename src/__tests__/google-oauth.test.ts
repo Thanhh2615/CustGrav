@@ -125,7 +125,7 @@ describe('explicit Google desktop OAuth', () => {
     });
   });
 
-  it('listens on both IPv4 127.0.0.1 and IPv6 ::1 for localhost native callbacks and closes both listeners cleanly', async () => {
+  it('listens on both IPv4 127.0.0.1 and IPv6 ::1 for localhost native callbacks, ignores duplicate error/code callbacks while exchanging, and closes both listeners cleanly', async () => {
     const probe = http.createServer();
     const ipv6Supported = await new Promise<boolean>((resolve) => {
       probe.once('error', () => resolve(false));
@@ -134,41 +134,197 @@ describe('explicit Google desktop OAuth', () => {
       });
     });
 
-    const attempt = makeAttempt(
+    const createdServers: http.Server[] = [];
+    const closeCounts = new Map<http.Server, number>();
+    let releaseExchange!: () => void;
+    const exchangeStarted = new Promise<void>((done) => {
+      // resolved when exchange begins
+      void done;
+    });
+    void exchangeStarted;
+    let markExchangeStarted!: () => void;
+    const inFlight = new Promise<void>((done) => {
+      markExchangeStarted = done;
+    });
+    const exchange = vi.fn(async () => {
+      markExchangeStarted();
+      await new Promise<void>((done) => {
+        releaseExchange = done;
+      });
+      return tokenResponse;
+    });
+    let opened!: (value: URL) => void;
+    const authorization = new Promise<URL>((done) => (opened = done));
+    const result = loginGoogleAccount(
       { authMode: 'antigravity' },
-      vi.fn(async () => tokenResponse),
-      () => nativeClient,
+      async (url) => {
+        opened(new URL(url));
+      },
+      {
+        exchangeToken: exchange,
+        now: () => 1000000,
+        resolveNativeClient: () => nativeClient,
+        createServer: ((listener?: http.RequestListener) => {
+          const srv = listener ? http.createServer(listener) : http.createServer();
+          createdServers.push(srv);
+          closeCounts.set(srv, 0);
+          srv.on('close', () => closeCounts.set(srv, (closeCounts.get(srv) || 0) + 1));
+          return srv;
+        }) as typeof http.createServer,
+      },
     );
-    const auth = await attempt.authorization;
+    void result.catch(() => {});
+
+    const auth = await authorization;
     const redirect = new URL(auth.searchParams.get('redirect_uri')!);
     expect(redirect.hostname).toBe('localhost');
 
     if (ipv6Supported) {
-      // Simulate a browser resolving localhost -> ::1 while sending Host: localhost:<port>.
-      const ipv6Response = await request(callback(auth), 'GET', {
-        hostOverride: '::1',
-        headers: { Host: redirect.host },
-      });
-      expect(ipv6Response.status).toBe(200);
-      await expect(attempt.result).resolves.toMatchObject({
-        authMode: 'antigravity',
-        accessToken: 'test-access',
-      });
-      // Both IPv4 and IPv6 listeners must be closed after completion.
-      await expect(
-        request(callback(auth), 'GET', { hostOverride: '127.0.0.1', headers: { Host: redirect.host } }),
-      ).rejects.toThrow();
-      await expect(
-        request(callback(auth), 'GET', { hostOverride: '::1', headers: { Host: redirect.host } }),
-      ).rejects.toThrow();
-    } else {
-      const ipv4Response = await request(callback(auth), 'GET', {
+      expect(createdServers).toHaveLength(2);
+      // Both IPv4 and IPv6 listeners must respond on the same port while active.
+      const ipv4Probe = await request(callback(auth, { state: 'invalid-state' }), 'GET', {
         hostOverride: '127.0.0.1',
         headers: { Host: redirect.host },
       });
-      expect(ipv4Response.status).toBe(200);
-      await attempt.result;
+      expect(ipv4Probe.status).toBe(400);
+      const ipv6Probe = await request(callback(auth, { state: 'invalid-state' }), 'GET', {
+        hostOverride: '::1',
+        headers: { Host: redirect.host },
+      });
+      expect(ipv6Probe.status).toBe(400);
+
+      // Start valid token exchange over IPv6 ::1.
+      const primaryCallback = request(callback(auth), 'GET', {
+        hostOverride: '::1',
+        headers: { Host: redirect.host },
+      });
+      await inFlight;
+
+      // Duplicate callbacks (including ?error=access_denied!) over IPv4 and IPv6 must return 409 without aborting exchange.
+      const duplicateErrorOverIpv4 = await request(
+        callback(auth, { error: 'access_denied', code: '' }),
+        'GET',
+        { hostOverride: '127.0.0.1', headers: { Host: redirect.host } },
+      );
+      expect(duplicateErrorOverIpv4.status).toBe(409);
+      const duplicateCodeOverIpv6 = await request(callback(auth), 'GET', {
+        hostOverride: '::1',
+        headers: { Host: redirect.host },
+      });
+      expect(duplicateCodeOverIpv6.status).toBe(409);
+
+      releaseExchange();
+      expect((await primaryCallback).status).toBe(200);
+      await expect(result).resolves.toMatchObject({
+        authMode: 'antigravity',
+        accessToken: 'test-access',
+      });
+      // Confirm both listeners emitted close events.
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      for (const srv of createdServers) {
+        expect(closeCounts.get(srv)).toBe(1);
+      }
+    } else {
+      const primaryCallback = request(callback(auth), 'GET', {
+        hostOverride: '127.0.0.1',
+        headers: { Host: redirect.host },
+      });
+      await inFlight;
+      const duplicateError = await request(callback(auth, { error: 'access_denied', code: '' }), 'GET', {
+        hostOverride: '127.0.0.1',
+        headers: { Host: redirect.host },
+      });
+      expect(duplicateError.status).toBe(409);
+      releaseExchange();
+      expect((await primaryCallback).status).toBe(200);
+      await result;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(closeCounts.get(createdServers[0])).toBe(1);
     }
+  });
+
+  it('closes both IPv4 and IPv6 listeners on timeout and restricts IPv6 bind fallback to recoverable errors', async () => {
+    // 1. Timeout must close every created server.
+    const timeoutServers: http.Server[] = [];
+    const timeoutClosed = new Set<http.Server>();
+    let timeoutAuth!: (value: URL) => void;
+    const timeoutOpened = new Promise<URL>((done) => (timeoutAuth = done));
+    const timedOut = loginGoogleAccount(
+      { authMode: 'antigravity', timeoutMs: 80 },
+      async (url) => {
+        timeoutAuth(new URL(url));
+      },
+      {
+        exchangeToken: vi.fn(async () => tokenResponse),
+        resolveNativeClient: () => nativeClient,
+        createServer: ((listener?: http.RequestListener) => {
+          const srv = listener ? http.createServer(listener) : http.createServer();
+          timeoutServers.push(srv);
+          srv.on('close', () => timeoutClosed.add(srv));
+          return srv;
+        }) as typeof http.createServer,
+      },
+    );
+    void timedOut.catch(() => {});
+    await timeoutOpened;
+    await expect(timedOut).rejects.toThrow(/timed out/i);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    for (const srv of timeoutServers) expect(timeoutClosed.has(srv)).toBe(true);
+
+    // 2. Recoverable IPv6 bind error (EAFNOSUPPORT) falls back to IPv4 and still succeeds.
+    let callCount = 0;
+    let fallbackAuth!: (value: URL) => void;
+    const fallbackOpened = new Promise<URL>((done) => (fallbackAuth = done));
+    const fallbackLogin = loginGoogleAccount(
+      { authMode: 'antigravity' },
+      async (url) => {
+        fallbackAuth(new URL(url));
+      },
+      {
+        exchangeToken: vi.fn(async () => tokenResponse),
+        resolveNativeClient: () => nativeClient,
+        createServer: ((listener?: http.RequestListener) => {
+          callCount += 1;
+          const srv = listener ? http.createServer(listener) : http.createServer();
+          if (callCount === 2) {
+            srv.listen = (() => {
+              queueMicrotask(() => srv.emit('error', Object.assign(new Error('no ipv6'), { code: 'EAFNOSUPPORT' })));
+              return srv;
+            }) as typeof srv.listen;
+          }
+          return srv;
+        }) as typeof http.createServer,
+      },
+    );
+    const authUrl = await fallbackOpened;
+    const redirect = new URL(authUrl.searchParams.get('redirect_uri')!);
+    expect(
+      (await request(callback(authUrl), 'GET', { hostOverride: '127.0.0.1', headers: { Host: redirect.host } })).status,
+    ).toBe(200);
+    await expect(fallbackLogin).resolves.toMatchObject({ accessToken: 'test-access' });
+
+    // 3. Non-recoverable IPv6 bind error (EACCES) fails login instead of silently ignoring.
+    let errCallCount = 0;
+    const nonRecoverable = loginGoogleAccount(
+      { authMode: 'antigravity' },
+      async () => {},
+      {
+        exchangeToken: vi.fn(async () => tokenResponse),
+        resolveNativeClient: () => nativeClient,
+        createServer: ((listener?: http.RequestListener) => {
+          errCallCount += 1;
+          const srv = listener ? http.createServer(listener) : http.createServer();
+          if (errCallCount === 2) {
+            srv.listen = (() => {
+              queueMicrotask(() => srv.emit('error', Object.assign(new Error('permission denied'), { code: 'EACCES' })));
+              return srv;
+            }) as typeof srv.listen;
+          }
+          return srv;
+        }) as typeof http.createServer,
+      },
+    );
+    await expect(nonRecoverable).rejects.toThrow('Could not open the local Google login callback');
   });
 
   it('never opens a browser or silently falls back when the native profile is unavailable', async () => {

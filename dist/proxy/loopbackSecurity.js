@@ -53,17 +53,26 @@ function guardMetricsRequest(req, res) {
         : '';
     if (!requiredToken)
         return true;
-    if (hasDuplicateHeader(req, 'authorization') || hasDuplicateHeader(req, 'x-custgrav-token')) {
+    const hasAuthHeader = req.headers.authorization !== undefined;
+    const hasCustomHeader = req.headers['x-custgrav-token'] !== undefined;
+    if (hasDuplicateHeader(req, 'authorization') ||
+        hasDuplicateHeader(req, 'x-custgrav-token') ||
+        (hasAuthHeader && hasCustomHeader) ||
+        (!hasAuthHeader && !hasCustomHeader)) {
         res.writeHead(401, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ error: 'Proxy authentication token required' }));
         return false;
     }
-    const headerToken = typeof req.headers['x-custgrav-token'] === 'string' ? req.headers['x-custgrav-token'].trim() : '';
-    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
-    const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader);
-    const bearerToken = bearerMatch ? bearerMatch[1].trim() : '';
-    const provided = [headerToken, bearerToken].filter(Boolean);
-    if (provided.length === 0 || !provided.every((candidate) => constantTimeTokenMatch(candidate, requiredToken))) {
+    let candidate = '';
+    if (hasCustomHeader) {
+        candidate = typeof req.headers['x-custgrav-token'] === 'string' ? req.headers['x-custgrav-token'].trim() : '';
+    }
+    else {
+        const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+        const bearerMatch = /^Bearer\s+(\S+)$/i.exec(authHeader);
+        candidate = bearerMatch ? bearerMatch[1] : '';
+    }
+    if (!candidate || !constantTimeTokenMatch(candidate, requiredToken)) {
         res.writeHead(401, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ error: 'Proxy authentication token required' }));
         return false;
