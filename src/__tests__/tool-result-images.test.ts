@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { mapGeminiToOpenAI } from '../proxy/translators/openai';
 import { mapGeminiToAnthropic } from '../proxy/translators/anthropic';
+import { omitUnsupportedToolImages } from '../proxy/translators/images';
 import { trimContext, type GeminiBody } from '../proxy/requestOptions';
 
 // A real one-pixel PNG. Tool results carry the same bytes the language server reads from disk.
@@ -52,17 +53,34 @@ describe.each(['openai', 'anthropic'] as const)('%s tool-result image translatio
       ? { type: 'image_url', image_url: { url: imageUrl } }
       : { type: 'image', source: { type: 'url', url: imageUrl } };
 
-  /** Collect the image blocks from a translated request, in order (ignoring optional prompt-cache metadata). */
-  const imagesOf = (messages: { content: unknown }[]) =>
-    messages
-      .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
-      .filter((block: { type?: string }) => block.type === 'image_url' || block.type === 'image')
-      .map((block: Record<string, unknown>) => {
-        if (!('cache_control' in block)) return block;
-        const copy = { ...block };
-        delete copy.cache_control;
-        return copy;
-      });
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null;
+
+  const stripCacheControl = (block: Record<string, unknown>): Record<string, unknown> => {
+    if (!('cache_control' in block)) return block;
+    const copy = { ...block };
+    delete copy.cache_control;
+    return copy;
+  };
+
+  /**
+   * Collect the image blocks from a translated request, in order (ignoring optional prompt-cache metadata).
+   * Anthropic nests tool-result images directly inside `tool_result.content[]` (REQ-B3);
+   * OpenAI Chat Completions carries them in the companion `user` message because `role: 'tool'` is text-only.
+   */
+  const imagesOf = (messages: { content: unknown }[]): Record<string, unknown>[] => {
+    const blocks = messages.flatMap((message) => (Array.isArray(message.content) ? message.content : []));
+    if (format === 'anthropic') {
+      return blocks
+        .filter((block): block is Record<string, unknown> => isRecord(block) && block.type === 'tool_result')
+        .flatMap((block) => (Array.isArray(block.content) ? block.content : []))
+        .filter((inner): inner is Record<string, unknown> => isRecord(inner) && inner.type === 'image')
+        .map(stripCacheControl);
+    }
+    return blocks
+      .filter((block): block is Record<string, unknown> => isRecord(block) && block.type === 'image_url')
+      .map(stripCacheControl);
+  };
 
   it('forwards an inline image nested in a function response as a native image', () => {
     const contents = toolResultTurn([{ inlineData: { mimeType: 'image/png', data: PNG } }]);
@@ -119,5 +137,252 @@ describe('tool-result image context budgeting', () => {
       ],
     };
     expect(trimContext(body as GeminiBody, 6000).contents).toHaveLength(3);
+  });
+});
+
+describe('anthropic nested tool_result.content[] images (B3)', () => {
+  it('nests text and image directly inside tool_result.content without spilling sibling user image blocks', () => {
+    const result = mapGeminiToAnthropic(
+      {
+        contents: [
+          { role: 'user', parts: [{ text: 'Read the screenshot.' }] },
+          {
+            role: 'model',
+            parts: [{ functionCall: { name: 'read_file', id: 'call_shot', args: { Path: 'shot.png' } } }],
+          },
+          {
+            role: 'user',
+            parts: [
+              {
+                functionResponse: {
+                  name: 'read_file',
+                  id: 'call_shot',
+                  response: { Path: 'shot.png', Output: 'Showing binary file of type image/png' },
+                  parts: [{ inlineData: { mimeType: 'image/png', data: PNG } }],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      'claude-sonnet-4-6',
+    );
+
+    expect(result.messages[2]).toEqual({
+      role: 'user',
+      content: [
+        {
+          type: 'tool_result',
+          tool_use_id: 'call_shot',
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ Path: 'shot.png', Output: 'Showing binary file of type image/png' }),
+            },
+            {
+              type: 'image',
+              source: { type: 'base64', media_type: 'image/png', data: PNG },
+            },
+          ],
+          cache_control: { type: 'ephemeral' },
+        },
+      ],
+    });
+  });
+
+  it.each([
+    ['empty string response', ''],
+    ['undefined response', undefined],
+    ['null response', null],
+  ])('omits empty or synthetic text block for image-only functionResponse (%s)', (_label, response) => {
+    const result = mapGeminiToAnthropic(
+      {
+        contents: [
+          { role: 'user', parts: [{ text: 'Capture screen.' }] },
+          {
+            role: 'model',
+            parts: [{ functionCall: { name: 'screenshot', id: 'call_img_only', args: {} } }],
+          },
+          {
+            role: 'user',
+            parts: [
+              {
+                functionResponse: {
+                  name: 'screenshot',
+                  id: 'call_img_only',
+                  response,
+                  parts: [{ fileData: { mimeType: 'image/png', fileUri: imageUrl } }],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      'claude-sonnet-4-6',
+      undefined,
+      { skipCacheControl: true },
+    );
+
+    expect(result.messages[2]).toEqual({
+      role: 'user',
+      content: [
+        {
+          type: 'tool_result',
+          tool_use_id: 'call_img_only',
+          content: [{ type: 'image', source: { type: 'url', url: imageUrl } }],
+        },
+      ],
+    });
+  });
+
+  it('keeps each parallel tool_result image nested inside its own tool_result block', () => {
+    const result = mapGeminiToAnthropic(
+      {
+        contents: [
+          { role: 'user', parts: [{ text: 'Compare two screenshots.' }] },
+          {
+            role: 'model',
+            parts: [
+              { functionCall: { name: 'read_file', id: 'call_a', args: { Path: 'a.png' } } },
+              { functionCall: { name: 'read_file', id: 'call_b', args: { Path: 'b.png' } } },
+            ],
+          },
+          {
+            role: 'user',
+            parts: [
+              {
+                functionResponse: {
+                  name: 'read_file',
+                  id: 'call_a',
+                  response: { Output: 'first' },
+                  parts: [{ inlineData: { mimeType: 'image/png', data: PNG } }],
+                },
+              },
+              {
+                functionResponse: {
+                  name: 'read_file',
+                  id: 'call_b',
+                  response: { Output: 'second' },
+                  parts: [
+                    { text: 'Caption B' },
+                    { fileData: { mimeType: 'image/png', fileUri: imageUrl } },
+                    { inlineData: { mimeType: 'application/pdf', data: 'JVBERi0x' } },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      'claude-sonnet-4-6',
+      undefined,
+      { skipCacheControl: true },
+    );
+
+    expect(result.messages[2]).toEqual({
+      role: 'user',
+      content: [
+        {
+          type: 'tool_result',
+          tool_use_id: 'call_a',
+          content: [
+            { type: 'text', text: '{"Output":"first"}' },
+            { type: 'image', source: { type: 'base64', media_type: 'image/png', data: PNG } },
+          ],
+        },
+        {
+          type: 'tool_result',
+          tool_use_id: 'call_b',
+          content: [
+            { type: 'text', text: '{"Output":"second"}' },
+            { type: 'text', text: 'Caption B' },
+            { type: 'image', source: { type: 'url', url: imageUrl } },
+          ],
+        },
+        {
+          type: 'document',
+          source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0x' },
+        },
+      ],
+    });
+  });
+
+  it('keeps text-only tool_result content as a string and preserves supportsImages=false omission fallback', () => {
+    const rawBody = {
+      contents: [
+        { role: 'user', parts: [{ text: 'Read the screenshot.' }] },
+        {
+          role: 'model',
+          parts: [{ functionCall: { name: 'read_file', id: 'call_shot', args: { Path: 'shot.png' } } }],
+        },
+        {
+          role: 'user',
+          parts: [
+            {
+              functionResponse: {
+                name: 'read_file',
+                id: 'call_shot',
+                response: { Output: 'Showing binary file of type image/png' },
+                parts: [{ inlineData: { mimeType: 'image/png', data: PNG } }],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const guardedBody = omitUnsupportedToolImages(rawBody, false);
+    const result = mapGeminiToAnthropic(guardedBody, 'claude-sonnet-4-6', undefined, { skipCacheControl: true });
+
+    expect(result.messages[2]).toEqual({
+      role: 'user',
+      content: [
+        {
+          type: 'tool_result',
+          tool_use_id: 'call_shot',
+          content: '{"Output":"Showing binary file of type image/png"}',
+        },
+        {
+          type: 'text',
+          text: '[Image omitted: this model does not support image input.]',
+        },
+      ],
+    });
+    expect(JSON.stringify(result.messages)).not.toContain(PNG);
+  });
+
+  it('preserves image as sibling user block when functionResponse is orphaned without matching functionCall', () => {
+    const result = mapGeminiToAnthropic(
+      {
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                functionResponse: {
+                  name: 'read_file',
+                  id: 'missing_call',
+                  response: { Output: 'orphan shot' },
+                  parts: [{ inlineData: { mimeType: 'image/png', data: PNG } }],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      'claude-sonnet-4-6',
+      undefined,
+      { skipCacheControl: true },
+    );
+
+    expect(result.messages).toEqual([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: '[Tool result (read_file): {"Output":"orphan shot"}]' },
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: PNG } },
+        ],
+      },
+    ]);
   });
 });

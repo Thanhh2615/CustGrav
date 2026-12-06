@@ -1768,4 +1768,139 @@ describe('Anthropic thinking and tool_choice compatibility', () => {
       );
     });
   });
+
+  describe('B3: static vs dynamic system cache blocks', () => {
+    const countCacheBreakpoints = (payload: ReturnType<typeof mapGeminiToAnthropic>): number => {
+      let count = 0;
+      if (payload.system) {
+        count += payload.system.filter((block) => block.cache_control !== undefined).length;
+      }
+      if (payload.tools) {
+        count += payload.tools.filter((tool) => tool.cache_control !== undefined).length;
+      }
+      for (const message of payload.messages) {
+        if (!Array.isArray(message.content)) continue;
+        for (const block of message.content) {
+          if (block.cache_control !== undefined) count += 1;
+          if (Array.isArray(block.content)) {
+            count += block.content.filter((inner) => inner.cache_control !== undefined).length;
+          }
+        }
+      }
+      return count;
+    };
+
+    it('keeps static systemInstruction cached in system[0] separate from mid-conversation developer instruction', () => {
+      const turn1 = mapGeminiToAnthropic(
+        {
+          systemInstruction: { parts: [{ text: 'Static base prompt.' }, { text: 'Immutable policy.' }] },
+          contents: [
+            { role: 'user', parts: [{ text: 'First question' }] },
+            { role: 'developer', parts: [{ text: 'Dynamic turn context A' }] },
+            { role: 'user', parts: [{ text: 'Follow up' }] },
+          ],
+        },
+        'claude-sonnet-4-6',
+      );
+      const turn2 = mapGeminiToAnthropic(
+        {
+          systemInstruction: { parts: [{ text: 'Static base prompt.' }, { text: 'Immutable policy.' }] },
+          contents: [
+            { role: 'user', parts: [{ text: 'First question' }] },
+            { role: 'developer', parts: [{ text: 'Dynamic turn context B (changed)' }] },
+            { role: 'user', parts: [{ text: 'Follow up' }] },
+          ],
+        },
+        'claude-sonnet-4-6',
+      );
+
+      expect(turn1.system).toEqual([
+        {
+          type: 'text',
+          text: 'Static base prompt.\n\nImmutable policy.',
+          cache_control: { type: 'ephemeral' },
+        },
+        { type: 'text', text: 'Dynamic turn context A' },
+      ]);
+      expect(turn2.system?.[0]).toEqual(turn1.system?.[0]);
+      expect(turn2.system?.[1]).toEqual({ type: 'text', text: 'Dynamic turn context B (changed)' });
+    });
+
+    it('keeps multiple mid-conversation system/developer blocks distinct and drops empty or thought parts', () => {
+      const result = mapGeminiToAnthropic(
+        {
+          systemInstruction: { parts: [{ text: 'Static prompt' }] },
+          contents: [
+            { role: 'user', parts: [{ text: 'Hello' }] },
+            { role: 'developer', parts: [{ text: '' }, { text: 'Hidden note', thought: true }] },
+            { role: 'developer', parts: [{ text: 'Dev rule 1a' }, { text: 'Dev rule 1b' }] },
+            { role: 'model', parts: [{ text: 'Ack' }] },
+            { role: 'system', parts: [{ text: 'System override 2' }] },
+            { role: 'user', parts: [{ text: 'Continue' }] },
+          ],
+          tools: [
+            {
+              functionDeclarations: [
+                { name: 'read_file', parameters: { type: 'object', properties: {} } },
+                { name: 'write_file', parameters: { type: 'object', properties: {} } },
+              ],
+            },
+          ],
+        },
+        'claude-sonnet-4-6',
+      );
+
+      expect(result.system).toEqual([
+        { type: 'text', text: 'Static prompt', cache_control: { type: 'ephemeral' } },
+        { type: 'text', text: 'Dev rule 1a\n\nDev rule 1b' },
+        { type: 'text', text: 'System override 2' },
+      ]);
+      expect(countCacheBreakpoints(result)).toBe(3);
+      expect(countCacheBreakpoints(result)).toBeLessThanOrEqual(4);
+    });
+
+    it('preserves static/dynamic system split while omitting cache_control when skipCacheControl=true', () => {
+      const result = mapGeminiToAnthropic(
+        {
+          systemInstruction: { parts: [{ text: 'Static prompt' }] },
+          contents: [
+            { role: 'developer', parts: [{ text: 'Dynamic developer note' }] },
+            { role: 'system', parts: [{ text: 'Dynamic system note' }] },
+            { role: 'user', parts: [{ text: 'Hello' }] },
+          ],
+          tools: [{ functionDeclarations: [{ name: 'search', parameters: { type: 'object', properties: {} } }] }],
+        },
+        'claude-sonnet-4-6',
+        undefined,
+        { skipCacheControl: true },
+      );
+
+      expect(result.system).toEqual([
+        { type: 'text', text: 'Static prompt' },
+        { type: 'text', text: 'Dynamic developer note' },
+        { type: 'text', text: 'Dynamic system note' },
+      ]);
+      expect(countCacheBreakpoints(result)).toBe(0);
+      expect(JSON.stringify(result)).not.toContain('cache_control');
+    });
+
+    it('handles dynamic-only system/developer blocks and empty systemInstruction without emitting empty blocks', () => {
+      const dynamicOnly = mapGeminiToAnthropic(
+        {
+          systemInstruction: { parts: [{ text: '' }] },
+          contents: [
+            { role: 'developer', parts: [{ text: 'First dynamic' }] },
+            { role: 'system', parts: [{ text: 'Second dynamic' }] },
+            { role: 'user', parts: [{ text: 'Hi' }] },
+          ],
+        },
+        'claude-sonnet-4-6',
+      );
+      expect(dynamicOnly.system).toEqual([
+        { type: 'text', text: 'First dynamic', cache_control: { type: 'ephemeral' } },
+        { type: 'text', text: 'Second dynamic' },
+      ]);
+      expect(countCacheBreakpoints(dynamicOnly)).toBeLessThanOrEqual(4);
+    });
+  });
 });
