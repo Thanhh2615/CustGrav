@@ -1,8 +1,16 @@
 import { logger } from '../logger.js';
 import type { OpenAIMessage } from '../mapper.js';
-import type { StreamChunk, ModelAdapter } from './types.js';
+import type { StreamChunk, StreamUsage, ModelAdapter } from './types.js';
 import { poolFetch } from '../http-pool.js';
 import { parseToolArgs } from '../utils/parse-tool-args.js';
+
+function mapAnthropicStopReason(reason: unknown): string | undefined {
+  if (typeof reason !== 'string' || !reason) return undefined;
+  if (reason === 'end_turn' || reason === 'stop_sequence' || reason === 'tool_use') return 'STOP';
+  if (reason === 'max_tokens') return 'MAX_TOKENS';
+  if (reason === 'refusal') return 'SAFETY';
+  return reason.toUpperCase();
+}
 
 export class AnthropicAdapter implements ModelAdapter {
   provider = 'anthropic';
@@ -75,7 +83,122 @@ export class AnthropicAdapter implements ModelAdapter {
     // multiple parallel tool_use blocks in the same response don't overwrite
     // each other. Anthropic's SSE protocol assigns a unique `index` to each
     // content_block_start/delta/stop triplet.
-    const toolBlocks = new Map<number, { name: string; args: string }>();
+    const toolBlocks = new Map<number, { id?: string; name: string; args: string }>();
+    const usage: StreamUsage = {};
+    let hasUsage = false;
+    let finishReason: string | undefined;
+    let emittedDone = false;
+
+    const mergeUsage = (raw: Record<string, unknown> | null | undefined): void => {
+      if (!raw || typeof raw !== 'object') return;
+      if (typeof raw.input_tokens === 'number') { usage.inputTokens = raw.input_tokens; hasUsage = true; }
+      if (typeof raw.output_tokens === 'number') { usage.outputTokens = raw.output_tokens; hasUsage = true; }
+      const cached =
+        (typeof raw.cache_read_input_tokens === 'number' ? raw.cache_read_input_tokens : 0) +
+        (typeof raw.cache_creation_input_tokens === 'number' ? raw.cache_creation_input_tokens : 0);
+      if (
+        typeof raw.cache_read_input_tokens === 'number' ||
+        typeof raw.cache_creation_input_tokens === 'number'
+      ) {
+        usage.cachedTokens = cached;
+        hasUsage = true;
+      }
+    };
+
+    const parseDataLine = (line: string): string | null => {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('event:')) return null;
+      const match = /^data:\s*(.*)$/.exec(trimmed);
+      return match ? match[1].trim() : null;
+    };
+
+    const handleEvent = function* (
+      adapter: AnthropicAdapter,
+      event: Record<string, any>,
+    ): Generator<StreamChunk, boolean> {
+      if (event.type === 'message_start') {
+        mergeUsage(event.message?.usage);
+        return false;
+      }
+      if (event.type === 'content_block_start') {
+        if (event.content_block?.type === 'thinking') {
+          isThinking = true;
+          if (event.content_block.thinking) {
+            yield { type: 'thought', content: event.content_block.thinking };
+          }
+        }
+        if (event.content_block?.type === 'tool_use' && typeof event.index === 'number') {
+          toolBlocks.set(event.index, {
+            id: typeof event.content_block.id === 'string' ? event.content_block.id : undefined,
+            name: event.content_block.name || '',
+            args: '',
+          });
+        }
+        return false;
+      }
+      if (event.type === 'content_block_delta') {
+        if (
+          (event.delta?.type === 'thinking_delta' || event.delta?.type === 'thinking') &&
+          event.delta.thinking
+        ) {
+          yield { type: 'thought', content: event.delta.thinking };
+        }
+        if (event.delta?.text) {
+          yield { type: 'text', content: event.delta.text };
+        }
+        if (event.delta?.partial_json && typeof event.index === 'number') {
+          const block = toolBlocks.get(event.index);
+          if (block) block.args += event.delta.partial_json;
+        }
+        return false;
+      }
+      if (event.type === 'content_block_stop') {
+        if (isThinking) {
+          isThinking = false;
+        }
+        if (typeof event.index === 'number') {
+          const block = toolBlocks.get(event.index);
+          if (block) {
+            yield {
+              type: 'tool-call',
+              ...(block.id ? { id: block.id } : {}),
+              name: block.name,
+              args: adapter.parseToolArgs(block.args),
+            };
+            toolBlocks.delete(event.index);
+          }
+        }
+        return false;
+      }
+      if (event.type === 'message_delta') {
+        const mappedReason = mapAnthropicStopReason(event.delta?.stop_reason);
+        if (mappedReason) finishReason = mappedReason;
+        mergeUsage(event.usage);
+        return false;
+      }
+      if (event.type === 'message_stop') {
+        for (const [, block] of toolBlocks) {
+          yield {
+            type: 'tool-call',
+            ...(block.id ? { id: block.id } : {}),
+            name: block.name,
+            args: adapter.parseToolArgs(block.args),
+          };
+        }
+        toolBlocks.clear();
+        emittedDone = true;
+        yield {
+          type: 'done',
+          ...(finishReason ? { finishReason } : {}),
+          ...(hasUsage ? { usage: { ...usage } } : {}),
+        };
+        return true;
+      }
+      if (event.type === 'error') {
+        throw new Error(`[${adapter.provider}] ${event.error?.message || 'Upstream reported a stream error'}`);
+      }
+      return false;
+    };
 
     try {
       while (true) {
@@ -85,53 +208,58 @@ export class AnthropicAdapter implements ModelAdapter {
         const lines = buffer.split('\n');
         buffer = lines.pop() || '';
         for (const line of lines) {
-          const trimmed = line.trim();
-          if (trimmed.startsWith('event: ')) continue;
-          if (!trimmed.startsWith('data: ')) continue;
-          const data = trimmed.slice(6).trim();
-          if (data === '[DONE]') { yield { type: 'done' }; return; }
+          const data = parseDataLine(line);
+          if (data === null) continue;
+          if (data === '[DONE]') {
+            emittedDone = true;
+            yield {
+              type: 'done',
+              ...(finishReason ? { finishReason } : {}),
+              ...(hasUsage ? { usage: { ...usage } } : {}),
+            };
+            return;
+          }
           let event: any;
           try { event = JSON.parse(data); } catch { continue; }
-
-          if (event.type === 'content_block_start') {
-            if (event.content_block?.type === 'thinking') {
-              isThinking = true;
-              if (event.content_block.thinking) {
-                yield { type: 'thought', content: event.content_block.thinking };
-              }
-            }
-            if (event.content_block?.type === 'tool_use' && typeof event.index === 'number') {
-              toolBlocks.set(event.index, {
-                name: event.content_block.name || '',
-                args: '',
-              });
-            }
+          const gen = handleEvent(this, event);
+          let step = gen.next();
+          while (!step.done) {
+            yield step.value;
+            step = gen.next();
           }
-          if (event.type === 'content_block_delta') {
-            if (event.delta?.type === 'thinking' && event.delta.thinking) {
-              yield { type: 'thought', content: event.delta.thinking };
-            }
-            if (event.delta?.text) {
-              yield { type: 'text', content: event.delta.text };
-            }
-            if (event.delta?.partial_json && typeof event.index === 'number') {
-              const block = toolBlocks.get(event.index);
-              if (block) block.args += event.delta.partial_json;
-            }
-          }
-          if (event.type === 'content_block_stop') {
-            if (isThinking) {
-              isThinking = false;
-            }
-            if (typeof event.index === 'number') {
-              const block = toolBlocks.get(event.index);
-              if (block) {
-                yield { type: 'tool-call', name: block.name, args: this.parseToolArgs(block.args) };
-                toolBlocks.delete(event.index);
-              }
-            }
-          }
+          if (step.value) return;
         }
+      }
+      if (buffer.trim()) {
+        const data = parseDataLine(buffer);
+        if (data && data !== '[DONE]') {
+          try {
+            const event = JSON.parse(data);
+            const gen = handleEvent(this, event);
+            let step = gen.next();
+            while (!step.done) {
+              yield step.value;
+              step = gen.next();
+            }
+            if (step.value) return;
+          } catch { /* ignore trailing malformed fragment */ }
+        }
+      }
+      for (const [, block] of toolBlocks) {
+        yield {
+          type: 'tool-call',
+          ...(block.id ? { id: block.id } : {}),
+          name: block.name,
+          args: this.parseToolArgs(block.args),
+        };
+      }
+      toolBlocks.clear();
+      if (!emittedDone && (finishReason || hasUsage)) {
+        yield {
+          type: 'done',
+          ...(finishReason ? { finishReason } : {}),
+          ...(hasUsage ? { usage: { ...usage } } : {}),
+        };
       }
     } finally {
       reader.releaseLock();
@@ -186,13 +314,22 @@ export class AnthropicAdapter implements ModelAdapter {
 
   protected convertMessages(messages: OpenAIMessage[]): any[] {
     const result: any[] = [];
+    let prevWasToolResult = false;
     for (const m of messages) {
       if (m.role === 'tool') {
-        result.push({
-          role: 'user',
-          content: [{ type: 'tool_result', tool_use_id: m.tool_call_id || '', content: typeof m.content === 'string' ? m.content : '' }],
-        });
+        const block = {
+          type: 'tool_result',
+          tool_use_id: m.tool_call_id || '',
+          content: typeof m.content === 'string' ? m.content : '',
+        };
+        if (prevWasToolResult && result.length > 0 && Array.isArray(result[result.length - 1].content)) {
+          result[result.length - 1].content.push(block);
+        } else {
+          result.push({ role: 'user', content: [block] });
+        }
+        prevWasToolResult = true;
       } else if (m.tool_calls && m.tool_calls.length > 0) {
+        prevWasToolResult = false;
         const content: any[] = [];
         if (m.content) content.push({ type: 'text', text: typeof m.content === 'string' ? m.content : '' });
         for (const tc of m.tool_calls) {
@@ -205,6 +342,7 @@ export class AnthropicAdapter implements ModelAdapter {
         }
         result.push({ role: 'assistant', content });
       } else {
+        prevWasToolResult = false;
         if (Array.isArray(m.content)) {
           const blocks: any[] = [];
           for (const p of m.content) {

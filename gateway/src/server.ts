@@ -7,6 +7,7 @@ import { modelResolver } from './models.js';
 import { createDashboardHandler } from './dashboard.js';
 import { mapContentsToMessages, mapTools, mapGenerationConfig } from './mapper.js';
 import { streamResponse, extractConvId, injectReasoning, saveReasoning, getRouter, reloadRouter } from './engine.js';
+import type { StreamUsage } from './adapters/types.js';
 import { injectContext } from './context-injector.js';
 import { compactIfNeeded } from './compaction.js';
 import { getContextWindow, loadContextWindowsFromModels } from './context-windows.js';
@@ -22,6 +23,8 @@ import * as db from './db.js';
 
 const MAX_REQUEST_BYTES = 16 * 1024 * 1024;
 const isLoopback = (host: string) => ['127.0.0.1', 'localhost', '::1'].includes(host);
+const isLoopbackRemoteAddress = (address?: string) =>
+  address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
 const estimateTokens = (text: string) => text ? Math.ceil(text.length / 4) : 0;
 
 function json(res: http.ServerResponse, status: number, value: unknown): void {
@@ -29,12 +32,25 @@ function json(res: http.ServerResponse, status: number, value: unknown): void {
   res.end(JSON.stringify(value));
 }
 
+function constantTimeMatch(provided: unknown, expected: string): boolean {
+  if (typeof provided !== 'string' || !expected) return false;
+  const a = Buffer.from(provided), b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 function authorized(req: http.IncomingMessage): boolean {
   const key = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : req.headers['x-goog-api-key'];
   const expected = process.env.AG_GATEWAY_TOKEN || '';
-  if (typeof key !== 'string' || !expected) return false;
-  const a = Buffer.from(key), b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
+  return constantTimeMatch(key, expected);
+}
+
+function authorizedAdmin(req: http.IncomingMessage): boolean {
+  const adminToken = process.env.AG_GATEWAY_ADMIN_TOKEN || '';
+  if (!adminToken) return authorized(req);
+  const headerToken =
+    (typeof req.headers['x-ag-admin-token'] === 'string' ? req.headers['x-ag-admin-token'] : undefined) ??
+    (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : req.headers['x-goog-api-key']);
+  return constantTimeMatch(headerToken, adminToken);
 }
 
 function secureOrigin(req: http.IncomingMessage, host: string): boolean {
@@ -92,9 +108,9 @@ async function generate(req: http.IncomingMessage, res: http.ServerResponse, mod
   let mapped = mapContentsToMessages(contents, system);
   Object.assign(mapped, mapGenerationConfig(input.generationConfig));
   mapped.tools = mapTools(input.tools || []);
-  injectContext(mapped, config.contextStripMode);
   mapped = await compactIfNeeded(mapped, model, getRouter(), controller.signal);
   if (controller.signal.aborted) return;
+  injectContext(mapped, config.contextStripMode);
   // Never share reasoning or sessions across unrelated clients/conversations.
   const suppliedId = req.headers['x-antigravity-conversation-id'] || body.conversationId || input.conversationId || body.requestId;
   const conversation = typeof suppliedId === 'string' && suppliedId ? extractConvId(suppliedId) : randomUUID();
@@ -104,16 +120,31 @@ async function generate(req: http.IncomingMessage, res: http.ServerResponse, mod
   (mapped.providerOptions ||= {} as any as NonNullable<typeof mapped.providerOptions>);
   (mapped.providerOptions as any).sessionId = session;
   const id = randomUUID(), start = Date.now(), now = new Date().toISOString();
-  const promptTokens = estimateTokens(JSON.stringify(mapped));
+  const estimatedPromptTokens = estimateTokens(JSON.stringify(mapped));
   const fullPrompt = JSON.stringify(input.contents);
   db.upsertSession(conversation, { startedAt: now });
   requestStore.push({ id: `${id}:in`, sessionId: conversation, timestamp: now, model, resolvedModel: '', direction: 'incoming', type: 'text', content: fullPrompt, promptTokens: 0, requestInput: requestSnapshot });
   let text = '', thought = '', provider = '', resolvedModel = model;
+  let actualUsage: StreamUsage | undefined;
+  let actualFinishReason: string | undefined;
   const calls: { name: string; args: Record<string, unknown> }[] = [];
   const attempts: unknown[] = [];
   const emit = async (parts: unknown[], finish = false) => {
-    const chunk = { candidates: [{ index: 0, content: { role: 'model', parts }, ...(finish ? { finishReason: 'STOP' } : {}) }], modelVersion: resolvedModel, responseId: id,
-      ...(finish ? { usageMetadata: { promptTokenCount: promptTokens, candidatesTokenCount: estimateTokens(text + thought), totalTokenCount: promptTokens + estimateTokens(text + thought) } } : {}) };
+    const finalPromptTokens = actualUsage?.inputTokens ?? estimatedPromptTokens;
+    const finalOutputTokens = actualUsage?.outputTokens ?? estimateTokens(text + thought);
+    const usageMetadata = {
+      promptTokenCount: finalPromptTokens,
+      candidatesTokenCount: finalOutputTokens,
+      totalTokenCount: finalPromptTokens + finalOutputTokens,
+      ...(actualUsage?.cachedTokens !== undefined ? { cachedContentTokenCount: actualUsage.cachedTokens } : {}),
+      ...(actualUsage?.thoughtTokens !== undefined ? { thoughtsTokenCount: actualUsage.thoughtTokens } : {}),
+    };
+    const chunk = {
+      candidates: [{ index: 0, content: { role: 'model', parts }, ...(finish ? { finishReason: actualFinishReason || 'STOP' } : {}) }],
+      modelVersion: resolvedModel,
+      responseId: id,
+      ...(finish ? { usageMetadata } : {}),
+    };
     if (streaming) {
       if (!res.headersSent) res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-accel-buffering': 'no' });
       if (!res.write(`data: ${JSON.stringify(chunk)}\n\n`)) await new Promise<void>(resolve => { res.once('drain', resolve); res.once('close', resolve); });
@@ -126,6 +157,11 @@ async function generate(req: http.IncomingMessage, res: http.ServerResponse, mod
       if (chunk.resolvedModel) resolvedModel = chunk.resolvedModel;
       if ('sessionId' in chunk && chunk.sessionId) setSessionId(conversation, chunk.sessionId);
       if (chunk.type === 'attempt') { attempts.push(chunk); continue; }
+      if (chunk.type === 'done') {
+        if (chunk.finishReason) actualFinishReason = chunk.finishReason;
+        if (chunk.usage) actualUsage = { ...actualUsage, ...chunk.usage };
+        continue;
+      }
       if (chunk.type === 'tool-call') calls.push({ name: chunk.name, args: chunk.args });
       if (chunk.type === 'text') { text += chunk.content; if (streaming) await emit([{ text: chunk.content }]); }
       if (chunk.type === 'thought') { thought += chunk.content; if (streaming) await emit([{ thought: true, text: chunk.content }]); }
@@ -138,7 +174,8 @@ async function generate(req: http.IncomingMessage, res: http.ServerResponse, mod
     for (const call of calls) parts.push({ functionCall: call });
     await emit(parts, true);
     if (streaming) res.end();
-    const outputTokens = estimateTokens(text + thought);
+    const promptTokens = actualUsage?.inputTokens ?? estimatedPromptTokens;
+    const outputTokens = actualUsage?.outputTokens ?? estimateTokens(text + thought);
     requestStore.push({ id: `${id}:out`, sessionId: conversation, timestamp: new Date().toISOString(), model, resolvedModel, provider, direction: 'outgoing', type: calls.length ? 'tool-call' : 'text', content: text, toolCalls: calls, promptTokens, outputTokens,
       duration: Date.now() - start, cost: calculateCost(provider, resolvedModel, promptTokens, outputTokens), failoverEvents: JSON.stringify(attempts) });
     db.upsertSession(conversation, { endedAt: new Date().toISOString(), requestCount: db.getSessionContent(conversation).filter((r:any) => r.direction === 'outgoing').length });
@@ -166,11 +203,23 @@ export async function startGateway(): Promise<GatewayInstance> {
       if (!secureOrigin(req, host)) { json(res, 403, { error: 'Origin or host rejected' }); return; }
       const url = new URL(req.url || '/', 'http://localhost');
       if (req.method === 'GET' && url.pathname === '/health') { json(res, 200, { status: 'ok', service: 'antigravity-model-gateway', uptime: process.uptime() }); return; }
+      if (req.method === 'POST' && url.pathname === '/admin/shutdown') {
+        if (!isLoopbackRemoteAddress(req.socket?.remoteAddress)) {
+          json(res, 403, { error: 'Shutdown endpoint requires a loopback client' });
+          return;
+        }
+        if (!authorizedAdmin(req)) {
+          json(res, 401, { error: process.env.AG_GATEWAY_ADMIN_TOKEN ? 'Gateway admin token required' : 'Gateway bearer token required' });
+          return;
+        }
+        json(res, 200, { ok: true });
+        setTimeout(() => void instance.close(), 25).unref();
+        return;
+      }
       if (!authorized(req)) { json(res, 401, { error: 'Gateway bearer token required' }); return; }
       if (req.method === 'GET' && (url.pathname === '/models' || url.pathname === '/v1beta/models')) {
         json(res, 200, listGatewayModels(`http://${req.headers.host}`)); return;
       }
-      if (req.method === 'POST' && url.pathname === '/admin/shutdown') { json(res, 200, { ok: true }); setTimeout(() => void instance.close(), 25).unref(); return; }
       const match = /^\/v1(?:beta)?\/models\/(.+):(streamGenerateContent|generateContent)$/.exec(url.pathname);
       if (req.method !== 'POST' || !match) { json(res, 404, { error: 'Unknown gateway endpoint' }); return; }
       await generate(req, res, decodeURIComponent(match[1]), match[2] === 'streamGenerateContent');

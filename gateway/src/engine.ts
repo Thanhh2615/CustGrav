@@ -9,8 +9,8 @@ import { ANTIGRAVITY_CONTEXT } from './antigravity-context.js';
 import { registerBuiltinPlugins } from './plugins/builtin-plugins.js';
 import { toolCapabilityRegistry, ToolCapabilityRegistry } from './tool-capabilities.js';
 import { normalizeToolCall } from './tool-normalizer.js';
-import type { MappedRequest } from './mapper.js';
-import type { OpenAIMessage } from './mapper.js';
+import type { MappedRequest, OpenAIMessage } from './mapper.js';
+import type { StreamUsage } from './adapters/types.js';
 
 // Ensure built-in plugins are registered at module load time
 registerBuiltinPlugins();
@@ -62,14 +62,7 @@ export function saveReasoning(convId: string, thoughtText: string): void {
 
 export function injectReasoning(messages: OpenAIMessage[], convId: string): void {
   const entry = reasoningStore.get(convId);
-  if (!entry) {
-    // Ensure all assistant messages have reasoning_content even when no store
-    for (const msg of messages) {
-      if (msg.role === 'assistant' && !msg.reasoning_content) {
-        const c = msg.content;
-        msg.reasoning_content = typeof c === 'string' ? c : ' ';
-      }
-    }
+  if (!entry || entry.data.length === 0) {
     return;
   }
   // Collect assistant message indices in chronological order
@@ -77,25 +70,14 @@ export function injectReasoning(messages: OpenAIMessage[], convId: string): void
   for (let i = 0; i < messages.length; i++) {
     if (messages[i].role === 'assistant') asstIdxs.push(i);
   }
-  // Inject store entries into the LAST N assistant messages
-  // The reasoning store grows in response order (oldest first).
-  // Assistant messages in the request are also chronological.
-  // Each response adds one assistant message, so store[N] corresponds
-  // to the (asstCount - storeLen + N)-th assistant message from the end.
+  // Inject store entries into the LAST N assistant messages only.
+  // Never fabricate reasoning_content from normal assistant text.
   const injectCount = Math.min(entry.data.length, asstIdxs.length);
   const msgOffset = asstIdxs.length - injectCount;
   const storeOffset = entry.data.length - injectCount;
   for (let i = 0; i < injectCount; i++) {
     const msg = messages[asstIdxs[msgOffset + i]];
     msg.reasoning_content = entry.data[storeOffset + i];
-  }
-  // Old assistant messages (before this session) need a fallback
-  for (let i = 0; i < msgOffset; i++) {
-    const msg = messages[asstIdxs[i]];
-    if (!msg.reasoning_content) {
-      const c = msg.content;
-      msg.reasoning_content = typeof c === 'string' ? c : ' ';
-    }
   }
 }
 
@@ -147,7 +129,8 @@ function normalizeToolArgs(args: Record<string, unknown>, toolName: string): Rec
 export type StreamResponseChunk =
   | { type: 'text'; content: string; provider?: string; resolvedModel?: string; sessionId?: string }
   | { type: 'thought'; content: string; provider?: string; resolvedModel?: string; sessionId?: string }
-  | { type: 'tool-call'; name: string; args: Record<string, unknown>; provider?: string; resolvedModel?: string }
+  | { type: 'tool-call'; id?: string; name: string; args: Record<string, unknown>; provider?: string; resolvedModel?: string }
+  | { type: 'done'; finishReason?: string; usage?: StreamUsage; provider?: string; resolvedModel?: string }
   | { type: 'attempt'; provider: string; resolvedModel: string; attempt: number; status: string; fallback?: boolean };
 
 export async function* streamResponse(
@@ -193,7 +176,22 @@ export async function* streamResponse(
         const toolName = chunk.name || 'unknown';
         const cleaned = Object.fromEntries(Object.entries(chunk.args || {}).filter(([key]) => !ANTIGRAVITY_INTERNAL_ONLY.has(key)));
         const normalized = normalizeToolCall(toolName, cleaned, requestTools);
-        yield { type: 'tool-call', name: normalized.name, args: normalized.args, provider: prov, resolvedModel: rmodel };
+        yield {
+          type: 'tool-call',
+          ...(chunk.id ? { id: chunk.id } : {}),
+          name: normalized.name,
+          args: normalized.args,
+          provider: prov,
+          resolvedModel: rmodel,
+        };
+      } else if (chunk.type === 'done') {
+        yield {
+          type: 'done',
+          ...(chunk.finishReason ? { finishReason: chunk.finishReason } : {}),
+          ...(chunk.usage ? { usage: chunk.usage } : {}),
+          provider: prov,
+          resolvedModel: rmodel,
+        };
       } else if (chunk.type === 'attempt') {
         // A4: surface router's attempt events to the dashboard so failover
         // telemetry is visible. The downstream consumer in index.ts already
@@ -236,11 +234,13 @@ export async function generateResponse(
     }, undefined, mapped.system);
 
     let text = '';
+    let finishReason: string | undefined;
     for await (const chunk of gen) {
       if (chunk.type === 'text') text += chunk.content || '';
+      if (chunk.type === 'done' && chunk.finishReason) finishReason = chunk.finishReason;
       if (chunk.type === 'error') throw new Error(chunk.content);
     }
-    return { text, finishReason: 'STOP' };
+    return { text, finishReason: finishReason || 'STOP' };
   } catch (err: any) {
     logger.error(`[engine] generate error`, { error: err.message });
     return { text: `Error: ${err.message}`, finishReason: 'ERROR' };

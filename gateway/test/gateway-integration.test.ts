@@ -14,7 +14,7 @@ const password = 'dashboard-test-password-only-012345';
 const basic = 'Basic ' + Buffer.from(`admin:${password}`).toString('base64');
 let generation = '', dashboard = '', upstream: http.Server, instance: any;
 let requested: { url: string; body: any; authorization?: string }[] = [];
-let broken = false, midstream = false, mockTools = false;
+let broken = false, midstream = false, mockTools = false, mockRealUsage = false;
 let responseMode: 'normal' | 'empty-primary-sse' | 'empty-primary-json' | 'all-empty' | 'error-primary' | 'partial-error' = 'normal';
 const setup = { _routing_mode: 'priority-chain', _provider_models: { demo: { openai: 'model-primary', nvidia: 'model-secondary' } }, _compaction_enabled: false };
 
@@ -36,6 +36,10 @@ before(async () => {
     res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'world' } }] })}\n\n`);
     if (mockTools) {
       res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call-1', function: { name: 'lookup', arguments: '{"Limit":"2"}' } }] } }] })}\n\n`);
+    }
+    if (mockRealUsage) {
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'length' }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 321, completion_tokens: 64, prompt_tokens_details: { cached_tokens: 12 }, completion_tokens_details: { reasoning_tokens: 9 } } })}\n\n`);
     }
     res.end('data: [DONE]\n\n');
   });
@@ -483,4 +487,98 @@ test('safe CLI status reports only gateway and config is masked by default', asy
   });
   assert.match(await run(['status']), /antigravity-model-gateway/);
   const shown = await run(['config']); assert.ok(!shown.includes(token)); assert.match(shown, /\*{8}/);
+});
+
+test('webhook configure/config/test endpoints block SSRF targets with 400 and never echo upstream body', async () => {
+  for (const blockedUrl of ['http://127.0.0.1:1/hook', 'http://169.254.169.254/latest/meta-data', 'file:///etc/passwd']) {
+    const cfgRes = await api('/api/webhook/configure', { url: blockedUrl });
+    assert.equal(cfgRes.status, 400, `configure must reject ${blockedUrl}`);
+    const envRes = await api('/api/config', { FAILOVER_WEBHOOK_URL: blockedUrl });
+    assert.equal(envRes.status, 400, `/api/config must reject ${blockedUrl}`);
+  }
+  // Force a blocked URL directly into config to verify /api/webhook-test still validates before fetching.
+  const { config: gwConfig } = await import('../src/config.js');
+  const prevUrl = gwConfig.failoverWebhookUrl;
+  gwConfig.failoverWebhookUrl = 'http://127.0.0.1:1/secret';
+  try {
+    const testRes = await api('/api/webhook-test', {});
+    assert.equal(testRes.status, 400);
+    const body = await testRes.json() as Record<string, unknown>;
+    assert.equal(body.ok, false);
+    assert.equal('body' in body, false);
+  } finally {
+    gwConfig.failoverWebhookUrl = prevUrl;
+  }
+});
+
+test('POST /admin/shutdown enforces AG_GATEWAY_ADMIN_TOKEN when configured', async () => {
+  const prevAdmin = process.env.AG_GATEWAY_ADMIN_TOKEN;
+  process.env.AG_GATEWAY_ADMIN_TOKEN = 'super-secret-admin-shutdown-token';
+  try {
+    const wrongTokenRes = await fetch(generation + '/admin/shutdown', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(wrongTokenRes.status, 401);
+    assert.equal((await fetch(generation + '/health')).status, 200);
+  } finally {
+    if (prevAdmin === undefined) delete process.env.AG_GATEWAY_ADMIN_TOKEN;
+    else process.env.AG_GATEWAY_ADMIN_TOKEN = prevAdmin;
+  }
+});
+
+test('compaction runs before injectContext so injected system instructions are preserved after compaction', async () => {
+  const compact = { ...setup, _compaction_enabled: true, _compaction_threshold: 0.5, _compaction_tail_turns: 1, _context_windows: { demo: 256 } };
+  assert.equal((await api('/api/models', compact)).status, 200);
+  assert.equal((await api('/api/config', { CONTEXT_STRIP_MODE: 'strip' })).status, 200);
+  try {
+    const start = requested.length;
+    const response = await generate(false, {
+      systemInstruction: { parts: [{ text: 'KEEP-THIS-SYSTEM-PROMPT' }] },
+      contents: [
+        { role: 'user', parts: [{ text: 'old turn '.repeat(300) }] },
+        { role: 'model', parts: [{ text: 'old answer '.repeat(300) }] },
+        { role: 'user', parts: [{ text: 'latest question' }] },
+      ],
+    });
+    assert.equal(response.status, 200);
+    await response.text();
+    const calls = requested.slice(start);
+    assert.ok(calls.length >= 2, 'expected summarization call followed by main call');
+    const finalMessages = calls.at(-1)!.body.messages as Array<{ role: string; content: string }>;
+    assert.equal(finalMessages[0]?.role, 'system');
+    assert.match(finalMessages[0]?.content || '', /KEEP-THIS-SYSTEM-PROMPT/);
+    // Ensure summarization call itself did not receive the injected Antigravity context system block.
+    assert.equal(calls[0].body.messages.some((m: { role: string }) => m.role === 'system'), false);
+  } finally {
+    await api('/api/config', { CONTEXT_STRIP_MODE: 'passthrough' });
+    await api('/api/models', setup);
+  }
+});
+
+test('real upstream usage and finish_reason propagate to Gemini JSON and SSE responses', async () => {
+  mockRealUsage = true;
+  try {
+    const jsonRes = await generate(false);
+    assert.equal(jsonRes.status, 200);
+    const body = await jsonRes.json() as any;
+    assert.equal(body.candidates[0].finishReason, 'MAX_TOKENS');
+    assert.deepEqual(body.usageMetadata, {
+      promptTokenCount: 321,
+      candidatesTokenCount: 64,
+      totalTokenCount: 385,
+      cachedContentTokenCount: 12,
+      thoughtsTokenCount: 9,
+    });
+    const sseRes = await generate(true);
+    assert.equal(sseRes.status, 200);
+    const sse = await sseRes.text();
+    const chunks = sse.split('\n').filter(l => l.startsWith('data: ')).map(l => JSON.parse(l.slice(6)));
+    const last = chunks.at(-1);
+    assert.equal(last.candidates[0].finishReason, 'MAX_TOKENS');
+    assert.equal(last.usageMetadata.promptTokenCount, 321);
+    assert.equal(last.usageMetadata.candidatesTokenCount, 64);
+  } finally {
+    mockRealUsage = false;
+  }
 });

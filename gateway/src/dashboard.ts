@@ -10,6 +10,8 @@ import { logger, logBus, getRecentLogs, clearLogBuffer, getLogStats } from './lo
 import { poolFetch } from './http-pool.js';
 import { requestStore } from './request-store.js';
 import { reloadRouter, streamResponse } from './engine.js';
+import { validateWebhookUrl } from './router.js';
+export { validateWebhookUrl };
 import * as db from './db.js';
 import { USER_ENV_PATH, USER_LOGS_DIR, dataFile } from './data-paths.js';
 import { readSettings, writeSettings, SettingsValidationError } from './settings.js';
@@ -436,10 +438,14 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
 
     // Webhook configure endpoint
     if (url.pathname === '/api/webhook/configure' && method === 'POST') {
-      collectBody(req).then(body => {
+      collectBody(req).then(async body => {
         try {
           const { url: webhookUrl } = JSON.parse(body);
-          if (writeEnv({ FAILOVER_WEBHOOK_URL: webhookUrl || '' })) {
+          const trimmed = typeof webhookUrl === 'string' ? webhookUrl.trim() : '';
+          if (trimmed) {
+            await validateWebhookUrl(trimmed);
+          }
+          if (writeEnv({ FAILOVER_WEBHOOK_URL: trimmed })) {
             config.reload();
             logger.info('[dashboard] Webhook URL updated via dashboard');
             jsonResp(res, { ok: true });
@@ -452,11 +458,22 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
     // Webhook test endpoint
     if (url.pathname === '/api/webhook-test' && method === 'POST') {
       const webhookUrl = config.failoverWebhookUrl;
-      if (!webhookUrl) { jsonResp(res, { ok: false, error: 'No FAILOVER_WEBHOOK_URL configured' }); return; }
-      const body = JSON.stringify({ event: 'test', timestamp: new Date().toISOString(), message: 'Antigravity webhook test' });
-      fetch(webhookUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(5000) })
-        .then(r => r.text().then(t => jsonResp(res, { ok: r.ok, status: r.status, body: t })))
-        .catch((e: any) => jsonResp(res, { ok: false, error: e.message }));
+      if (!webhookUrl) { jsonResp(res, { ok: false, error: 'No FAILOVER_WEBHOOK_URL configured' }, 400); return; }
+      validateWebhookUrl(webhookUrl)
+        .then(validUrl => {
+          const body = JSON.stringify({ event: 'test', timestamp: new Date().toISOString(), message: 'Antigravity webhook test' });
+          return fetch(validUrl.toString(), {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body,
+            redirect: 'error',
+            signal: AbortSignal.timeout(5000),
+          }).then(async r => {
+            await r.body?.cancel().catch(() => {});
+            jsonResp(res, { ok: r.ok, status: r.status });
+          });
+        })
+        .catch((e: any) => jsonResp(res, { ok: false, error: e.message }, 400));
       return;
     }
 
@@ -527,12 +544,15 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
     }
 
     if (url.pathname === '/api/config' && method === 'POST') {
-      collectBody(req).then(body => {
+      collectBody(req).then(async body => {
         try {
           const updates = JSON.parse(body);
           if (!updates || typeof updates !== 'object' || Array.isArray(updates) || Object.keys(updates).some(key => !DASHBOARD_CONFIG_KEYS.has(key))) {
             jsonResp(res, { ok: false, error: 'Unsupported dashboard setting' }, 400);
             return;
+          }
+          if (typeof updates.FAILOVER_WEBHOOK_URL === 'string' && updates.FAILOVER_WEBHOOK_URL.trim()) {
+            await validateWebhookUrl(updates.FAILOVER_WEBHOOK_URL);
           }
           if (writeEnv(updates)) {
             if (updates.COMPACTION_ENABLED !== undefined) {

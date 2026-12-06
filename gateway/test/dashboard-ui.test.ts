@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { BUILTIN_PROVIDERS } from '../src/provider-catalog.js';
+import { validateWebhookUrl } from '../src/dashboard.js';
 
 const html = fs.readFileSync(new URL('../dashboard/index.html', import.meta.url), 'utf8');
 function definition(name: string, next: string): string {
@@ -240,4 +241,29 @@ test('compaction effort loads independently and the settings form submits the se
     await w.reloadAll();
     assert.equal(select.value, 'inherit');
   } finally { dom.window.close(); }
+});
+
+test('validateWebhookUrl rejects non-https, loopback, link-local, RFC1918, and DNS-rebound private IPs', async () => {
+  for (const bad of [
+    'http://127.0.0.1:8080/hook',
+    'https://127.0.0.1/hook',
+    'https://169.254.169.254/latest/meta-data',
+    'https://10.0.0.1/hook',
+    'https://192.168.1.1/hook',
+    'https://[::1]/hook',
+    'file:///etc/passwd',
+    'http://hooks.example.com/non-tls',
+  ]) {
+    await assert.rejects(() => validateWebhookUrl(bad), /webhook|https|private|loopback|blocked|invalid/i, bad);
+  }
+  await assert.rejects(
+    () => validateWebhookUrl('https://rebind.example/hook', {
+      lookup: async () => [{ address: '169.254.169.254', family: 4 }],
+    }),
+    /private|loopback|blocked/i,
+  );
+  const ok = await validateWebhookUrl('https://hooks.example/ok', {
+    lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+  });
+  assert.equal(ok.href, 'https://hooks.example/ok');
 });

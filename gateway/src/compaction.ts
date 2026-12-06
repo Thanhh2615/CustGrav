@@ -42,7 +42,10 @@ export function needsCompaction(
   if (threshold <= 0 || threshold >= 1) return false;
   const window = contextWindow || 128000;
   const maxTokens = Math.floor(window * threshold);
-  const systemTokens = estimateSystemTokens(system);
+  const hasLeadingDuplicateSystem =
+    !!system &&
+    messages.some(m => m.role === 'system' && typeof m.content === 'string' && m.content === system);
+  const systemTokens = hasLeadingDuplicateSystem ? 0 : estimateSystemTokens(system);
   const messageTokens = estimateMessageTokens(messages);
   const toolTokens = estimateToolTokens(tools);
   const totalTokens = systemTokens + messageTokens + toolTokens;
@@ -53,22 +56,35 @@ export function selectMessagesToCompact(
   messages: OpenAIMessage[],
   tailTurns: number = DEFAULT_TAIL_TURNS,
 ): { toCompact: OpenAIMessage[]; toPreserve: OpenAIMessage[] } {
+  let leadingSystemCount = 0;
+  while (leadingSystemCount < messages.length && messages[leadingSystemCount]?.role === 'system') {
+    leadingSystemCount++;
+  }
+  const leadingSystem = messages.slice(0, leadingSystemCount);
+  const conversation = messages.slice(leadingSystemCount);
   // Each turn is a user + assistant pair (2 messages)
   const preserveCount = tailTurns * 2;
-  if (messages.length <= preserveCount) {
+  if (conversation.length <= preserveCount) {
     return { toCompact: [], toPreserve: messages };
   }
-  let boundary = messages.length - preserveCount;
+  let boundary = conversation.length - preserveCount;
   // Keep a tool-call assistant message together with every corresponding result.
-  while (boundary > 0 && messages[boundary]?.role === 'tool') boundary--;
-  const toPreserve = messages.slice(boundary);
-  const toCompact = messages.slice(0, boundary);
+  while (boundary > 0 && conversation[boundary]?.role === 'tool') boundary--;
+  const toCompact = conversation.slice(0, boundary);
+  const toPreserve = [...leadingSystem, ...conversation.slice(boundary)];
   return { toCompact, toPreserve };
 }
 
 export function buildSummarizationPrompt(messages: OpenAIMessage[]): string {
   const serialized = messages.map(msg => {
-    const role = msg.role === 'user' ? '[User]' : '[Assistant]';
+    const role =
+      msg.role === 'system'
+        ? '[System]'
+        : msg.role === 'user'
+          ? '[User]'
+          : msg.role === 'tool'
+            ? '[Tool]'
+            : '[Assistant]';
     const content = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content);
     return `${role}: ${content}${msg.tool_calls ? '\nTool calls: ' + JSON.stringify(msg.tool_calls) : ''}`;
   }).join('\n\n');
@@ -101,6 +117,13 @@ export async function compactIfNeeded(
 
   const { toCompact, toPreserve } = selectMessagesToCompact(mapped.messages, cfg.tailTurns);
   if (toCompact.length === 0) return mapped;
+
+  let preservedSystemCount = 0;
+  while (preservedSystemCount < toPreserve.length && toPreserve[preservedSystemCount]?.role === 'system') {
+    preservedSystemCount++;
+  }
+  const leadingSystem = toPreserve.slice(0, preservedSystemCount);
+  const preservedTail = toPreserve.slice(preservedSystemCount);
 
   const prompt = buildSummarizationPrompt(toCompact);
   const compactionModel = cfg.model || model;
@@ -136,8 +159,9 @@ export async function compactIfNeeded(
     logger.info(`[compaction] LLM summary obtained (${summary.length} chars)`);
 
     const compactedMessages: OpenAIMessage[] = [
+      ...leadingSystem,
       { role: 'user', content: `[Context compacted]\n${summary}` },
-      ...toPreserve,
+      ...preservedTail,
     ];
 
     return { ...mapped, messages: compactedMessages };
@@ -145,8 +169,9 @@ export async function compactIfNeeded(
     if (signal?.aborted) throw err;
     logger.warn(`[compaction] LLM summarization failed, falling back to truncation: ${err.message}`);
     const fallbackMessages: OpenAIMessage[] = [
+      ...leadingSystem,
       { role: 'user', content: '[Context compacted - earlier conversation truncated]' },
-      ...toPreserve,
+      ...preservedTail,
     ];
     return { ...mapped, messages: fallbackMessages };
   }

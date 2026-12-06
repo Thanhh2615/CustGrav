@@ -11,7 +11,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyProviderError, isAccountFailure, classifyBlockScope, classifyRateLimitScope } from '../src/router.js';
+import { Router, classifyProviderError, isAccountFailure, classifyBlockScope, classifyRateLimitScope } from '../src/router.js';
 import { isThinkingRequiredError, streamWithThinkingRetry } from '../src/adapters/opencode-go.js';
 import type { StreamChunk } from '../src/adapters/types.js';
 
@@ -194,4 +194,45 @@ test('B2: global rate limits stop routing while per-provider limits fail over', 
   assert.equal(classifyRateLimitScope('alpha', deny, allow), 'global');
   assert.equal(classifyRateLimitScope('alpha', allow, deny), 'provider');
   assert.equal(classifyRateLimitScope('alpha', allow, allow), 'none');
+});
+
+test('B3: DISABLE_GLOBAL_FALLBACK=1 blocks second-pass global fallback to unconfigured providers', async () => {
+  const prev = process.env.DISABLE_GLOBAL_FALLBACK;
+  process.env.DISABLE_GLOBAL_FALLBACK = '1';
+  try {
+    const triedProviders: string[] = [];
+    const resolver = {
+      routingMode: 'per-model-per-provider',
+      defaultModel: 'fallback-model',
+      getProvidersForModel: () => ['primary'],
+      getFallbackModels: (m: string) => [m],
+      resolve: (m: string) => m,
+      getProviderMap: () => ({}),
+      getDefaultModel: () => 'fallback-model',
+    };
+    const router = new Router([], resolver as any, { retries: 0, backoffMs: 1 });
+    (router as any).adapters.set('primary', {
+      provider: 'primary',
+      async *stream() {
+        triedProviders.push('primary');
+        throw new Error('[primary] API error 404: not found');
+      },
+    });
+    (router as any).adapters.set('secondary', {
+      provider: 'secondary',
+      async *stream() {
+        triedProviders.push('secondary');
+        yield { type: 'text', content: 'should-not-run' };
+      },
+    });
+    const chunks: StreamChunk[] = [];
+    for await (const c of router.execute(['primary', 'secondary'], 'strict-model', [{ role: 'user', content: 'hi' }])) {
+      chunks.push(c);
+    }
+    assert.deepEqual(triedProviders, ['primary']);
+    assert.ok(chunks.some(c => c.type === 'error'));
+  } finally {
+    if (prev === undefined) delete process.env.DISABLE_GLOBAL_FALLBACK;
+    else process.env.DISABLE_GLOBAL_FALLBACK = prev;
+  }
 });

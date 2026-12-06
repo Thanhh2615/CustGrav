@@ -1,10 +1,130 @@
 import type { OpenAIMessage } from '../mapper.js';
-import type { StreamChunk, ModelAdapter } from './types.js';
+import type { StreamChunk, StreamUsage, ModelAdapter } from './types.js';
 import { poolFetch } from '../http-pool.js';
 import { getEffortForModel } from '../reasoning-effort.js';
 import { logger } from '../logger.js';
 import { parseToolArgs } from '../utils/parse-tool-args.js';
 import { openAIEndpoint, workersAIBaseUrl } from '../provider-endpoints.js';
+
+const OPEN_THINK = '<think>';
+const CLOSE_THINK = '</think>';
+const CODE_FENCE = '```';
+
+function mapOpenAIFinishReason(reason: unknown): string | undefined {
+  if (typeof reason !== 'string' || !reason) return undefined;
+  if (reason === 'stop' || reason === 'tool_calls' || reason === 'function_call') return 'STOP';
+  if (reason === 'length') return 'MAX_TOKENS';
+  if (reason === 'content_filter') return 'SAFETY';
+  return reason.toUpperCase();
+}
+
+function extractOpenAIUsage(raw: Record<string, any> | null | undefined): StreamUsage | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const usage: StreamUsage = {};
+  let hasAny = false;
+  if (typeof raw.prompt_tokens === 'number') { usage.inputTokens = raw.prompt_tokens; hasAny = true; }
+  if (typeof raw.completion_tokens === 'number') { usage.outputTokens = raw.completion_tokens; hasAny = true; }
+  const cached = raw.prompt_tokens_details?.cached_tokens ?? raw.cached_tokens;
+  if (typeof cached === 'number') { usage.cachedTokens = cached; hasAny = true; }
+  const thought = raw.completion_tokens_details?.reasoning_tokens ?? raw.reasoning_tokens;
+  if (typeof thought === 'number') { usage.thoughtTokens = thought; hasAny = true; }
+  return hasAny ? usage : undefined;
+}
+
+function longestPartialPrefixSuffix(text: string, tokens: readonly string[]): number {
+  let longest = 0;
+  for (const token of tokens) {
+    const maxLen = Math.min(text.length, token.length - 1);
+    for (let len = maxLen; len > longest; len--) {
+      if (text.endsWith(token.slice(0, len))) {
+        longest = len;
+        break;
+      }
+    }
+  }
+  return longest;
+}
+
+function createThinkTagParser(getSessionId?: () => string | undefined) {
+  let pending = '';
+  let inThink = false;
+  let inFence = false;
+
+  const makeChunk = (type: 'text' | 'thought', content: string): StreamChunk => {
+    const sessionId = getSessionId?.();
+    return sessionId ? { type, content, sessionId } : { type, content };
+  };
+
+  return {
+    *push(text: string): Generator<StreamChunk> {
+      pending += text;
+      while (pending.length > 0) {
+        if (inThink) {
+          const endIdx = pending.indexOf(CLOSE_THINK);
+          if (endIdx >= 0) {
+            if (endIdx > 0) yield makeChunk('thought', pending.slice(0, endIdx));
+            pending = pending.slice(endIdx + CLOSE_THINK.length);
+            inThink = false;
+            continue;
+          }
+          const keep = longestPartialPrefixSuffix(pending, [CLOSE_THINK]);
+          const emitLen = pending.length - keep;
+          if (emitLen > 0) {
+            yield makeChunk('thought', pending.slice(0, emitLen));
+            pending = pending.slice(emitLen);
+          }
+          break;
+        }
+        if (inFence) {
+          const fenceEnd = pending.indexOf(CODE_FENCE);
+          if (fenceEnd >= 0) {
+            const cut = fenceEnd + CODE_FENCE.length;
+            yield makeChunk('text', pending.slice(0, cut));
+            pending = pending.slice(cut);
+            inFence = false;
+            continue;
+          }
+          const keep = longestPartialPrefixSuffix(pending, [CODE_FENCE]);
+          const emitLen = pending.length - keep;
+          if (emitLen > 0) {
+            yield makeChunk('text', pending.slice(0, emitLen));
+            pending = pending.slice(emitLen);
+          }
+          break;
+        }
+        const fenceIdx = pending.indexOf(CODE_FENCE);
+        const thinkIdx = pending.indexOf(OPEN_THINK);
+        if (fenceIdx >= 0 && (thinkIdx < 0 || fenceIdx < thinkIdx)) {
+          const cut = fenceIdx + CODE_FENCE.length;
+          yield makeChunk('text', pending.slice(0, cut));
+          pending = pending.slice(cut);
+          inFence = true;
+          continue;
+        }
+        if (thinkIdx >= 0) {
+          if (thinkIdx > 0) yield makeChunk('text', pending.slice(0, thinkIdx));
+          pending = pending.slice(thinkIdx + OPEN_THINK.length);
+          inThink = true;
+          continue;
+        }
+        const keep = longestPartialPrefixSuffix(pending, [OPEN_THINK, CODE_FENCE]);
+        const emitLen = pending.length - keep;
+        if (emitLen > 0) {
+          yield makeChunk('text', pending.slice(0, emitLen));
+          pending = pending.slice(emitLen);
+        }
+        break;
+      }
+    },
+    *flush(): Generator<StreamChunk> {
+      if (pending.length > 0) {
+        const rest = pending;
+        pending = '';
+        yield makeChunk(inThink ? 'thought' : 'text', rest);
+      }
+    },
+  };
+}
 
 /**
  * Known field names that providers use to emit reasoning/thinking content.
@@ -75,21 +195,29 @@ export class OpenAICompatAdapter implements ModelAdapter {
         yield { type: 'thought', content: reason };
       }
       if (choice?.message?.content) {
-        const text = choice.message.content;
-        // Universal <think> tag parsing for any model
-        const thinkMatch = text.match(/<think>([\s\S]*?)<\/think>([\s\S]*)/);
-        if (thinkMatch) {
-          if (thinkMatch[1].trim()) yield { type: 'thought', content: thinkMatch[1] };
-          if (thinkMatch[2].trim()) yield { type: 'text', content: thinkMatch[2] };
-        } else {
-          yield { type: 'text', content: text };
-        }
+        const parser = createThinkTagParser();
+        yield* parser.push(choice.message.content);
+        yield* parser.flush();
       }
       if (choice?.message?.tool_calls) {
         for (const tc of choice.message.tool_calls) {
           const args = this.parseToolArgs(tc.function.arguments);
-          yield { type: 'tool-call', name: tc.function.name, args };
+          yield {
+            type: 'tool-call',
+            ...(typeof tc.id === 'string' && tc.id ? { id: tc.id } : {}),
+            name: tc.function.name,
+            args,
+          };
         }
+      }
+      const finishReason = mapOpenAIFinishReason(choice?.finish_reason);
+      const usage = extractOpenAIUsage(data.usage);
+      if (finishReason || usage) {
+        yield {
+          type: 'done',
+          ...(finishReason ? { finishReason } : {}),
+          ...(usage ? { usage } : {}),
+        };
       }
       return;
     }
@@ -98,44 +226,92 @@ export class OpenAICompatAdapter implements ModelAdapter {
     const decoder = new TextDecoder();
     let buffer = '';
     const toolCallBuffers = new Map<number, { id?: string; name?: string; arguments: string }>();
-    let thinkBuffer = '';
-    let inThinkTag = false;
     let capturedSessionId: string | undefined;
+    let lastFinishReason: string | undefined;
+    let lastUsage: StreamUsage | undefined;
+    const thinkParser = createThinkTagParser(() => capturedSessionId);
 
-    function* processContent(text: string): Generator<StreamChunk> {
-      // Universal <think> tag parsing for any model
-      if (inThinkTag) {
-        const endIdx = text.indexOf('</think>');
-        if (endIdx >= 0) {
-          thinkBuffer += text.slice(0, endIdx);
-          yield { type: 'thought', content: thinkBuffer, sessionId: capturedSessionId };
-          thinkBuffer = '';
-          inThinkTag = false;
-          const after = text.slice(endIdx + 8);
-          if (after) yield* processContent(after);
-        } else {
-          thinkBuffer += text;
+    const processDataLine = function* (
+      adapter: OpenAICompatAdapter,
+      rawLine: string,
+    ): Generator<StreamChunk, boolean> {
+      const trimmed = rawLine.trim();
+      const match = /^data:\s*(.*)$/.exec(trimmed);
+      if (!match) return false;
+      const data = match[1].trim();
+      if (!data) return false;
+      if (data === '[DONE]') {
+        yield* thinkParser.flush();
+        for (const [, pending] of toolCallBuffers) {
+          yield {
+            type: 'tool-call',
+            ...(pending.id ? { id: pending.id } : {}),
+            name: pending.name || 'unknown',
+            args: adapter.parseToolArgs(pending.arguments),
+          };
         }
-        return;
-      }
-      const startIdx = text.indexOf('<think>');
-      if (startIdx >= 0) {
-        if (startIdx > 0) yield { type: 'text', content: text.slice(0, startIdx), sessionId: capturedSessionId };
-        inThinkTag = true;
-        const rest = text.slice(startIdx + 7);
-        const endIdx = rest.indexOf('</think>');
-        if (endIdx >= 0) {
-          yield { type: 'thought', content: rest.slice(0, endIdx), sessionId: capturedSessionId };
-          inThinkTag = false;
-          const after = rest.slice(endIdx + 8);
-          if (after) yield* processContent(after);
-        } else {
-          thinkBuffer = rest;
+        toolCallBuffers.clear();
+        if (lastFinishReason || lastUsage) {
+          yield {
+            type: 'done',
+            ...(lastFinishReason ? { finishReason: lastFinishReason } : {}),
+            ...(lastUsage ? { usage: lastUsage } : {}),
+          };
         }
-        return;
+        return true;
       }
-      yield { type: 'text', content: text };
-    }
+      let chunk: any;
+      try { chunk = JSON.parse(data); } catch { return false; }
+      if (chunk.error || chunk.type === 'error') throw new Error(`[${adapter.provider}] Upstream reported a stream error`);
+      // Capture session_id from OpenCode Go response (may appear on any chunk)
+      if (chunk.session_id && !capturedSessionId) {
+        capturedSessionId = chunk.session_id;
+      }
+      const chunkUsage = extractOpenAIUsage(chunk.usage);
+      if (chunkUsage) lastUsage = chunkUsage;
+      const choice = chunk.choices?.[0];
+      if (!choice) return false;
+      const mappedFinish = mapOpenAIFinishReason(choice.finish_reason);
+      if (mappedFinish) lastFinishReason = mappedFinish;
+      const delta = choice.delta || {};
+      // Universal reasoning extraction: check delta-level fields first
+      const deltaReason = extractReasoning(delta);
+      if (deltaReason) {
+        yield { type: 'thought', content: deltaReason, sessionId: capturedSessionId };
+      }
+      // Some providers put reasoning at the choice level (not inside delta)
+      if (!deltaReason) {
+        const choiceReason = extractReasoning(choice);
+        if (choiceReason) {
+          yield { type: 'thought', content: choiceReason, sessionId: capturedSessionId };
+        }
+      }
+      if (delta.content) {
+        yield* thinkParser.push(delta.content);
+      }
+      if (delta.tool_calls) {
+        for (const tc of delta.tool_calls) {
+          const idx = tc.index;
+          if (!toolCallBuffers.has(idx)) toolCallBuffers.set(idx, { arguments: '' });
+          const buf = toolCallBuffers.get(idx)!;
+          if (tc.id) buf.id = tc.id;
+          if (tc.function?.name) buf.name = tc.function.name;
+          if (tc.function?.arguments) buf.arguments += tc.function.arguments;
+        }
+      }
+      if (choice.finish_reason === 'tool_calls') {
+        for (const [, buf] of toolCallBuffers) {
+          yield {
+            type: 'tool-call',
+            ...(buf.id ? { id: buf.id } : {}),
+            name: buf.name || 'unknown',
+            args: adapter.parseToolArgs(buf.arguments),
+          };
+        }
+        toolCallBuffers.clear();
+      }
+      return false;
+    };
 
     try {
       while (true) {
@@ -145,68 +321,43 @@ export class OpenAICompatAdapter implements ModelAdapter {
         const lines = buffer.split('\n');
         buffer = lines.pop() || '';
         for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith('data: ')) continue;
-          const data = trimmed.slice(6).trim();
-          if (data === '[DONE]') {
-            for (const [, pending] of toolCallBuffers) yield { type: 'tool-call', name: pending.name || 'unknown', args: this.parseToolArgs(pending.arguments) };
-            toolCallBuffers.clear();
-            if (thinkBuffer) yield { type: 'thought', content: thinkBuffer };
-            return;
+          const gen = processDataLine(this, line);
+          let step = gen.next();
+          while (!step.done) {
+            yield step.value;
+            step = gen.next();
           }
-          let chunk: any;
-          try { chunk = JSON.parse(data); } catch { continue; }
-          if (chunk.error || chunk.type === 'error') throw new Error(`[${this.provider}] Upstream reported a stream error`);
-          // Capture session_id from OpenCode Go response (may appear on any chunk)
-          if (chunk.session_id && !capturedSessionId) {
-            capturedSessionId = chunk.session_id;
-          }
-          const choice = chunk.choices?.[0];
-          if (!choice) continue;
-          const delta = choice.delta || {};
-          // Universal reasoning extraction: check delta-level fields first
-          const deltaReason = extractReasoning(delta);
-          if (deltaReason) {
-            yield { type: 'thought', content: deltaReason, sessionId: capturedSessionId };
-          }
-          // Some providers put reasoning at the choice level (not inside delta)
-          if (!deltaReason) {
-            const choiceReason = extractReasoning(choice);
-            if (choiceReason) {
-              yield { type: 'thought', content: choiceReason, sessionId: capturedSessionId };
-            }
-          }
-          if (delta.content) {
-            yield* processContent(delta.content);
-          }
-          if (delta.tool_calls) {
-            for (const tc of delta.tool_calls) {
-              const idx = tc.index;
-              if (!toolCallBuffers.has(idx)) toolCallBuffers.set(idx, { arguments: '' });
-              const buf = toolCallBuffers.get(idx)!;
-              if (tc.id) buf.id = tc.id;
-              if (tc.function?.name) buf.name = tc.function.name;
-              if (tc.function?.arguments) buf.arguments += tc.function.arguments;
-            }
-          }
-          if (choice.finish_reason === 'tool_calls') {
-            for (const [, buf] of toolCallBuffers) {
-              yield { type: 'tool-call', name: buf.name || 'unknown', args: this.parseToolArgs(buf.arguments) };
-            }
-            toolCallBuffers.clear();
-          }
+          if (step.value) return;
         }
       }
-      // Flush any remaining think buffer on stream end
-      if (thinkBuffer) {
-        yield { type: 'thought', content: thinkBuffer, sessionId: capturedSessionId };
-        thinkBuffer = '';
+      if (buffer.trim()) {
+        const gen = processDataLine(this, buffer);
+        let step = gen.next();
+        while (!step.done) {
+          yield step.value;
+          step = gen.next();
+        }
+        if (step.value) return;
       }
+      // Flush any remaining think parser buffer on stream end
+      yield* thinkParser.flush();
       if (toolCallBuffers.size > 0) {
         for (const [, buf] of toolCallBuffers) {
-          yield { type: 'tool-call', name: buf.name || 'unknown', args: this.parseToolArgs(buf.arguments) };
+          yield {
+            type: 'tool-call',
+            ...(buf.id ? { id: buf.id } : {}),
+            name: buf.name || 'unknown',
+            args: this.parseToolArgs(buf.arguments),
+          };
         }
         toolCallBuffers.clear();
+      }
+      if (lastFinishReason || lastUsage) {
+        yield {
+          type: 'done',
+          ...(lastFinishReason ? { finishReason: lastFinishReason } : {}),
+          ...(lastUsage ? { usage: lastUsage } : {}),
+        };
       }
     } finally {
       reader.releaseLock();

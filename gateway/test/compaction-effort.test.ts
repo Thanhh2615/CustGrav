@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { dataFile } from '../src/data-paths.js';
 import { ModelResolver, modelResolver, validateModels } from '../src/models.js';
-import { getCompactionConfig } from '../src/compaction.js';
+import {
+  buildSummarizationPrompt,
+  compactIfNeeded,
+  getCompactionConfig,
+  needsCompaction,
+  selectMessagesToCompact,
+} from '../src/compaction.js';
 import { OpenAICompatAdapter } from '../src/adapters/openai.js';
 import { AnthropicAdapter } from '../src/adapters/anthropic.js';
 import { GatewayMessagesAdapter } from '../src/adapters/gateway-messages.js';
@@ -136,4 +142,60 @@ test('Google compaction maps effort to each Gemini family and leaves ordinary ge
   assert.deepEqual(build('gemini-3.8-flash', 'none'), { thinkingLevel: 'LOW' }, 'do not assume future Flash models support minimal');
   const normal = (adapter as any).buildRequest('gemini-3-pro-preview', messages, undefined, { maxTokens: 20000, providerOptions: { openai: { reasoningEffort: 'high' } } });
   assert.equal(normal.generationConfig.thinkingConfig, undefined);
+});
+
+test('compaction preserves leading system messages, labels [System] in prompt, and avoids system double-counting', async () => {
+  const history = [
+    { role: 'system' as const, content: 'critical system instructions' },
+    { role: 'user' as const, content: 'turn 1 question '.repeat(40) },
+    { role: 'assistant' as const, content: 'turn 1 answer '.repeat(40) },
+    { role: 'user' as const, content: 'turn 2 question' },
+    { role: 'assistant' as const, content: 'turn 2 answer' },
+    { role: 'user' as const, content: 'turn 3 question' },
+    { role: 'assistant' as const, content: 'turn 3 answer' },
+  ];
+  const selected = selectMessagesToCompact(history, 2);
+  assert.equal(selected.toCompact.some(m => m.role === 'system'), false, 'leading system messages must not be compacted');
+  assert.equal(selected.toPreserve[0]?.role, 'system');
+  assert.equal(selected.toPreserve[0]?.content, 'critical system instructions');
+
+  const prompt = buildSummarizationPrompt([
+    { role: 'system', content: 'sys rule' },
+    { role: 'user', content: 'hello' },
+    { role: 'tool', tool_call_id: 'c1', content: 'tool out' },
+  ]);
+  assert.match(prompt, /\[System\]: sys rule/);
+  assert.match(prompt, /\[Tool\]: tool out/);
+
+  // Same system string in both mapped.system and leading messages[0] must not be double-counted.
+  const sysText = 's'.repeat(400); // ~100 tokens
+  const withDupSystem = needsCompaction(sysText, [{ role: 'system', content: sysText }, { role: 'user', content: 'hi' }], undefined, 200, 0.8);
+  assert.equal(withDupSystem, false, 'duplicate system message must not double-count over threshold');
+
+  // compactIfNeeded keeps leading system message before [Context compacted] summary.
+  fs.writeFileSync(
+    filename,
+    JSON.stringify({ _compaction_enabled: true, _compaction_threshold: 0.5, _compaction_tail_turns: 1 }),
+  );
+  modelResolver.reload();
+  const fakeRouter = {
+    async *execute() {
+      yield { type: 'text' as const, content: '## Objective\n- kept' };
+    },
+  };
+  const bigHistory = [
+    { role: 'system' as const, content: 'top system' },
+    { role: 'user' as const, content: 'old turn '.repeat(50000) },
+    { role: 'assistant' as const, content: 'old reply' },
+    { role: 'user' as const, content: 'recent q' },
+    { role: 'assistant' as const, content: 'recent a' },
+  ];
+  const compacted = await compactIfNeeded(
+    { messages: bigHistory, system: 'top system' },
+    'demo-compact',
+    fakeRouter as any,
+  );
+  assert.equal(compacted.messages[0]?.role, 'system');
+  assert.equal(compacted.messages[0]?.content, 'top system');
+  assert.match(String(compacted.messages[1]?.content), /\[Context compacted\]/);
 });

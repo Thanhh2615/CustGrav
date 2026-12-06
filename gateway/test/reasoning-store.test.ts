@@ -96,7 +96,7 @@ describe('injectReasoning', () => {
     assert.equal(messages[1].reasoning_content, 'thinking about greeting');
   });
 
-  it('should handle no stored reasoning', () => {
+  it('should not fabricate reasoning_content when no stored reasoning exists', () => {
     const messages = [
       { role: 'user', content: 'Hello' },
       { role: 'assistant', content: 'Hi there' },
@@ -104,7 +104,19 @@ describe('injectReasoning', () => {
 
     injectReasoning(messages, 'conv1');
 
-    // Should set fallback reasoning
-    assert.ok(messages[1].reasoning_content);
+    assert.equal(messages[1].reasoning_content, undefined);
+  });
+
+  it('should leave earlier assistant messages without reasoning untouched when store has fewer entries', () => {
+    const messages = [
+      { role: 'user', content: 'Turn 1' },
+      { role: 'assistant', content: 'Normal answer 1' },
+      { role: 'user', content: 'Turn 2' },
+      { role: 'assistant', content: 'Normal answer 2' },
+    ];
+    saveReasoning('conv2', 'real thought for turn 2');
+    injectReasoning(messages, 'conv2');
+    assert.equal(messages[1].reasoning_content, undefined);
+    assert.equal(messages[3].reasoning_content, 'real thought for turn 2');
   });
 });

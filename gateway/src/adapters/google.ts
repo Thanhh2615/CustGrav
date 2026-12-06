@@ -1,8 +1,19 @@
 import { logger } from '../logger.js';
 import type { OpenAIMessage } from '../mapper.js';
-import type { StreamChunk, ModelAdapter } from './types.js';
+import type { StreamChunk, StreamUsage, ModelAdapter } from './types.js';
 import { poolFetch } from '../http-pool.js';
 import { parseToolArgs } from '../utils/parse-tool-args.js';
+
+function extractGoogleUsage(raw: Record<string, any> | null | undefined): StreamUsage | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const usage: StreamUsage = {};
+  let hasAny = false;
+  if (typeof raw.promptTokenCount === 'number') { usage.inputTokens = raw.promptTokenCount; hasAny = true; }
+  if (typeof raw.candidatesTokenCount === 'number') { usage.outputTokens = raw.candidatesTokenCount; hasAny = true; }
+  if (typeof raw.cachedContentTokenCount === 'number') { usage.cachedTokens = raw.cachedContentTokenCount; hasAny = true; }
+  if (typeof raw.thoughtsTokenCount === 'number') { usage.thoughtTokens = raw.thoughtsTokenCount; hasAny = true; }
+  return hasAny ? usage : undefined;
+}
 
 export class GoogleAdapter implements ModelAdapter {
   provider = 'google';
@@ -49,6 +60,42 @@ export class GoogleAdapter implements ModelAdapter {
     const reader = response.body!.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    let lastUsage: StreamUsage | undefined;
+    let lastFinishReason: string | undefined;
+
+    const handleLine = function* (
+      adapter: GoogleAdapter,
+      rawLine: string,
+    ): Generator<StreamChunk> {
+      const trimmed = rawLine.trim();
+      const match = /^data:\s*(.*)$/.exec(trimmed);
+      if (!match) return;
+      const data = match[1].trim();
+      if (!data || data === '[DONE]') return;
+      let chunk: any;
+      try { chunk = JSON.parse(data); } catch { return; }
+      const usage = extractGoogleUsage(chunk.usageMetadata);
+      if (usage) lastUsage = usage;
+      const candidate = chunk.candidates?.[0];
+      if (!candidate) return;
+      const parts = candidate.content?.parts || [];
+      for (const part of parts) {
+        if (part.thought) {
+          if (part.text) yield { type: 'thought', content: part.text };
+        } else if (part.text) {
+          yield { type: 'text', content: part.text };
+        }
+        if (part.functionCall) {
+          const args = typeof part.functionCall.args === 'string'
+            ? adapter.parseToolArgs(part.functionCall.args)
+            : (part.functionCall.args || {});
+          yield { type: 'tool-call', name: part.functionCall.name, args };
+        }
+      }
+      if (typeof candidate.finishReason === 'string' && candidate.finishReason) {
+        lastFinishReason = candidate.finishReason;
+      }
+    };
 
     try {
       while (true) {
@@ -58,32 +105,18 @@ export class GoogleAdapter implements ModelAdapter {
         const lines = buffer.split('\n');
         buffer = lines.pop() || '';
         for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith('data: ')) continue;
-          const data = trimmed.slice(6).trim();
-          if (!data || data === '[DONE]') continue;
-          let chunk: any;
-          try { chunk = JSON.parse(data); } catch { continue; }
-          const candidate = chunk.candidates?.[0];
-          if (!candidate) continue;
-          const parts = candidate.content?.parts || [];
-          for (const part of parts) {
-            if (part.thought) {
-              if (part.text) yield { type: 'thought', content: part.text };
-            } else if (part.text) {
-              yield { type: 'text', content: part.text };
-            }
-            if (part.functionCall) {
-              const args = typeof part.functionCall.args === 'string'
-                ? this.parseToolArgs(part.functionCall.args)
-                : (part.functionCall.args || {});
-              yield { type: 'tool-call', name: part.functionCall.name, args };
-            }
-          }
-          if (candidate.finishReason) {
-            yield { type: 'done', finishReason: candidate.finishReason };
-          }
+          yield* handleLine(this, line);
         }
+      }
+      if (buffer.trim()) {
+        yield* handleLine(this, buffer);
+      }
+      if (lastFinishReason || lastUsage) {
+        yield {
+          type: 'done',
+          ...(lastFinishReason ? { finishReason: lastFinishReason } : {}),
+          ...(lastUsage ? { usage: lastUsage } : {}),
+        };
       }
     } finally {
       reader.releaseLock();

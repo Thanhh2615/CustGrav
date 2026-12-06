@@ -1,4 +1,6 @@
 import { setTimeout as wait } from 'node:timers/promises';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import { checkBlocked } from './blocklist.js';
 import { checkRateLimit, recordRequest } from './rate-limiter.js';
 import { logger } from './logger.js';
@@ -10,11 +12,158 @@ import type { OpenAIMessage } from './mapper.js';
 import type { ModelResolver } from './models.js';
 import { poolFetch } from './http-pool.js';
 
+export interface WebhookValidationOptions {
+  lookup?: (hostname: string, options: { all: true }) => Promise<Array<{ address: string; family: number }>>;
+}
+
+function isBlockedIPv4Octets(a: number, b: number, c: number, d: number): boolean {
+  if ([a, b, c, d].some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  if (a === 0) return true; // 0.0.0.0/8 unspecified
+  if (a === 10) return true; // 10.0.0.0/8 RFC1918
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 RFC1918
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // IETF / TEST-NET-1
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 RFC1918
+  if (a === 198 && (b === 18 || b === 19)) return true; // benchmark
+  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
+  if (a >= 224) return true; // multicast & reserved
+  return false;
+}
+
+function parseIPv6Words(raw: string): number[] | null {
+  if (raw.includes('%')) return null; // Reject scoped zone IDs
+  let addr = raw.toLowerCase();
+  const lastColon = addr.lastIndexOf(':');
+  if (lastColon >= 0 && addr.slice(lastColon + 1).includes('.')) {
+    const v4Parts = addr.slice(lastColon + 1).split('.').map(Number);
+    if (v4Parts.length !== 4 || v4Parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    const hi = ((v4Parts[0] << 8) | v4Parts[1]).toString(16);
+    const lo = ((v4Parts[2] << 8) | v4Parts[3]).toString(16);
+    addr = `${addr.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+  const halves = addr.split('::');
+  if (halves.length > 2) return null;
+  const parsePart = (part: string): number[] | null => {
+    if (!part) return [];
+    const groups = part.split(':');
+    const out: number[] = [];
+    for (const g of groups) {
+      if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+      out.push(parseInt(g, 16));
+    }
+    return out;
+  };
+  const left = parsePart(halves[0]);
+  const right = halves.length === 2 ? parsePart(halves[1]) : [];
+  if (!left || !right) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+function isBlockedIPAddress(address: string): boolean {
+  const ip = address.trim().replace(/^\[|\]$/g, '');
+  const version = net.isIP(ip);
+  if (version === 4) {
+    const parts = ip.split('.').map(Number);
+    return isBlockedIPv4Octets(parts[0], parts[1], parts[2], parts[3]);
+  }
+  if (version === 6) {
+    const words = parseIPv6Words(ip);
+    if (!words) return true;
+    const allZero = words.every(w => w === 0);
+    if (allZero) return true; // ::
+    if (words.slice(0, 7).every(w => w === 0) && words[7] === 1) return true; // ::1
+    // IPv4-mapped (::ffff:0:0/96) or IPv4-compatible (::/96)
+    if (words.slice(0, 5).every(w => w === 0) && (words[5] === 0xffff || words[5] === 0)) {
+      return isBlockedIPv4Octets(words[6] >> 8, words[6] & 0xff, words[7] >> 8, words[7] & 0xff);
+    }
+    // NAT64 well-known prefix 64:ff9b::/96
+    if (words[0] === 0x0064 && words[1] === 0xff9b && words.slice(2, 6).every(w => w === 0)) {
+      return isBlockedIPv4Octets(words[6] >> 8, words[6] & 0xff, words[7] >> 8, words[7] & 0xff);
+    }
+    // 6to4 prefix 2002::/16
+    if (words[0] === 0x2002) {
+      return isBlockedIPv4Octets(words[1] >> 8, words[1] & 0xff, words[2] >> 8, words[2] & 0xff);
+    }
+    if ((words[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+    if ((words[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+    if ((words[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 deprecated site-local
+    if ((words[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    if (words[0] === 0x2001 && words[1] === 0x0db8) return true; // documentation
+    return false;
+  }
+  return true;
+}
+
+/** Validate a failover webhook URL against SSRF (HTTPS-only + DNS/IP private-network blocklist). */
+export async function validateWebhookUrl(rawUrl: string, options: WebhookValidationOptions = {}): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error('Invalid webhook URL');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Webhook URL must not include embedded credentials');
+  }
+  const allowlist = (process.env.AG_GATEWAY_WEBHOOK_ALLOWLIST || '')
+    .split(',')
+    .map(s => s.trim().toLowerCase())
+    .filter(Boolean);
+  const hostLower = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const isAllowlistedHost = allowlist.includes(hostLower);
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isAllowlistedHost)) {
+    throw new Error('Webhook URL must use https://');
+  }
+  if (!hostLower || hostLower === 'localhost' || hostLower.endsWith('.localhost')) {
+    if (!isAllowlistedHost) throw new Error('Webhook URL cannot target localhost or loopback');
+  }
+  if (net.isIP(hostLower)) {
+    if (!isAllowlistedHost && isBlockedIPAddress(hostLower)) {
+      throw new Error('Webhook URL cannot target a private, loopback, or link-local IP address');
+    }
+    return parsed;
+  }
+  const lookupFn = options.lookup ?? ((h: string, opts: { all: true }) => dns.lookup(h, opts));
+  let records: Array<{ address: string; family: number }>;
+  try {
+    records = await lookupFn(hostLower, { all: true });
+  } catch {
+    throw new Error('Webhook hostname could not be resolved');
+  }
+  if (!Array.isArray(records) || records.length === 0) {
+    throw new Error('Webhook hostname did not resolve to any address');
+  }
+  if (!isAllowlistedHost) {
+    for (const record of records) {
+      if (isBlockedIPAddress(record.address)) {
+        throw new Error('Webhook URL resolves to a blocked private, loopback, or link-local address');
+      }
+    }
+  }
+  return parsed;
+}
+
 function fireFailoverWebhook(provider: string, model: string, error: string, status: string): void {
   const url = config.failoverWebhookUrl;
   if (!url) return;
   const body = JSON.stringify({ event: 'failover', provider, model, error, status, timestamp: new Date().toISOString() });
-  poolFetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(5000) } as any).catch(() => {});
+  void validateWebhookUrl(url)
+    .then(validUrl =>
+      poolFetch(validUrl.toString(), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+        redirect: 'error',
+        signal: AbortSignal.timeout(5000),
+      } as any),
+    )
+    .catch(() => {});
 }
 
 export interface RouterOptions {
@@ -259,12 +408,15 @@ export class Router {
             }
             recordRequest(providerId);
               const gen = adapter.stream(resolvedModel, messages, tools, config, combinedSignal, system);
+            let pendingDone: StreamChunk | undefined;
             for await (const chunk of gen) {
               if (chunk.type === 'error') throw new Error(chunk.content || 'provider error');
+              if (chunk.type === 'done') { pendingDone = chunk; continue; }
               if (((chunk.type === 'text' || chunk.type === 'thought') && chunk.content) || chunk.type === 'tool-call') hasStreamedData = true;
               yield { ...chunk, provider: providerId, resolvedModel };
             }
             if (!hasStreamedData) throw new Error('Provider returned an empty completion');
+            if (pendingDone) yield { ...pendingDone, provider: providerId, resolvedModel };
             logger.info(`[router] ${providerId} succeeded with ${resolvedModel}`);
             return;
           } catch (err: any) {
@@ -326,7 +478,12 @@ export class Router {
     // just the default provider, so `fallback` becomes the rest of the priority chain.
     // If you want to disable the global fallback (strict whitelist), set
     // DISABLE_GLOBAL_FALLBACK=1 in the environment.
-    const fallback = providerIds.filter(id => !tried.has(id) && this.adapters.has(id));
+    const disableGlobalFallback =
+      process.env.DISABLE_GLOBAL_FALLBACK === '1' ||
+      process.env.DISABLE_GLOBAL_FALLBACK?.toLowerCase() === 'true';
+    const fallback = disableGlobalFallback
+      ? []
+      : providerIds.filter(id => !tried.has(id) && this.adapters.has(id));
     if (fallback.length > 0) {
       logger.warn(`[router] All explicit providers failed for ${model} — falling back to: ${fallback.join(' → ')} (last error: ${lastError})`);
       const fallbackRetries = Math.min(2, this.options.retries);
@@ -425,12 +582,15 @@ export class Router {
               }
               recordRequest(providerId);
               const gen = adapter.stream(resolvedModel, messages, tools, config, combinedSignal, system);
+              let pendingDone: StreamChunk | undefined;
               for await (const chunk of gen) {
                 if (chunk.type === 'error') throw new Error(chunk.content || 'provider error');
+                if (chunk.type === 'done') { pendingDone = chunk; continue; }
                 if (((chunk.type === 'text' || chunk.type === 'thought') && chunk.content) || chunk.type === 'tool-call') hasStreamedData = true;
                 yield { ...chunk, provider: providerId, resolvedModel };
               }
               if (!hasStreamedData) throw new Error('Provider returned an empty completion');
+              if (pendingDone) yield { ...pendingDone, provider: providerId, resolvedModel };
               logger.info(`[router] ${providerId} succeeded with ${resolvedModel} (fallback)`);
               return;
             } catch (err: any) {
