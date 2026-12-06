@@ -177,6 +177,20 @@ function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName)
         .map((part) => (typeof part.text === 'string' ? part.text : ''))
         .filter((text) => text.trim().length > 0)
         .join('\n\n');
+    const pendingToolUserParts = [];
+    const flushToolExchange = () => {
+        for (const orphan of tracker.drainOrphanedCalls()) {
+            input.push({
+                type: 'function_call_output',
+                call_id: orphan.id,
+                output: '{"error":"Tool execution cancelled or missing result."}',
+            });
+        }
+        if (pendingToolUserParts.length > 0) {
+            input.push({ type: 'message', role: 'user', content: [...pendingToolUserParts] });
+            pendingToolUserParts.length = 0;
+        }
+    };
     for (let contentIndex = 0; contentIndex < contents.length; contentIndex++) {
         const content = contents[contentIndex];
         if (!Array.isArray(content.parts))
@@ -200,8 +214,11 @@ function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName)
         if (functionResponses.length > 0) {
             let responseIndex = 0;
             for (const part of content.parts) {
-                if (!part.functionResponse)
+                if (!part.functionResponse) {
+                    if (!part.thought)
+                        pendingToolUserParts.push(...mapInputParts([part], 'user'));
                     continue;
+                }
                 const response = part.functionResponse;
                 const funcName = response.name || '';
                 const resolved = tracker.resolveResponse(response.id, funcName, responseIndex++);
@@ -228,11 +245,12 @@ function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName)
                 if (nested.length > 0) {
                     const nestedContent = mapInputParts(nested, 'user');
                     if (nestedContent.length > 0)
-                        input.push({ type: 'message', role: 'user', content: nestedContent });
+                        pendingToolUserParts.push(...nestedContent);
                 }
             }
             continue;
         }
+        flushToolExchange();
         const hasFunctionCall = content.parts.some((part) => part.functionCall);
         if (hasFunctionCall && role === 'assistant') {
             const textParts = mapInputParts(content.parts.filter((part) => !part.functionCall), 'assistant');
@@ -265,6 +283,7 @@ function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName)
             continue;
         input.push({ type: 'message', role: role === 'system' ? 'system' : role, content: parts });
     }
+    flushToolExchange();
     const tools = mapTools(geminiBody.tools);
     const toolChoice = mergedToolChoice(geminiBody.toolConfig?.functionCallingConfig);
     const generation = geminiBody.generationConfig;
@@ -358,6 +377,7 @@ function getCursor(context) {
         cursor = {
             emittedToolIndexes: new Set(),
             emittedItemIds: new Set(),
+            emittedCallIds: new Set(),
             sawText: false,
             sawReasoning: false,
             terminal: false,
@@ -476,19 +496,19 @@ function mapOpenAIResponsesChunkToGemini(chunk, modelName, streamKey, toolSchema
         const cursor = getCursor(context);
         const key = outputIndexFor(chunk) ?? findToolKey(context, chunk);
         const existing = context.toolCalls[key];
-        const callId = (typeof item.call_id === 'string' && item.call_id) ||
-            existing?.id ||
-            (typeof item.id === 'string' ? item.id : '');
+        const itemId = typeof item.id === 'string' ? item.id : '';
+        const explicitCallId = (typeof item.call_id === 'string' && item.call_id) ||
+            (existing?.id && existing.id !== itemId ? existing.id : '');
+        const callId = explicitCallId || existing?.id || itemId;
         const name = (typeof item.name === 'string' && item.name) || existing?.name || '';
         const args = typeof item.arguments === 'string' && item.arguments
             ? item.arguments
             : existing?.arguments || '';
         cursor.emittedToolIndexes.add(key);
-        const itemId = typeof item.id === 'string' ? item.id : '';
         if (itemId)
             cursor.emittedItemIds.add(itemId);
-        if (callId)
-            cursor.emittedItemIds.add(callId);
+        if (explicitCallId)
+            cursor.emittedCallIds.add(explicitCallId);
         if (!name)
             return null;
         return {
@@ -510,8 +530,11 @@ function mapOpenAIResponsesChunkToGemini(chunk, modelName, streamKey, toolSchema
         for (const [key, item] of (response?.output || []).entries()) {
             if (item?.type === 'function_call') {
                 const itemId = item.id || '';
-                const callId = item.call_id || itemId;
-                if (cursor.emittedToolIndexes.has(key) || (itemId && cursor.emittedItemIds.has(itemId)))
+                const explicitCallId = item.call_id || '';
+                const callId = explicitCallId || itemId;
+                if (cursor.emittedToolIndexes.has(key) ||
+                    (itemId && cursor.emittedItemIds.has(itemId)) ||
+                    (explicitCallId && cursor.emittedCallIds.has(explicitCallId)))
                     continue;
                 const pending = context.toolCalls[key];
                 const name = item.name || pending?.name || '';

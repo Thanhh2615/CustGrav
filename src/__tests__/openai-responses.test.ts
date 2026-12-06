@@ -775,4 +775,266 @@ describe('runCustomModelRequest with openai-responses', () => {
     expect(bodyText).toContain('first_tool');
     expect(bodyText).toContain('second_tool');
   });
+
+  it('drains orphaned function calls into synthetic function_call_output items when history has no functionResponse', () => {
+    const payload = mapGeminiToOpenAIResponses(
+      {
+        contents: [
+          { role: 'user', parts: [{ text: 'Look up Ada' }] },
+          {
+            role: 'model',
+            parts: [{ functionCall: { id: 'call_1', name: 'lookup_profile', args: { name: 'Ada' } } }],
+          },
+          { role: 'user', parts: [{ text: 'Never mind, just continue.' }] },
+          {
+            role: 'model',
+            parts: [{ functionCall: { id: 'call_2', name: 'lookup_profile', args: { name: 'Grace' } } }],
+          },
+        ],
+      },
+      'gpt-5',
+    );
+
+    const input = payload.input as Record<string, unknown>[];
+    const call1Idx = input.findIndex((item) => item.type === 'function_call' && item.call_id === 'call_1');
+    const out1Idx = input.findIndex((item) => item.type === 'function_call_output' && item.call_id === 'call_1');
+    const userIdx = input.findIndex(
+      (item) =>
+        item.type === 'message' &&
+        item.role === 'user' &&
+        Array.isArray(item.content) &&
+        (item.content as { text?: string }[]).some((part) => part.text === 'Never mind, just continue.'),
+    );
+    const call2Idx = input.findIndex((item) => item.type === 'function_call' && item.call_id === 'call_2');
+    const out2Idx = input.findIndex((item) => item.type === 'function_call_output' && item.call_id === 'call_2');
+
+    expect(call1Idx).toBeGreaterThan(-1);
+    expect(out1Idx).toBe(call1Idx + 1);
+    expect(userIdx).toBe(out1Idx + 1);
+    expect(call2Idx).toBeGreaterThan(userIdx);
+    expect(out2Idx).toBe(call2Idx + 1);
+  });
+
+  it('preserves user text and inline image parts paired in the same turn as functionResponse', () => {
+    const tinyPngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=';
+    const payload = mapGeminiToOpenAIResponses(
+      {
+        contents: [
+          {
+            role: 'model',
+            parts: [{ functionCall: { id: 'call_img', name: 'capture_screen', args: {} } }],
+          },
+          {
+            role: 'user',
+            parts: [
+              { functionResponse: { id: 'call_img', name: 'capture_screen', response: { ok: true } } },
+              { text: 'Inspect this screenshot' },
+              { inlineData: { mimeType: 'image/png', data: tinyPngBase64 } },
+            ],
+          },
+        ],
+      },
+      'gpt-5',
+    );
+
+    const input = payload.input as Record<string, unknown>[];
+    expect(input).toEqual([
+      { type: 'function_call', call_id: 'call_img', name: 'capture_screen', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'call_img', output: '{"ok":true}' },
+      {
+        type: 'message',
+        role: 'user',
+        content: [
+          { type: 'input_text', text: 'Inspect this screenshot' },
+          { type: 'input_image', image_url: `data:image/png;base64,${tinyPngBase64}`, detail: 'auto' },
+        ],
+      },
+    ]);
+  });
+
+  it('deduplicates function_call on response.completed by emittedCallIds even when item.id is absent and output_index shifts', () => {
+    const streamId = randomUUID();
+    const first = mapOpenAIResponsesChunkToGemini(
+      {
+        type: 'response.output_item.done',
+        output_index: 0,
+        item: {
+          type: 'function_call',
+          call_id: 'c1',
+          name: 'lookup_profile',
+          arguments: '{"name":"Ada"}',
+        },
+      },
+      'gpt-5',
+      streamId,
+    );
+    expect(first?.content.parts).toHaveLength(1);
+    expect(first?.content.parts[0].functionCall?.id).toBe('c1');
+
+    const completed = mapOpenAIResponsesChunkToGemini(
+      {
+        type: 'response.completed',
+        response: {
+          status: 'completed',
+          output: [
+            { type: 'message', content: [{ type: 'output_text', text: 'Done.' }] },
+            {
+              type: 'function_call',
+              call_id: 'c1',
+              name: 'lookup_profile',
+              arguments: '{"name":"Ada"}',
+            },
+          ],
+        },
+      },
+      'gpt-5',
+      streamId,
+    );
+    const completedCalls = (completed?.content.parts || []).filter((part) => part.functionCall);
+    expect(completedCalls).toHaveLength(0);
+
+    // Separate namespace check: an emitted item.id must not collide with a different call_id.
+    const streamId2 = randomUUID();
+    mapOpenAIResponsesChunkToGemini(
+      {
+        type: 'response.output_item.done',
+        output_index: 0,
+        item: {
+          type: 'function_call',
+          id: 'shared_token',
+          call_id: 'call_alpha',
+          name: 'lookup_profile',
+          arguments: '{"name":"Ada"}',
+        },
+      },
+      'gpt-5',
+      streamId2,
+    );
+    const completed2 = mapOpenAIResponsesChunkToGemini(
+      {
+        type: 'response.completed',
+        response: {
+          status: 'completed',
+          output: [
+            {
+              type: 'function_call',
+              id: 'shared_token',
+              call_id: 'call_alpha',
+              name: 'lookup_profile',
+              arguments: '{"name":"Ada"}',
+            },
+            {
+              type: 'function_call',
+              call_id: 'shared_token',
+              name: 'other_tool',
+              arguments: '{"ok":true}',
+            },
+          ],
+        },
+      },
+      'gpt-5',
+      streamId2,
+    );
+    const remainingCalls = (completed2?.content.parts || []).filter((part) => part.functionCall);
+    expect(remainingCalls).toHaveLength(1);
+    expect(remainingCalls[0].functionCall?.name).toBe('other_tool');
+    expect(remainingCalls[0].functionCall?.id).toBe('shared_token');
+  });
+
+  it('returns HTTP 502 without emitting args:{} when response.output_item.done has malformed JSON before SSE headers commit', async () => {
+    let fallbackHits = 0;
+    const primaryUpstream = await serve((_req, res) => {
+      res.setHeader('Content-Type', 'text/event-stream');
+      sse(res, {
+        type: 'response.output_item.done',
+        output_index: 0,
+        item: {
+          type: 'function_call',
+          call_id: 'call_bad',
+          name: 'lookup_profile',
+          arguments: '{broken',
+        },
+      });
+      sse(res, {
+        type: 'response.completed',
+        response: { status: 'completed', output: [] },
+      });
+      res.end();
+    });
+    const fallbackUpstream = await serve((_req, res) => {
+      fallbackHits += 1;
+      res.setHeader('Content-Type', 'text/event-stream');
+      sse(res, { type: 'response.output_text.delta', delta: 'fallback' });
+      sse(res, { type: 'response.completed', response: { status: 'completed', output: [] } });
+      res.end();
+    });
+
+    const fallbackModel = model(`${fallbackUpstream}/v1/responses`, { name: `models/${randomUUID()}` });
+    const primaryModel = model(`${primaryUpstream}/v1/responses`, { fallbackModels: [fallbackModel.name] });
+    const proxyUrl = await serve((_req, res) =>
+      void runCustomModelRequest(
+        res,
+        primaryModel,
+        { contents: [{ role: 'user', parts: [{ text: 'call tool' }] }] },
+        true,
+        [primaryModel, fallbackModel],
+        false,
+      ),
+    );
+
+    const response = await fetch(proxyUrl);
+    expect(response.status).toBe(502);
+    expect(fallbackHits).toBe(0);
+    const bodyText = await response.text();
+    expect(bodyText).not.toContain('lookup_profile');
+    expect(bodyText).not.toContain('"functionCall"');
+  });
+
+  it('terminates stream cleanly with error when malformed response.output_item.done arrives after text delta already committed SSE headers', async () => {
+    const upstream = await serve((_req, res) => {
+      res.setHeader('Content-Type', 'text/event-stream');
+      sse(res, { type: 'response.output_text.delta', delta: 'Checking...' });
+      sse(res, {
+        type: 'response.output_item.added',
+        output_index: 0,
+        item: { type: 'function_call', call_id: 'call_late', name: 'lookup_profile', arguments: '' },
+      });
+      sse(res, {
+        type: 'response.function_call_arguments.delta',
+        output_index: 0,
+        delta: '{broken',
+      });
+      sse(res, {
+        type: 'response.output_item.done',
+        output_index: 0,
+        item: { type: 'function_call', call_id: 'call_late', name: 'lookup_profile' },
+      });
+      sse(res, {
+        type: 'response.completed',
+        response: { status: 'completed', output: [] },
+      });
+      res.end();
+    });
+
+    const responsesModel = model(`${upstream}/v1/responses`);
+    const proxyUrl = await serve((_req, res) =>
+      void runCustomModelRequest(
+        res,
+        responsesModel,
+        { contents: [{ role: 'user', parts: [{ text: 'check then call' }] }] },
+        true,
+        [responsesModel],
+        false,
+      ),
+    );
+
+    const response = await fetch(proxyUrl);
+    expect(response.status).toBe(200);
+    const bodyText = await response.text();
+    expect(bodyText).toContain('Checking...');
+    expect(bodyText).toContain('event: error');
+    expect(bodyText).not.toContain('lookup_profile');
+    expect(bodyText).not.toContain('"functionCall"');
+  });
 });

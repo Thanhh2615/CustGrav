@@ -1409,13 +1409,41 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 {
                                     const pending = shared_1.activeStreamContexts.get(stateKey)?.toolCalls || {};
                                     const hasPendingTools = Object.keys(pending).length > 0;
+                                    const isResponsesItemDone = format === 'openai-responses' &&
+                                        chunk.type === 'response.output_item.done' &&
+                                        chunk.item?.type === 'function_call';
+                                    const isResponsesTerminal = format === 'openai-responses' &&
+                                        (chunk.type === 'response.completed' || chunk.type === 'response.incomplete');
+                                    if (isResponsesItemDone) {
+                                        const item = chunk.item;
+                                        let key = typeof chunk.output_index === 'number' && Number.isFinite(chunk.output_index)
+                                            ? chunk.output_index
+                                            : undefined;
+                                        if (key === undefined) {
+                                            const candidateId = (typeof chunk.item_id === 'string' && chunk.item_id) ||
+                                                (typeof item.id === 'string' && item.id) ||
+                                                (typeof item.call_id === 'string' && item.call_id) ||
+                                                '';
+                                            if (candidateId) {
+                                                const matched = Object.keys(pending).find((k) => pending[Number(k)]?.id === candidateId);
+                                                if (matched !== undefined)
+                                                    key = Number(matched);
+                                            }
+                                            if (key === undefined) {
+                                                const numericKeys = Object.keys(pending).map(Number).filter(Number.isFinite);
+                                                key = numericKeys.length > 0 ? Math.max(...numericKeys) : 0;
+                                            }
+                                        }
+                                        const rawArgs = typeof item.arguments === 'string' && item.arguments
+                                            ? item.arguments
+                                            : pending[key]?.arguments ?? '';
+                                        validateToolArguments(rawArgs);
+                                    }
                                     const shouldValidateTools = (chunk.type === 'message_delta' && chunk.delta?.stop_reason === 'tool_use') ||
                                         (format === 'anthropic' &&
                                             hasPendingTools &&
                                             (chunk.type === 'message_delta' || chunk.type === 'message_stop')) ||
-                                        (format === 'openai-responses' &&
-                                            hasPendingTools &&
-                                            (chunk.type === 'response.completed' || chunk.type === 'response.incomplete')) ||
+                                        (isResponsesTerminal && hasPendingTools) ||
                                         chunk.choices?.[0]?.finish_reason;
                                     if (shouldValidateTools) {
                                         // Validate a copy including this event before the translator appends
@@ -1427,6 +1455,13 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                         }
                                         for (const args of completedTools.values())
                                             validateToolArguments(args);
+                                    }
+                                    if (isResponsesTerminal && Array.isArray(chunk.response?.output)) {
+                                        for (const item of chunk.response.output) {
+                                            if (item?.type === 'function_call' && typeof item.arguments === 'string' && item.arguments) {
+                                                validateToolArguments(item.arguments);
+                                            }
+                                        }
                                     }
                                 }
                                 const outerMeta = {};
