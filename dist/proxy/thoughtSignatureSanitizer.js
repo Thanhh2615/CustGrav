@@ -60,27 +60,16 @@ function isSyntheticThoughtSignature(value) {
 function isJsonObject(value) {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
-function hasSyntheticThoughtSignatureInNode(node) {
-    if (Array.isArray(node)) {
-        return node.some((child) => hasSyntheticThoughtSignatureInNode(child));
-    }
-    if (!isJsonObject(node))
+function sanitizeNode(node, seen = new WeakSet()) {
+    if (!node || typeof node !== 'object')
         return false;
-    for (const key of SIGNATURE_KEYS) {
-        if (isSyntheticThoughtSignature(node[key]))
-            return true;
-    }
-    for (const child of Object.values(node)) {
-        if (hasSyntheticThoughtSignatureInNode(child))
-            return true;
-    }
-    return false;
-}
-function sanitizeNode(node) {
+    if (seen.has(node))
+        return false;
+    seen.add(node);
     if (Array.isArray(node)) {
         let modified = false;
         for (const child of node) {
-            if (sanitizeNode(child))
+            if (sanitizeNode(child, seen))
                 modified = true;
         }
         return modified;
@@ -88,7 +77,8 @@ function sanitizeNode(node) {
     if (!isJsonObject(node))
         return false;
     let modified = false;
-    const hasFunctionCall = node.functionCall != null || node.function_call != null;
+    const hasFunctionCall = Object.prototype.hasOwnProperty.call(node, 'functionCall') ||
+        Object.prototype.hasOwnProperty.call(node, 'function_call');
     for (const key of SIGNATURE_KEYS) {
         if (!isSyntheticThoughtSignature(node[key]))
             continue;
@@ -99,7 +89,7 @@ function sanitizeNode(node) {
         modified = true;
     }
     for (const child of Object.values(node)) {
-        if (sanitizeNode(child))
+        if (sanitizeNode(child, seen))
             modified = true;
     }
     return modified;
@@ -107,11 +97,9 @@ function sanitizeNode(node) {
 function sanitizeGoogleRequestObject(value) {
     if (!value || typeof value !== 'object')
         return { value, modified: false };
-    if (!hasSyntheticThoughtSignatureInNode(value))
-        return { value, modified: false };
     const cloned = structuredClone(value);
     const modified = sanitizeNode(cloned);
-    return modified ? { value: cloned, modified: true } : { value, modified: false };
+    return { value: cloned, modified };
 }
 function sanitizeOutgoingGoogleRequestBody(rawBody, contentEncoding) {
     if (rawBody.length === 0)

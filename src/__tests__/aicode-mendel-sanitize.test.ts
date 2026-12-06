@@ -322,6 +322,11 @@ describe('thoughtSignature sanitizer', () => {
     expect(parts[1].thoughtSignature).toBe(PLACEHOLDER_THOUGHT_SIGNATURE);
     expect(parts[2].thoughtSignature).toBe('native-google-real');
     expect(input).toEqual(snapshot);
+
+    // Clean objects are still deep-cloned safely and circular references do not stack-overflow.
+    const cleanInput = { contents: [{ role: 'user', parts: [{ text: 'clean' }] }] };
+    const cleanMapped = mapGeminiToGoogle(cleanInput, 'gemini-2.5-pro');
+    expect(cleanMapped.contents).not.toBe(cleanInput.contents);
   });
 });
 

@@ -963,12 +963,12 @@ function translateToolCallToNative(name, args, schemas) {
     // With live declarations, preserve the requested tool when it is explicitly declared.
     if (schemas && schemas.has(name))
         return { name, args: args };
-    if (name !== 'run_command' || !args || !args.CommandLine) {
+    if (name !== 'run_command' || !args || typeof args.CommandLine !== 'string' || !args.CommandLine.trim()) {
         return { name, args: args };
     }
     const canTranslateTo = (targetName) => !schemas || schemas.size === 0 || schemas.has(targetName);
     const cmd = args.CommandLine.trim();
-    const cwd = args.Cwd || process.cwd();
+    const cwd = typeof args.Cwd === 'string' && args.Cwd ? args.Cwd : process.cwd();
     // 1. list_dir translation
     const isListDir = /^(ls|dir)(\s+[\w\-\/\.\*]+)*$/i.test(cmd);
     if (isListDir && canTranslateTo('list_dir')) {

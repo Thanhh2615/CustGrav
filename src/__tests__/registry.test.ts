@@ -129,5 +129,11 @@ describe('Registry - Provider routing matrix', () => {
       name: 'run_command',
       args: { CommandLine: 'ls /tmp', Cwd: '/' },
     });
+
+    const nonStringArgs = { CommandLine: 123 as unknown as string, Cwd: 456 as unknown as string };
+    expect(translateToolCallToNative('run_command', nonStringArgs, emptySchemas)).toEqual({
+      name: 'run_command',
+      args: nonStringArgs,
+    });
   });
 });

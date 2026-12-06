@@ -985,13 +985,13 @@ export function fixParamTypes(properties: Record<string, unknown> | undefined): 
 export function translateToolCallToNative(name: string, args: ToolCallArgs, schemas?: ToolSchemas): TranslatedToolCall {
   // With live declarations, preserve the requested tool when it is explicitly declared.
   if (schemas && schemas.has(name)) return { name, args: args as Record<string, unknown> };
-  if (name !== 'run_command' || !args || !args.CommandLine) {
+  if (name !== 'run_command' || !args || typeof args.CommandLine !== 'string' || !args.CommandLine.trim()) {
     return { name, args: args as Record<string, unknown> };
   }
 
   const canTranslateTo = (targetName: string): boolean => !schemas || schemas.size === 0 || schemas.has(targetName);
   const cmd = args.CommandLine.trim();
-  const cwd = args.Cwd || process.cwd();
+  const cwd = typeof args.Cwd === 'string' && args.Cwd ? args.Cwd : process.cwd();
 
   // 1. list_dir translation
   const isListDir = /^(ls|dir)(\s+[\w\-\/\.\*]+)*$/i.test(cmd);
