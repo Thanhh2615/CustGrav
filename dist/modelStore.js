@@ -469,6 +469,8 @@ class ModelStore {
             delete updated.reasoningEffort;
         else
             updated.reasoningEffort = effort;
+        if (format === 'openai-responses')
+            delete updated.thinkingBudget;
         const result = (0, schemaValidator_1.validateCustomModel)(updated);
         if (!result.valid)
             throw new Error(result.error);

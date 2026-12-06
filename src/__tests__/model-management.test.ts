@@ -1878,6 +1878,7 @@ describe('parity fixes: store, schemaValidator, discovery, effort variants & for
       apiUrl: 'https://api.openai.com/v1/responses',
       externalModelName: 'o3',
       supportsThinking: true,
+      thinkingBudget: 4096,
       supportedReasoningEfforts: ['low', 'high'],
     });
     expect(manager.createEffortVariants('models/o3-responses')).toEqual({ success: true, count: 2 });
@@ -1896,6 +1897,7 @@ describe('parity fixes: store, schemaValidator, discovery, effort variants & for
       apiUrl: 'https://api.openai.com/v1/responses',
       externalModelName: 'o3',
       supportsThinking: true,
+      thinkingBudget: 8192,
       supportedReasoningEfforts: ['low', 'medium'],
     });
     await expect(manager.createEffortVariantsAsync('models/o3-responses-async')).resolves.toEqual({

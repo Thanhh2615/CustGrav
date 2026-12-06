@@ -59,6 +59,7 @@ describe('providers apiFormat whitelist and legacy defaults', () => {
       externalModelName: 'o3',
       apiKey: 'sk-test-key',
       supportsThinking: true,
+      thinkingBudget: 4096,
     };
     store.save(entry);
 
@@ -73,10 +74,14 @@ describe('providers apiFormat whitelist and legacy defaults', () => {
     store.setReasoningEffort(target, 'high');
     expect(store.list()[0].reasoningEffort).toBe('high');
     expect(store.list()[0].apiFormat).toBe('openai-responses');
+    expect(store.list()[0].thinkingBudget).toBeUndefined();
 
+    // Seed stale thinkingBudget again to prove setReasoningEffortAsync also strips it.
+    store.save({ ...entry, thinkingBudget: 8192 });
     await store.setReasoningEffortAsync(target, 'medium');
     expect(store.list()[0].reasoningEffort).toBe('medium');
     expect(store.list()[0].apiFormat).toBe('openai-responses');
+    expect(store.list()[0].thinkingBudget).toBeUndefined();
 
     const catalogEntries = buildCustomModelCatalogEntries([entry]);
     expect(catalogEntries).toHaveLength(1);

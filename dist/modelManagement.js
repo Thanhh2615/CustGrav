@@ -444,6 +444,9 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
                 if (source.contextWindow && Number(source.contextWindow) <= Number(copy.maxOutputTokens))
                     throw new Error('The configured context window is too small for these thinking budgets. Adjust the model limits first.');
             }
+            else {
+                delete copy.thinkingBudget;
+            }
             const validation = (0, schemaValidator_1.validateCustomModel)(copy);
             if (!validation.valid)
                 throw new Error(validation.error);

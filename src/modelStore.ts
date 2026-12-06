@@ -455,6 +455,7 @@ export class ModelStore {
     const updated: ModelEntry = { ...model };
     if (effort === undefined) delete updated.reasoningEffort;
     else updated.reasoningEffort = effort;
+    if (format === 'openai-responses') delete updated.thinkingBudget;
     const result = validateCustomModel(updated);
     if (!result.valid) throw new Error(result.error);
     models[index] = updated;

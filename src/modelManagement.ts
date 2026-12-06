@@ -547,6 +547,8 @@ export function createModelManager(
           throw new Error(
             'The configured context window is too small for these thinking budgets. Adjust the model limits first.',
           );
+      } else {
+        delete copy.thinkingBudget;
       }
       const validation = validateCustomModel(copy);
       if (!validation.valid) throw new Error(validation.error);
