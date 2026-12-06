@@ -319,8 +319,8 @@ function validateCustomModel(model) {
             return { valid: false, error: 'googlePool.preferredAccountId must identify an account in this model' };
         if (options.strategy !== undefined && !['round-robin', 'least-loaded', 'quota', 'adaptive'].includes(options.strategy))
             return { valid: false, error: 'Invalid Google pool strategy' };
-        for (const field of ['maxConcurrency', 'cooldownMs']) {
-            const maximum = field === 'maxConcurrency' ? 100 : 3600000;
+        for (const field of ['maxConcurrency', 'cooldownMs', 'stickyLimit']) {
+            const maximum = field === 'maxConcurrency' ? 100 : field === 'stickyLimit' ? 50 : 3600000;
             if (options[field] !== undefined && (!Number.isSafeInteger(options[field]) || Number(options[field]) < 1 || Number(options[field]) > maximum))
                 return { valid: false, error: `googlePool.${field} must be a positive integer up to ${maximum}` };
         }

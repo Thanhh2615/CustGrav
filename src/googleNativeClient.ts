@@ -17,7 +17,11 @@ export interface GoogleNativeClientOptions {
   runtimeResources?: string;
 }
 
-const SUPPORTED_COMMIT = 'ecfbad74d93962fc8ca485d93ab9b4f3d4cb6cf8';
+const SUPPORTED_IDE_VERSIONS = new Set(['2.5.5', '2.6.0', '2.7.0', '2.9.0']);
+const EXTENSION_LAYOUTS = [
+  { relativePath: 'extensions/antigravity/package.json', name: 'antigravity' },
+  { relativePath: 'extensions/agy/package.json', name: 'google-antigravity' },
+] as const;
 const MODULE_MARKER = '"out-build/vs/platform/cloudCode/common/oauthClient.js"(){"use strict";';
 export const GOOGLE_NATIVE_SCOPES = [
   'https://www.googleapis.com/auth/cloud-platform',
@@ -27,7 +31,7 @@ export const GOOGLE_NATIVE_SCOPES = [
   'https://www.googleapis.com/auth/experimentsandconfigs',
 ] as const;
 const UNAVAILABLE =
-  'A supported Antigravity IDE installation (2.5.5) is required for Antigravity sign-in. ' +
+  'A supported Antigravity IDE installation (2.5.5-2.9.0) is required for Antigravity sign-in. ' +
   'For a portable installation, set ANTIGRAVITY_IDE_RESOURCES to its resources directory and restart the service, ' +
   'or use Custom Desktop OAuth.';
 
@@ -50,22 +54,45 @@ function readFile(filename: string, maximum: number): string {
   }
 }
 
+function readRecognizedExtension(app: string): Record<string, unknown> {
+  for (const layout of EXTENSION_LAYOUTS) {
+    const extensionFile = path.join(app, layout.relativePath);
+    let raw: string;
+    try {
+      raw = readFile(extensionFile, 1024 * 1024);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+      throw error;
+    }
+    const extension = JSON.parse(raw) as Record<string, unknown>;
+    if (
+      extension.name !== layout.name ||
+      extension.publisher !== 'google' ||
+      extension.main !== './dist/extension.js'
+    ) {
+      throw new Error(UNAVAILABLE);
+    }
+    return extension;
+  }
+  throw new Error(UNAVAILABLE);
+}
+
 function inspect(app: string): GoogleNativeClient {
   const pkg = JSON.parse(readFile(path.join(app, 'package.json'), 256 * 1024));
   const product = JSON.parse(readFile(path.join(app, 'product.json'), 1024 * 1024));
-  const extension = JSON.parse(readFile(path.join(app, 'extensions/antigravity/package.json'), 1024 * 1024));
+  readRecognizedExtension(app);
   if (
     pkg.name !== 'Antigravity IDE' ||
-    pkg.version !== '1.107.0' ||
+    typeof pkg.version !== 'string' ||
+    !/^\d+\.\d+\.\d+/.test(pkg.version) ||
     pkg.author?.name !== 'Google' ||
     pkg.main !== './out/main.js' ||
     product.nameShort !== 'Antigravity IDE' ||
     product.applicationName !== 'antigravity-ide' ||
-    product.ideVersion !== '2.5.5' ||
-    product.commit !== SUPPORTED_COMMIT ||
-    extension.name !== 'antigravity' ||
-    extension.publisher !== 'google' ||
-    extension.main !== './dist/extension.js'
+    typeof product.ideVersion !== 'string' ||
+    !SUPPORTED_IDE_VERSIONS.has(product.ideVersion) ||
+    typeof product.commit !== 'string' ||
+    !/^[a-f0-9]{7,64}$/i.test(product.commit)
   )
     throw new Error(UNAVAILABLE);
 

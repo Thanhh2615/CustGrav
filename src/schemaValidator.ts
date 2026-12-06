@@ -327,8 +327,8 @@ export function validateCustomModel(model: unknown): ValidationResult {
     if (options.nativeFailoverEnabled !== undefined && typeof options.nativeFailoverEnabled !== 'boolean') return { valid: false, error: 'googlePool.nativeFailoverEnabled must be a boolean' };
     if (options.preferredAccountId !== undefined && (typeof options.preferredAccountId !== 'string' || !options.preferredAccountId.trim() || !Array.isArray(m.googleAccounts) || !m.googleAccounts.some((account) => account.id === options.preferredAccountId))) return { valid: false, error: 'googlePool.preferredAccountId must identify an account in this model' };
     if (options.strategy !== undefined && !['round-robin', 'least-loaded', 'quota', 'adaptive'].includes(options.strategy as string)) return { valid: false, error: 'Invalid Google pool strategy' };
-    for (const field of ['maxConcurrency', 'cooldownMs']) {
-      const maximum = field === 'maxConcurrency' ? 100 : 3_600_000;
+    for (const field of ['maxConcurrency', 'cooldownMs', 'stickyLimit']) {
+      const maximum = field === 'maxConcurrency' ? 100 : field === 'stickyLimit' ? 50 : 3_600_000;
       if (options[field] !== undefined && (!Number.isSafeInteger(options[field]) || Number(options[field]) < 1 || Number(options[field]) > maximum)) return { valid: false, error: `googlePool.${field} must be a positive integer up to ${maximum}` };
     }
   }

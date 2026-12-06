@@ -8,7 +8,13 @@ import {
   type PoolFailoverOptions,
 } from '../proxy/googlePoolFailover';
 import * as nativeSubagentResponse from '../proxy/nativeSubagentResponse';
-import { getGooglePoolStatus, resetGoogleAccountState } from '../googleAccounts';
+import {
+  acquireGoogleAccount,
+  getGooglePoolStatus,
+  recordGoogleAccessTokenLease,
+  resetGoogleAccountState,
+  resolveGoogleAccountIdByToken,
+} from '../googleAccounts';
 
 const servers: http.Server[] = [];
 const clients: http.ClientRequest[] = [];
@@ -346,5 +352,95 @@ describe('native Google account failover', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('identifies and cools down a failing account via sha256 access-token lease map after token rotation', async () => {
+    const attempted: string[] = [];
+    const upstream = await serve((req, res) => {
+      attempted.push(req.headers.authorization!);
+      res.end('recovered-via-standby');
+    });
+    const configured = pool(upstream);
+    configured.googleAccounts = [
+      { id: 'acct-1', accessToken: 'ya29.old-token', project: 'proj-a' },
+      { id: 'acct-2', accessToken: 'ya29.standby-token', project: 'proj-b' },
+    ];
+    recordGoogleAccessTokenLease('ya29.rotated-token', 'acct-1');
+    expect(resolveGoogleAccountIdByToken('ya29.rotated-token')).toBe('acct-1');
+
+    const fixture = await gateway([configured]);
+    let req!: http.ClientRequest;
+    const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      req = http.request(
+        `${fixture.origin}/v1internal:streamGenerateContent?alt=sse`,
+        {
+          method: 'POST',
+          headers: { authorization: 'Bearer ya29.rotated-token', 'x-goog-user-project': 'proj-other' },
+        },
+        resolve,
+      );
+      req.on('error', reject);
+      req.end(JSON.stringify({ model: 'gemini-pro', project: 'proj-other' }));
+      clients.push(req);
+    });
+    expect(await text(response)).toBe('recovered-via-standby');
+    // acct-1 must be excluded from candidates and recorded in cooldown.
+    expect(attempted).toEqual(['Bearer ya29.standby-token']);
+    const failed = getGooglePoolStatus().find((account) => account.id === 'acct-1');
+    expect(failed).toMatchObject({ failed: 1, status: 'cooldown' });
+  });
+
+  it('identifies and excludes a failing account by unique request project when token is unknown', async () => {
+    const attempted: string[] = [];
+    const upstream = await serve((req, res) => {
+      attempted.push(req.headers.authorization!);
+      res.end('recovered-by-project');
+    });
+    const configured = pool(upstream);
+    configured.googleAccounts = [
+      { id: 'acct-1', accessToken: 'ya29.saved-old', project: 'unique-proj-1' },
+      { id: 'acct-2', accessToken: 'ya29.standby-2', project: 'unique-proj-2' },
+    ];
+
+    const fixture = await gateway([configured]);
+    let req!: http.ClientRequest;
+    const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      req = http.request(
+        `${fixture.origin}/v1internal:streamGenerateContent?alt=sse`,
+        {
+          method: 'POST',
+          headers: { authorization: 'Bearer ya29.untracked-token' },
+        },
+        resolve,
+      );
+      req.on('error', reject);
+      req.end(JSON.stringify({ model: 'gemini-pro', project: 'unique-proj-1' }));
+      clients.push(req);
+    });
+    expect(await text(response)).toBe('recovered-by-project');
+    expect(attempted).toEqual(['Bearer ya29.standby-2']);
+    expect(getGooglePoolStatus().find((account) => account.id === 'acct-1')).toMatchObject({
+      failed: 1,
+      status: 'cooldown',
+    });
+  });
+
+  it('rotates round-robin sticky affinity after stickyLimit consecutive turns', async () => {
+    const accounts = [
+      { id: 'rr-a', accessToken: 'ya29.a', expiresAt: Date.now() + 3_600_000 },
+      { id: 'rr-b', accessToken: 'ya29.b', expiresAt: Date.now() + 3_600_000 },
+    ];
+    const picked: string[] = [];
+    for (let turn = 0; turn < 7; turn++) {
+      const lease = await acquireGoogleAccount(
+        'models/rr',
+        accounts,
+        { strategy: 'round-robin', stickyLimit: 3 },
+        'conv-sticky-window',
+      );
+      picked.push(lease.account.id);
+      lease.release({ status: 200 });
+    }
+    expect(picked).toEqual(['rr-a', 'rr-a', 'rr-a', 'rr-b', 'rr-b', 'rr-b', 'rr-a']);
   });
 });

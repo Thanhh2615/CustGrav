@@ -34,6 +34,8 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.GoogleAccountError = exports.GOOGLE_CLOUD_CODE_USER_AGENT = void 0;
+exports.recordGoogleAccessTokenLease = recordGoogleAccessTokenLease;
+exports.resolveGoogleAccountIdByToken = resolveGoogleAccountIdByToken;
 exports.configureGoogleAccountPersistence = configureGoogleAccountPersistence;
 exports.quotaFamily = quotaFamily;
 exports.googleAccountEndpoint = googleAccountEndpoint;
@@ -65,9 +67,63 @@ const tokenCache = new Map();
 const refreshing = new Map();
 const poolStates = new Map();
 const sticky = new Map();
+const accessTokenLeases = new Map();
 let selectionOrder = 0;
 const MEASUREMENT_TTL_MS = 10 * 60000;
+const DEFAULT_STICKY_LIMIT = 3;
+const MAX_STICKY_LIMIT = 50;
+const DEFAULT_TOKEN_LEASE_TTL_MS = 2 * 60 * 60000;
+const MAX_TOKEN_LEASES = 512;
 let persistAccount;
+function tokenLeaseHash(accessToken) {
+    return (0, crypto_1.createHash)('sha256').update(accessToken, 'utf8').digest('hex');
+}
+function resolveStickyLimit(options) {
+    const isRoundRobin = options.strategy === undefined || options.strategy === 'round-robin';
+    if (options.stickyLimit === undefined) {
+        return isRoundRobin ? DEFAULT_STICKY_LIMIT : undefined;
+    }
+    if (!Number.isFinite(options.stickyLimit)) {
+        return isRoundRobin ? DEFAULT_STICKY_LIMIT : undefined;
+    }
+    return Math.max(1, Math.min(MAX_STICKY_LIMIT, Math.floor(options.stickyLimit)));
+}
+/** Track rotated access tokens by SHA-256 hash so failover can still identify the failing account without storing raw tokens as map keys. */
+function recordGoogleAccessTokenLease(accessToken, accountId, ttlMs = DEFAULT_TOKEN_LEASE_TTL_MS) {
+    const normalizedToken = typeof accessToken === 'string' ? accessToken.trim() : '';
+    if (!normalizedToken || !accountId)
+        return;
+    const now = Date.now();
+    for (const [key, entry] of accessTokenLeases) {
+        if (entry.expiresAt <= now)
+            accessTokenLeases.delete(key);
+    }
+    const effectiveTtl = Number.isFinite(ttlMs) && ttlMs > 0 ? Math.min(ttlMs, 24 * 60 * 60000) : DEFAULT_TOKEN_LEASE_TTL_MS;
+    const key = tokenLeaseHash(normalizedToken);
+    if (accessTokenLeases.has(key))
+        accessTokenLeases.delete(key);
+    while (accessTokenLeases.size >= MAX_TOKEN_LEASES) {
+        const oldest = accessTokenLeases.keys().next().value;
+        if (!oldest)
+            break;
+        accessTokenLeases.delete(oldest);
+    }
+    accessTokenLeases.set(key, { accountId, expiresAt: now + effectiveTtl });
+}
+function resolveGoogleAccountIdByToken(accessToken) {
+    const normalizedToken = typeof accessToken === 'string' ? accessToken.trim() : '';
+    if (!normalizedToken)
+        return undefined;
+    const key = tokenLeaseHash(normalizedToken);
+    const entry = accessTokenLeases.get(key);
+    if (!entry)
+        return undefined;
+    if (entry.expiresAt <= Date.now()) {
+        accessTokenLeases.delete(key);
+        return undefined;
+    }
+    return entry.accountId;
+}
 function configureGoogleAccountPersistence(callback) {
     persistAccount = callback;
 }
@@ -266,15 +322,23 @@ async function refreshGoogleAccount(account, tokenEndpointOverride = 'https://oa
             tokenCache.delete(key);
     const key = accountKey(account);
     const cached = tokenCache.get(key);
-    if (cached && validAccess(cached))
+    if (cached && validAccess(cached)) {
+        if (cached.accessToken) {
+            recordGoogleAccessTokenLease(cached.accessToken, account.id, cached.expiresAt ? Math.max(60000, cached.expiresAt - Date.now() + 300000) : undefined);
+        }
         return {
             ...account,
             accessToken: cached.accessToken,
             refreshToken: cached.refreshToken,
             expiresAt: cached.expiresAt,
         };
-    if (validAccess(account))
+    }
+    if (validAccess(account)) {
+        if (account.accessToken) {
+            recordGoogleAccessTokenLease(account.accessToken, account.id, account.expiresAt ? Math.max(60000, account.expiresAt - Date.now() + 300000) : undefined);
+        }
         return { ...account };
+    }
     if (!account.refreshToken ||
         !account.clientId ||
         /^(enc:|fallback:|local-gcm:|DECRYPTION_FAILED)/.test(account.refreshToken)) {
@@ -313,6 +377,7 @@ async function refreshGoogleAccount(account, tokenEndpointOverride = 'https://oa
             updated.refreshToken = data.refresh_token;
         tokenCache.set(key, updated);
         tokenCache.set(accountKey(updated), updated);
+        recordGoogleAccessTokenLease(updated.accessToken, updated.id, expiresIn * 1000 + 300000);
         return updated;
     })().finally(() => refreshing.delete(key));
     refreshing.set(key, refresh);
@@ -633,8 +698,12 @@ async function acquireGoogleAccount(modelName, accounts, options = {}, requestId
             }
             return a.lastUsed - b.lastUsed;
         });
+        const stickyLimit = resolveStickyLimit(options);
         const stick = identityKey ? sticky.get(identityKey) : undefined;
-        const stickyCandidate = stick ? candidates.find((account) => poolKey(account) === stick.accountKey) : undefined;
+        const stickyExpiredByCount = stickyLimit !== undefined && stick !== undefined && stick.count >= stickyLimit;
+        const stickyCandidate = stick && !stickyExpiredByCount
+            ? candidates.find((account) => poolKey(account) === stick.accountKey)
+            : undefined;
         const eligibleSticky = stickyCandidate && stateFor(stickyCandidate).consecutiveFailures === 0 && !stateFor(stickyCandidate).authState
             ? stickyCandidate
             : undefined;
@@ -649,13 +718,18 @@ async function acquireGoogleAccount(modelName, accounts, options = {}, requestId
         state.lastUsed = ++selectionOrder;
         try {
             const updated = await refreshGoogleAccount(selected);
+            if (updated.accessToken) {
+                recordGoogleAccessTokenLease(updated.accessToken, selected.id, updated.expiresAt ? Math.max(60000, updated.expiresAt - Date.now() + 300000) : undefined);
+            }
             if (updated.accessToken !== selected.accessToken ||
                 updated.refreshToken !== selected.refreshToken ||
                 updated.expiresAt !== selected.expiresAt) {
                 await persistAccount?.(modelName, updated, selected);
             }
-            if (identityKey)
-                sticky.set(identityKey, { accountKey: key, accountId: selected.id, at: Date.now() });
+            if (identityKey) {
+                const nextCount = stick && stick.accountKey === key && !stickyExpiredByCount ? stick.count + 1 : 1;
+                sticky.set(identityKey, { accountKey: key, accountId: selected.id, at: Date.now(), count: nextCount });
+            }
             state.requests++;
             let released = false;
             return {
@@ -803,11 +877,16 @@ function resetGoogleAccountState(id) {
     if (!id) {
         tokenCache.clear();
         sticky.clear();
+        accessTokenLeases.clear();
     }
     else {
         for (const [key, entry] of sticky) {
             if (entry.accountId === id || entry.accountKey === id)
                 sticky.delete(key);
+        }
+        for (const [key, entry] of accessTokenLeases) {
+            if (entry.accountId === id)
+                accessTokenLeases.delete(key);
         }
     }
 }

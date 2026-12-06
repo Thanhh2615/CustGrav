@@ -22,6 +22,8 @@ export interface GooglePoolOptions {
     strategy?: 'round-robin' | 'least-loaded' | 'quota' | 'adaptive';
     maxConcurrency?: number;
     cooldownMs?: number;
+    /** Maximum consecutive turns a conversation stays pinned to one account in round-robin mode (1..50, default 3). */
+    stickyLimit?: number;
     /** An eligible preferred account wins over session affinity and balancing strategy. */
     preferredAccountId?: string;
     /** Explicitly permit this pool to rescue matching native Cloud Code generations. */
@@ -69,6 +71,9 @@ export declare class GoogleAccountError extends Error {
     constructor(message: string, status?: number);
 }
 declare let persistAccount: ((modelName: string, account: GoogleAccount, previousAccount: GoogleAccount) => Promise<void> | void) | undefined;
+/** Track rotated access tokens by SHA-256 hash so failover can still identify the failing account without storing raw tokens as map keys. */
+export declare function recordGoogleAccessTokenLease(accessToken: string, accountId: string, ttlMs?: number): void;
+export declare function resolveGoogleAccountIdByToken(accessToken: string): string | undefined;
 export declare function configureGoogleAccountPersistence(callback?: typeof persistAccount): void;
 export declare function quotaFamily(name: string): 'third-party' | 'gemini' | undefined;
 /** Preserve local test/custom endpoints, and use the prepared tier for official Google requests. */

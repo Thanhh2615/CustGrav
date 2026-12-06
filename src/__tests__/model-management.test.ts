@@ -81,6 +81,41 @@ describe('Google fleet account actions', () => {
       expect(codec.decryptString((model.customHeaders as Record<string, string>)['X-Private'])).toBe('keep-secret');
     }
   });
+  it('preserves saved refreshToken and clientSecret when OAuth relink omits them', async () => {
+    const { directory } = setup();
+    const relinkWithoutSecrets = {
+      id: 'relink-login-id',
+      email: 'same@example.com',
+      label: 'same@example.com',
+      accessToken: 'fresh-access-only',
+      clientId: 'fixture.apps.googleusercontent.com',
+      expiresAt: Date.now() + 3600000,
+    };
+    const manager = createModelManager(directory, codec, async () => {}, {
+      loginGoogleAccount: async () => relinkWithoutSecrets,
+    });
+    manager.saveModel({
+      ...googleEntry,
+      googleAccounts: [
+        {
+          id: 'saved-id',
+          email: 'same@example.com',
+          label: 'Work account',
+          accessToken: 'old-access',
+          refreshToken: 'original-refresh-secret',
+          clientId: 'fixture.apps.googleusercontent.com',
+          clientSecret: 'original-client-secret',
+          expiresAt: Date.now() + 3600000,
+        },
+      ],
+    });
+    const login = await manager.googleLogin({ clientId: relinkWithoutSecrets.clientId });
+    manager.googleLinkAccount({ modelName: googleEntry.name, accountId: login.account.id, replaceAccountId: 'saved-id' });
+    const stored = (manager.store.read()[0].googleAccounts as GoogleAccount[])[0];
+    expect(codec.decryptString(stored.accessToken!)).toBe('fresh-access-only');
+    expect(codec.decryptString(stored.refreshToken!)).toBe('original-refresh-secret');
+    expect(codec.decryptString(stored.clientSecret!)).toBe('original-client-secret');
+  });
   it('deduplicates matching emails and scopes preference and removal to the selected pool', async () => {
     const { directory } = setup();
     const account = { id: 'pending', email: 'SAME@example.com', accessToken: 'new-access', clientId: 'fixture.apps.googleusercontent.com', expiresAt: Date.now() + 3600000 };

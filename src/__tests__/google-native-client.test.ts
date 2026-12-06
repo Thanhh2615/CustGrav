@@ -160,4 +160,62 @@ describe('native Antigravity public OAuth profile', () => {
     fs.symlinkSync(target, install.app, process.platform === 'win32' ? 'junction' : 'dir');
     expect(() => resolveGoogleNativeClient({ resources: install.resources })).toThrow('supported Antigravity IDE');
   });
+
+  it.each(['2.6.0', '2.7.0', '2.9.0'] as const)(
+    'resolves valid GoogleNativeClient for Antigravity IDE %s using extensions/agy/package.json',
+    (ideVersion) => {
+      const install = fixture();
+      fs.rmSync(path.join(install.app, 'extensions/antigravity'), { recursive: true, force: true });
+      fs.mkdirSync(path.join(install.app, 'extensions/agy'), { recursive: true });
+      fs.writeFileSync(
+        path.join(install.app, 'package.json'),
+        JSON.stringify({ ...install.pkg, version: '1.110.0' }),
+      );
+      fs.writeFileSync(
+        path.join(install.app, 'product.json'),
+        JSON.stringify({ ...install.product, ideVersion, commit: '1'.repeat(40) }),
+      );
+      fs.writeFileSync(
+        path.join(install.app, 'extensions/agy/package.json'),
+        JSON.stringify({ name: 'google-antigravity', publisher: 'google', main: './dist/extension.js' }),
+      );
+      expect(resolveGoogleNativeClient({ resources: install.resources })).toEqual({
+        clientId,
+        clientSecret,
+        scopes: [...GOOGLE_NATIVE_SCOPES],
+      });
+    },
+  );
+
+  it('fails closed when extensions/agy/package.json has a mismatched name or unknown ideVersion', () => {
+    const mismatchedName = fixture();
+    fs.rmSync(path.join(mismatchedName.app, 'extensions/antigravity'), { recursive: true, force: true });
+    fs.mkdirSync(path.join(mismatchedName.app, 'extensions/agy'), { recursive: true });
+    fs.writeFileSync(
+      path.join(mismatchedName.app, 'product.json'),
+      JSON.stringify({ ...mismatchedName.product, ideVersion: '2.6.0', commit: '2'.repeat(40) }),
+    );
+    fs.writeFileSync(
+      path.join(mismatchedName.app, 'extensions/agy/package.json'),
+      JSON.stringify({ name: 'antigravity', publisher: 'google', main: './dist/extension.js' }),
+    );
+    expect(() => resolveGoogleNativeClient({ resources: mismatchedName.resources })).toThrow(
+      'supported Antigravity IDE',
+    );
+
+    const unsupportedVersion = fixture();
+    fs.rmSync(path.join(unsupportedVersion.app, 'extensions/antigravity'), { recursive: true, force: true });
+    fs.mkdirSync(path.join(unsupportedVersion.app, 'extensions/agy'), { recursive: true });
+    fs.writeFileSync(
+      path.join(unsupportedVersion.app, 'product.json'),
+      JSON.stringify({ ...unsupportedVersion.product, ideVersion: '99.0.0', commit: '3'.repeat(40) }),
+    );
+    fs.writeFileSync(
+      path.join(unsupportedVersion.app, 'extensions/agy/package.json'),
+      JSON.stringify({ name: 'google-antigravity', publisher: 'google', main: './dist/extension.js' }),
+    );
+    expect(() => resolveGoogleNativeClient({ resources: unsupportedVersion.resources })).toThrow(
+      'supported Antigravity IDE',
+    );
+  });
 });

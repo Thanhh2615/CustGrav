@@ -104,7 +104,22 @@ async function attemptGooglePoolFailover(req, res, reqBody, errorRes, errorBody,
     const originalToken = String(req.headers.authorization || '')
         .replace(/^Bearer\s+/i, '')
         .trim();
-    const failingAccount = pool.googleAccounts.find((account) => account.accessToken === originalToken);
+    let failingAccount = originalToken
+        ? pool.googleAccounts.find((account) => account.accessToken === originalToken)
+        : undefined;
+    if (!failingAccount && originalToken) {
+        const leasedAccountId = (0, googleAccounts_1.resolveGoogleAccountIdByToken)(originalToken);
+        if (leasedAccountId) {
+            failingAccount = pool.googleAccounts.find((account) => account.id === leasedAccountId);
+        }
+    }
+    if (!failingAccount && typeof body.project === 'string' && body.project.trim()) {
+        const requestProject = body.project.trim();
+        const projectMatches = pool.googleAccounts.filter((account) => typeof account.project === 'string' && account.project.trim() === requestProject);
+        if (projectMatches.length === 1) {
+            failingAccount = projectMatches[0];
+        }
+    }
     const decision = (0, googlePoolPolicy_1.classifyGoogleRateLimit)(errorBody, errorRes.headers['retry-after']);
     if (failingAccount)
         (0, googleAccounts_1.recordGoogleAccountFailure)({
