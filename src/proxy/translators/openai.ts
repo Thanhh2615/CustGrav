@@ -19,7 +19,6 @@ import {
 } from './utils';
 import {
   modelToolCallIds,
-  modelReasoningContent,
   activeStreamContexts,
   translatedToolCalls,
   stateTimestamps,
@@ -573,15 +572,7 @@ export function mapGeminiToOpenAI(
   const lowerName = modelName.toLowerCase();
   const isDeepSeekReasoner = /deepseek-reasoner/i.test(lowerName);
 
-  // Replay preserved reasoning only when actual reasoning exists, or when deepseek-reasoner requires the key on tool turns.
-  let lastAssistantIdx = -1;
-  for (let i = 0; i < messages.length; i++) {
-    if (messages[i].role === 'assistant') lastAssistantIdx = i;
-  }
-  if (lastAssistantIdx >= 0 && !messages[lastAssistantIdx].reasoning_content) {
-    const preservedReasoning = modelReasoningContent.get(stateKey) || '';
-    if (preservedReasoning) messages[lastAssistantIdx].reasoning_content = preservedReasoning;
-  }
+  // deepseek-reasoner requires the reasoning_content key on assistant tool-call turns.
   if (isDeepSeekReasoner) {
     for (const msg of messages) {
       if (msg.role === 'assistant' && msg.tool_calls?.length && msg.reasoning_content === undefined) {

@@ -11,6 +11,7 @@ exports.mapGeminiToGoogle = mapGeminiToGoogle;
 exports.mapGoogleToGemini = mapGoogleToGemini;
 exports.mapGoogleChunkToGemini = mapGoogleChunkToGemini;
 exports.getGoogleApiUrl = getGoogleApiUrl;
+const thoughtSignatureSanitizer_1 = require("../thoughtSignatureSanitizer");
 // ─── Request Translation (Passthrough) ────────────────────────────────────
 /**
  * Google AI Studio uses the same Gemini format — just pass through.
@@ -26,7 +27,7 @@ function mapGeminiToGoogle(geminiBody, _modelName) {
     delete body.sessionId;
     delete body.conversationId;
     delete body.labels;
-    return body;
+    return (0, thoughtSignatureSanitizer_1.sanitizeGoogleRequestObject)(body).value;
 }
 // ─── Response Translation (Passthrough) ───────────────────────────────────
 /**

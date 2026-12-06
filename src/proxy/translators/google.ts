@@ -7,6 +7,8 @@
  */
 
 
+import { sanitizeGoogleRequestObject } from '../thoughtSignatureSanitizer';
+
 // ─── Types ────────────────────────────────────────────────────────────────
 
 interface GeminiPart {
@@ -78,7 +80,7 @@ export function mapGeminiToGoogle(geminiBody: GeminiRequestBody, _modelName: str
   delete body.sessionId;
   delete body.conversationId;
   delete body.labels;
-  return body;
+  return sanitizeGoogleRequestObject(body).value;
 }
 
 // ─── Response Translation (Passthrough) ───────────────────────────────────

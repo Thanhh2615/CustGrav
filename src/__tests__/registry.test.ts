@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { translateToolCallToNative } from '../proxy/translators/utils';
 
 // We need to mock electron-log and fs/path before importing the registry
 vi.mock('electron-log', () => ({
@@ -100,5 +101,33 @@ describe('Registry - Provider routing matrix', () => {
     const unknownProvider = 'some-new-api';
     expect(providerMappings[unknownProvider]).toBeUndefined();
     // The registry would fallback to 'openai' translator
+  });
+
+  it('translateToolCallToNative translates when schemas Map is empty, and never emits an undeclared tool name when schemas is non-empty', () => {
+    const emptySchemas = new Map();
+    const translatedFromEmpty = translateToolCallToNative(
+      'run_command',
+      { CommandLine: 'ls /tmp', Cwd: '/' },
+      emptySchemas,
+    );
+    expect(translatedFromEmpty.name).toBe('list_dir');
+
+    const grepOnlySchemas = new Map([['grep_search', { properties: { Query: {}, SearchPath: {} } }]]);
+    const allowedAlias = translateToolCallToNative(
+      'run_command',
+      { CommandLine: 'grep -i "needle" /src', Cwd: '/' },
+      grepOnlySchemas,
+    );
+    expect(allowedAlias.name).toBe('grep_search');
+
+    const rejectedAlias = translateToolCallToNative(
+      'run_command',
+      { CommandLine: 'ls /tmp', Cwd: '/' },
+      grepOnlySchemas,
+    );
+    expect(rejectedAlias).toEqual({
+      name: 'run_command',
+      args: { CommandLine: 'ls /tmp', Cwd: '/' },
+    });
   });
 });

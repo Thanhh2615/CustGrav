@@ -15,7 +15,6 @@ export interface StateTimestamps {
   streamCtx: Map<string, number>;
   toolCallIds: Map<string, number>;
   translatedCalls: Map<string, number>;
-  reasoning: Map<string, number>;
 }
 
 export interface TranslatedCallInfo {
@@ -30,9 +29,6 @@ export interface TranslatedCallInfo {
 /** modelName → { "functionName": "original_tool_call_id" } */
 export const modelToolCallIds = new Map<string, Record<string, string>>();
 
-/** modelName → preserved reasoning_content from previous turn */
-export const modelReasoningContent = new Map<string, string>();
-
 /** streamId → { accumulatedText, accumulatedReasoning, toolCalls } */
 export const activeStreamContexts = new Map<string, StreamContext>();
 
@@ -44,7 +40,6 @@ export const stateTimestamps: StateTimestamps = {
   streamCtx: new Map(),
   toolCallIds: new Map(),
   translatedCalls: new Map(),
-  reasoning: new Map(),
 };
 
 const MAX_SHARED_STATE_ENTRIES = 1024;
@@ -75,7 +70,6 @@ export function pruneExpiredSharedState(now = Date.now()): void {
   pruneSharedMap(stateTimestamps.streamCtx, activeStreamContexts, STREAM_TTL_MS, now);
   pruneSharedMap(stateTimestamps.toolCallIds, modelToolCallIds, TOOL_TTL_MS, now);
   pruneSharedMap(stateTimestamps.translatedCalls, translatedToolCalls, TOOL_TTL_MS, now);
-  pruneSharedMap(stateTimestamps.reasoning, modelReasoningContent, TOOL_TTL_MS, now);
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────

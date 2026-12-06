@@ -24,11 +24,9 @@ vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error:
 
 beforeEach(() => {
   shared.modelToolCallIds.clear();
-  shared.modelReasoningContent.clear();
   shared.activeStreamContexts.clear();
   shared.translatedToolCalls.clear();
   shared.stateTimestamps.toolCallIds.clear();
-  shared.stateTimestamps.reasoning.clear();
   shared.stateTimestamps.streamCtx.clear();
   shared.stateTimestamps.translatedCalls.clear();
 });

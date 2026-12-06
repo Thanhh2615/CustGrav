@@ -983,19 +983,19 @@ export function fixParamTypes(properties: Record<string, unknown> | undefined): 
  * Translates generic shell/terminal commands (run_command) into native Antigravity file tools.
  */
 export function translateToolCallToNative(name: string, args: ToolCallArgs, schemas?: ToolSchemas): TranslatedToolCall {
-  // With live declarations, preserve the requested tool and its semantics.
-  // Guessing an equivalent file tool can introduce undeclared names/arguments.
-  if (schemas) return { name, args: args as Record<string, unknown> };
+  // With live declarations, preserve the requested tool when it is explicitly declared.
+  if (schemas && schemas.has(name)) return { name, args: args as Record<string, unknown> };
   if (name !== 'run_command' || !args || !args.CommandLine) {
     return { name, args: args as Record<string, unknown> };
   }
 
+  const canTranslateTo = (targetName: string): boolean => !schemas || schemas.size === 0 || schemas.has(targetName);
   const cmd = args.CommandLine.trim();
   const cwd = args.Cwd || process.cwd();
 
   // 1. list_dir translation
   const isListDir = /^(ls|dir)(\s+[\w\-\/\.\*]+)*$/i.test(cmd);
-  if (isListDir) {
+  if (isListDir && canTranslateTo('list_dir')) {
     let dirPath = cwd;
     const isWindowsDir = /^dir\b/i.test(cmd);
     const tokens = cmd.split(/\s+/).slice(1);
@@ -1011,7 +1011,7 @@ export function translateToolCallToNative(name: string, args: ToolCallArgs, sche
 
   // 2. view_file translation
   const catMatch = /^(cat|type)\s+(["']?)(.*?)\2$/i.exec(cmd);
-  if (catMatch) {
+  if (catMatch && canTranslateTo('view_file')) {
     const filePath = catMatch[3].trim();
     const absPath = path.isAbsolute(filePath) ? filePath : path.resolve(cwd, filePath);
     log.info(`[Proxy] Translating run_command "${cmd}" to view_file on "${absPath}"`);
@@ -1020,7 +1020,7 @@ export function translateToolCallToNative(name: string, args: ToolCallArgs, sche
 
   // 2b. write_file translation (echo redirect)
   const echoRedirectMatch = /^(echo|printf)\s+(.+?)\s*(>>?)\s*(.+)$/i.exec(cmd);
-  if (echoRedirectMatch) {
+  if (echoRedirectMatch && canTranslateTo('write_file')) {
     const rawTarget = echoRedirectMatch[4].trim().replace(/^["']|["']$/g, '');
     if (!/[;&|<>]/.test(rawTarget)) {
       const content = echoRedirectMatch[2].replace(/^["']|["']$/g, '');
@@ -1034,7 +1034,7 @@ export function translateToolCallToNative(name: string, args: ToolCallArgs, sche
   }
 
   // 3. grep_search translation
-  if (cmd.toLowerCase().startsWith('grep') || cmd.toLowerCase().startsWith('findstr')) {
+  if ((cmd.toLowerCase().startsWith('grep') || cmd.toLowerCase().startsWith('findstr')) && canTranslateTo('grep_search')) {
     let query = '';
     let searchPath = cwd;
     const isFindstr = cmd.toLowerCase().startsWith('findstr');

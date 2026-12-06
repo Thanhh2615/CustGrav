@@ -11,6 +11,7 @@ import {
   isSyntheticThoughtSignature,
   sanitizeOutgoingGoogleRequestBody,
 } from '../proxy/thoughtSignatureSanitizer';
+import { mapGeminiToGoogle } from '../proxy/translators/google';
 import * as modelCatalog from '../proxy/modelCatalog';
 import * as modelCache from '../proxy/modelCache';
 import * as modelUtils from '../proxy/modelUtils';
@@ -299,6 +300,28 @@ describe('thoughtSignature sanitizer', () => {
     for (const value of ['', 'native-google-signature', null, 42, {}]) {
       expect(isSyntheticThoughtSignature(value)).toBe(false);
     }
+  });
+
+  it('mapGeminiToGoogle strips synthetic thoughtSignature on text parts and replaces it with placeholder on functionCall parts without mutating input', () => {
+    const input = {
+      contents: [
+        {
+          role: 'model',
+          parts: [
+            { text: 'hi', thoughtSignature: 'agym-sig-abc' },
+            { functionCall: { name: 'search', args: {} }, thoughtSignature: 'byom-sig-xyz' },
+            { text: 'authentic', thoughtSignature: 'native-google-real' },
+          ],
+        },
+      ],
+    };
+    const snapshot = structuredClone(input);
+    const mapped = mapGeminiToGoogle(input, 'gemini-2.5-pro');
+    const parts = mapped.contents?.[0]?.parts as Array<Record<string, unknown>>;
+    expect(parts[0].thoughtSignature).toBeUndefined();
+    expect(parts[1].thoughtSignature).toBe(PLACEHOLDER_THOUGHT_SIGNATURE);
+    expect(parts[2].thoughtSignature).toBe('native-google-real');
+    expect(input).toEqual(snapshot);
   });
 });
 

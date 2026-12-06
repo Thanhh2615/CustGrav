@@ -27,7 +27,8 @@ import {
   parseRetryAfter,
   trimContext,
 } from './requestOptions';
-import { activeStreamContexts, modelReasoningContent, modelToolCallIds, stateTimestamps } from './shared';
+import { activeStreamContexts, modelToolCallIds, stateTimestamps } from './shared';
+import { sanitizeGoogleRequestObject } from './thoughtSignatureSanitizer';
 import { collectToolSchemas } from './translators/utils';
 import { resolveResponsesItemDoneArguments } from './translators/openaiResponses';
 import { collectArtifactContext } from './artifactMetadata';
@@ -374,7 +375,6 @@ function asUpstreamError(error: unknown): UpstreamError {
 }
 function clearRequestState(key: string): void {
   activeStreamContexts.delete(key);
-  modelReasoningContent.delete(key);
   modelToolCallIds.delete(key);
   for (const timestamps of Object.values(stateTimestamps)) timestamps.delete(key);
   lastDeltaToolIndex.delete(key);
@@ -1186,6 +1186,9 @@ export async function runCustomModelRequest(
               );
               if (format === 'anthropic' && retriedWithoutAnthropicCacheControl) {
                 payload = stripAnthropicCacheControl(payload);
+              }
+              if (format === 'google') {
+                payload = sanitizeGoogleRequestObject(payload).value;
               }
               const target =
                 cloudCode || model.rawUrl

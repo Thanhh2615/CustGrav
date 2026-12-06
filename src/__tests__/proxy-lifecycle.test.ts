@@ -92,7 +92,6 @@ function fixture(fixed = true) {
       activeStreamContexts: new Map(),
       modelToolCallIds: new Map(),
       translatedToolCalls: new Map(),
-      modelReasoningContent: new Map(),
     },
     './proxy/modelUtils': {},
     './proxy/modelCache': {},

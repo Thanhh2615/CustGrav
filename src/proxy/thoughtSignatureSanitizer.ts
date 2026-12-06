@@ -25,6 +25,20 @@ function isJsonObject(value: unknown): value is JsonObject {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function hasSyntheticThoughtSignatureInNode(node: unknown): boolean {
+  if (Array.isArray(node)) {
+    return node.some((child) => hasSyntheticThoughtSignatureInNode(child));
+  }
+  if (!isJsonObject(node)) return false;
+  for (const key of SIGNATURE_KEYS) {
+    if (isSyntheticThoughtSignature(node[key])) return true;
+  }
+  for (const child of Object.values(node)) {
+    if (hasSyntheticThoughtSignatureInNode(child)) return true;
+  }
+  return false;
+}
+
 function sanitizeNode(node: unknown): boolean {
   if (Array.isArray(node)) {
     let modified = false;
@@ -36,9 +50,7 @@ function sanitizeNode(node: unknown): boolean {
   if (!isJsonObject(node)) return false;
 
   let modified = false;
-  const hasFunctionCall =
-    Object.prototype.hasOwnProperty.call(node, 'functionCall') ||
-    Object.prototype.hasOwnProperty.call(node, 'function_call');
+  const hasFunctionCall = node.functionCall != null || node.function_call != null;
   for (const key of SIGNATURE_KEYS) {
     if (!isSyntheticThoughtSignature(node[key])) continue;
     if (hasFunctionCall) node[key] = PLACEHOLDER_THOUGHT_SIGNATURE;
@@ -49,6 +61,14 @@ function sanitizeNode(node: unknown): boolean {
     if (sanitizeNode(child)) modified = true;
   }
   return modified;
+}
+
+export function sanitizeGoogleRequestObject<T>(value: T): { value: T; modified: boolean } {
+  if (!value || typeof value !== 'object') return { value, modified: false };
+  if (!hasSyntheticThoughtSignatureInNode(value)) return { value, modified: false };
+  const cloned = structuredClone(value);
+  const modified = sanitizeNode(cloned);
+  return modified ? { value: cloned, modified: true } : { value, modified: false };
 }
 
 export function sanitizeOutgoingGoogleRequestBody(

@@ -4,7 +4,7 @@
  * Extracted from proxy.js to decouple translators from main orchestration.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.stateTimestamps = exports.translatedToolCalls = exports.activeStreamContexts = exports.modelReasoningContent = exports.modelToolCallIds = void 0;
+exports.stateTimestamps = exports.translatedToolCalls = exports.activeStreamContexts = exports.modelToolCallIds = void 0;
 exports.pruneExpiredSharedState = pruneExpiredSharedState;
 exports.touchStateTimestamp = touchStateTimestamp;
 exports.startCleanupInterval = startCleanupInterval;
@@ -16,8 +16,6 @@ exports.clearOfficialQuota = clearOfficialQuota;
 // ─── State ────────────────────────────────────────────────────────────────
 /** modelName → { "functionName": "original_tool_call_id" } */
 exports.modelToolCallIds = new Map();
-/** modelName → preserved reasoning_content from previous turn */
-exports.modelReasoningContent = new Map();
 /** streamId → { accumulatedText, accumulatedReasoning, toolCalls } */
 exports.activeStreamContexts = new Map();
 /** toolCallId → { originalName, translatedName, cmd, cwd } */
@@ -27,7 +25,6 @@ exports.stateTimestamps = {
     streamCtx: new Map(),
     toolCallIds: new Map(),
     translatedCalls: new Map(),
-    reasoning: new Map(),
 };
 const MAX_SHARED_STATE_ENTRIES = 1024;
 const STREAM_TTL_MS = 600000;
@@ -57,7 +54,6 @@ function pruneExpiredSharedState(now = Date.now()) {
     pruneSharedMap(exports.stateTimestamps.streamCtx, exports.activeStreamContexts, STREAM_TTL_MS, now);
     pruneSharedMap(exports.stateTimestamps.toolCallIds, exports.modelToolCallIds, TOOL_TTL_MS, now);
     pruneSharedMap(exports.stateTimestamps.translatedCalls, exports.translatedToolCalls, TOOL_TTL_MS, now);
-    pruneSharedMap(exports.stateTimestamps.reasoning, exports.modelReasoningContent, TOOL_TTL_MS, now);
 }
 // ─── Helpers ──────────────────────────────────────────────────────────────
 function touchStateTimestamp(map, key) {

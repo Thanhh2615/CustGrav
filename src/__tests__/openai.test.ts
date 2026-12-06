@@ -43,11 +43,9 @@ const toolArgumentCases: Array<{
 // Reset shared state before each test
 beforeEach(() => {
   shared.modelToolCallIds.clear();
-  shared.modelReasoningContent.clear();
   shared.activeStreamContexts.clear();
   shared.translatedToolCalls.clear();
   shared.stateTimestamps.toolCallIds.clear();
-  shared.stateTimestamps.reasoning.clear();
   shared.stateTimestamps.streamCtx.clear();
   shared.stateTimestamps.translatedCalls.clear();
 });
@@ -328,7 +326,6 @@ describe('mapGeminiToOpenAI', () => {
       tools: [{ functionDeclarations: [{ name: 'inspect_file' }, { name: 'verify_result' }] }],
     };
     const original = structuredClone(body);
-    shared.modelReasoningContent.set('other-conversation', 'Unrelated reasoning must not be replayed.');
     const result = mapGeminiToOpenAI(body, 'reasoning-provider', 'this-conversation');
     const assistants = result.messages.filter((message) => message.role === 'assistant');
     expect(assistants.map((message) => message.reasoning_content)).toEqual([
@@ -917,14 +914,15 @@ describe('mapOpenAIChunkToGemini', () => {
       id: 'stream_dsml',
       choices: [{ delta: { content: dsmlText }, index: 0 }],
     };
-    expect(mapOpenAIChunkToGemini(chunk, 'deepseek-v4', 'stream_dsml', new Map())?.content.parts).toEqual([
+    const schemas = new Map<string, unknown>([['run_command', { properties: { CommandLine: {} } }]]);
+    expect(mapOpenAIChunkToGemini(chunk, 'deepseek-v4', 'stream_dsml', schemas)?.content.parts).toEqual([
       { text: 'Result:\n' },
     ]);
     const result = mapOpenAIChunkToGemini(
       { id: 'stream_dsml', choices: [{ delta: {}, finish_reason: 'stop' }] },
       'deepseek-v4',
       'stream_dsml',
-      new Map(),
+      schemas,
     );
     expect(result?.finishReason).toBe('STOP');
     expect(result?.content.parts).toEqual([{ functionCall: { name: 'run_command', args: { CommandLine: 'ls' } } }]);

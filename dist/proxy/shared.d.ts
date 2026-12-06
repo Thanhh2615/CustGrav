@@ -15,7 +15,6 @@ export interface StateTimestamps {
     streamCtx: Map<string, number>;
     toolCallIds: Map<string, number>;
     translatedCalls: Map<string, number>;
-    reasoning: Map<string, number>;
 }
 export interface TranslatedCallInfo {
     originalName: string;
@@ -25,8 +24,6 @@ export interface TranslatedCallInfo {
 }
 /** modelName → { "functionName": "original_tool_call_id" } */
 export declare const modelToolCallIds: Map<string, Record<string, string>>;
-/** modelName → preserved reasoning_content from previous turn */
-export declare const modelReasoningContent: Map<string, string>;
 /** streamId → { accumulatedText, accumulatedReasoning, toolCalls } */
 export declare const activeStreamContexts: Map<string, StreamContext>;
 /** toolCallId → { originalName, translatedName, cmd, cwd } */

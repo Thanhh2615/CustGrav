@@ -1796,7 +1796,6 @@ function handleRequest(req, res) {
                 activeStreamContexts: shared_1.activeStreamContexts?.size ?? 0,
                 modelToolCallIds: shared_1.modelToolCallIds?.size ?? 0,
                 translatedToolCalls: shared_1.translatedToolCalls?.size ?? 0,
-                modelReasoningContent: shared_1.modelReasoningContent?.size ?? 0,
             },
             timestamp: new Date().toISOString(),
         }));

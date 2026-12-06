@@ -129,7 +129,6 @@ export interface ProxyStartOptions {
 // Shared cross-turn state
 import {
   modelToolCallIds,
-  modelReasoningContent,
   activeStreamContexts,
   translatedToolCalls,
   startCleanupInterval,
@@ -2024,7 +2023,6 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
           activeStreamContexts: activeStreamContexts?.size ?? 0,
           modelToolCallIds: modelToolCallIds?.size ?? 0,
           translatedToolCalls: translatedToolCalls?.size ?? 0,
-          modelReasoningContent: modelReasoningContent?.size ?? 0,
         },
         timestamp: new Date().toISOString(),
       }),

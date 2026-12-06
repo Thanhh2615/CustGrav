@@ -59,6 +59,7 @@ const registry = __importStar(require("./registry"));
 const circuitBreaker_1 = require("./circuitBreaker");
 const requestOptions_1 = require("./requestOptions");
 const shared_1 = require("./shared");
+const thoughtSignatureSanitizer_1 = require("./thoughtSignatureSanitizer");
 const utils_1 = require("./translators/utils");
 const openaiResponses_1 = require("./translators/openaiResponses");
 const artifactMetadata_1 = require("./artifactMetadata");
@@ -395,7 +396,6 @@ function asUpstreamError(error) {
 }
 function clearRequestState(key) {
     shared_1.activeStreamContexts.delete(key);
-    shared_1.modelReasoningContent.delete(key);
     shared_1.modelToolCallIds.delete(key);
     for (const timestamps of Object.values(shared_1.stateTimestamps))
         timestamps.delete(key);
@@ -1105,6 +1105,9 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             payload = (0, requestOptions_1.applyRequestOptions)(registry.translateRequest(model.provider, body, externalName, format, stateKey, retriedWithoutAnthropicCacheControl ? { skipCacheControl: true } : undefined), effectiveBudgetModel, format, isStream, compactionEffort, { includeStreamUsage: shouldInjectStreamUsage, promptCacheKey: derivedPromptCacheKey });
                             if (format === 'anthropic' && retriedWithoutAnthropicCacheControl) {
                                 payload = stripAnthropicCacheControl(payload);
+                            }
+                            if (format === 'google') {
+                                payload = (0, thoughtSignatureSanitizer_1.sanitizeGoogleRequestObject)(payload).value;
                             }
                             const target = cloudCode || model.rawUrl
                                 ? model.apiUrl
