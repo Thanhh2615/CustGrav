@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
+import { resolveApiFormat } from '../providers';
 import type { GeminiBody } from './requestOptions';
+import { isSyntheticThoughtSignature, PLACEHOLDER_THOUGHT_SIGNATURE } from './thoughtSignatureSanitizer';
 
 export interface ReasoningReplayModel {
   name: string;
@@ -14,8 +16,23 @@ export interface ReasoningReplayModel {
 
 type JsonObject = Record<string, unknown>;
 type EncryptedReasoningItem = Record<string, unknown>;
+
+export type SignedThoughtReplayPart =
+  | { text: string; thought: true; thoughtSignature: string }
+  | { thought: true; redactedThinking: string };
+
+export interface SignedThoughtAccumulator {
+  parts: SignedThoughtReplayPart[];
+  pendingThinking: string;
+  pendingSignature: string;
+  pendingBytes: number;
+  bytes: number;
+  overflow: boolean;
+}
+
 interface Entry {
   reasoning: string | null;
+  signedParts?: SignedThoughtReplayPart[] | null;
   recordedAt: number;
   encryptedItems?: EncryptedReasoningItem[];
   size: number;
@@ -43,10 +60,193 @@ const TTL = 30 * 60_000;
 const MAX_ENTRIES = 256;
 const MAX_ENTRY_CHARACTERS = 256 * 1024;
 const MAX_TOTAL_CHARACTERS = 4 * 1024 * 1024;
-const object = (value: unknown): JsonObject | undefined =>
-  value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonObject) : undefined;
+const MAX_CALLS_PER_TURN = 128;
+const MAX_SIGNED_PARTS = 256;
+
+function isRecord(value: unknown): value is JsonObject {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+const object = (value: unknown): JsonObject | undefined => (isRecord(value) ? value : undefined);
 const identifier = (value: unknown): string | undefined =>
   typeof value === 'string' && value.length > 0 && value.length <= 256 && value.trim() === value ? value : undefined;
+
+function isAnthropicReplayModel(model: ReasoningReplayModel): boolean {
+  if (model.apiFormat) return model.apiFormat === 'anthropic';
+  return resolveApiFormat(model.provider) === 'anthropic';
+}
+
+function isValidAnthropicThoughtSignature(signature: unknown): signature is string {
+  if (typeof signature !== 'string') return false;
+  const trimmed = signature.trim();
+  if (!trimmed) return false;
+  if (trimmed === PLACEHOLDER_THOUGHT_SIGNATURE) return false;
+  return !isSyntheticThoughtSignature(trimmed);
+}
+
+function utf8ByteLength(value: string): number {
+  return Buffer.byteLength(value, 'utf8');
+}
+
+function signedPartByteLength(part: SignedThoughtReplayPart): number {
+  if ('redactedThinking' in part) return utf8ByteLength(part.redactedThinking);
+  return utf8ByteLength(part.text) + utf8ByteLength(part.thoughtSignature);
+}
+
+function signedPartsByteLength(parts: readonly SignedThoughtReplayPart[] | null | undefined): number {
+  if (!parts || parts.length === 0) return 0;
+  let total = 0;
+  for (const part of parts) total += signedPartByteLength(part);
+  return total;
+}
+
+function signedPartsEqual(
+  left: readonly SignedThoughtReplayPart[],
+  right: readonly SignedThoughtReplayPart[],
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    const a = left[i];
+    const b = right[i];
+    if ('redactedThinking' in a || 'redactedThinking' in b) {
+      if (!('redactedThinking' in a && 'redactedThinking' in b) || a.redactedThinking !== b.redactedThinking) {
+        return false;
+      }
+    } else if (a.text !== b.text || a.thoughtSignature !== b.thoughtSignature) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function cloneSignedParts(parts: readonly SignedThoughtReplayPart[]): SignedThoughtReplayPart[] {
+  return parts.map((part) => ({ ...part }));
+}
+
+function markAccumulatorOverflow(acc: SignedThoughtAccumulator): void {
+  acc.overflow = true;
+  acc.parts.length = 0;
+  acc.pendingThinking = '';
+  acc.pendingSignature = '';
+  acc.pendingBytes = 0;
+  acc.bytes = 0;
+}
+
+function flushSignedThoughtRun(acc: SignedThoughtAccumulator): void {
+  if (acc.overflow) return;
+  if (acc.pendingSignature) {
+    const committedBytes = utf8ByteLength(acc.pendingThinking) + utf8ByteLength(acc.pendingSignature);
+    if (acc.parts.length >= MAX_SIGNED_PARTS || acc.bytes + committedBytes > MAX_ENTRY_CHARACTERS) {
+      markAccumulatorOverflow(acc);
+      return;
+    }
+    acc.parts.push({
+      text: acc.pendingThinking,
+      thought: true,
+      thoughtSignature: acc.pendingSignature,
+    });
+    acc.bytes += committedBytes;
+  }
+  acc.pendingThinking = '';
+  acc.pendingSignature = '';
+  acc.pendingBytes = 0;
+}
+
+export function createSignedThoughtAccumulator(): SignedThoughtAccumulator {
+  return {
+    parts: [],
+    pendingThinking: '',
+    pendingSignature: '',
+    pendingBytes: 0,
+    bytes: 0,
+    overflow: false,
+  };
+}
+
+export function observeSignedThoughtPart(acc: SignedThoughtAccumulator, value: unknown): void {
+  if (acc.overflow) return;
+  if (!isRecord(value) || !value.thought) {
+    flushSignedThoughtRun(acc);
+    return;
+  }
+  if (typeof value.redactedThinking === 'string' && value.redactedThinking) {
+    flushSignedThoughtRun(acc);
+    if (acc.overflow) return;
+    const redactedBytes = utf8ByteLength(value.redactedThinking);
+    if (acc.parts.length >= MAX_SIGNED_PARTS || acc.bytes + redactedBytes > MAX_ENTRY_CHARACTERS) {
+      markAccumulatorOverflow(acc);
+      return;
+    }
+    acc.parts.push({ thought: true, redactedThinking: value.redactedThinking });
+    acc.bytes += redactedBytes;
+    return;
+  }
+  const partText = typeof value.text === 'string' ? value.text : '';
+  const rawSignature = typeof value.thoughtSignature === 'string' ? value.thoughtSignature : '';
+  const hasRawSignature = rawSignature.trim().length > 0;
+  const validSignature = isValidAnthropicThoughtSignature(rawSignature) ? rawSignature : '';
+  if (acc.pendingSignature) {
+    flushSignedThoughtRun(acc);
+    if (acc.overflow) return;
+  }
+  if (hasRawSignature && !validSignature) {
+    acc.pendingThinking = '';
+    acc.pendingSignature = '';
+    acc.pendingBytes = 0;
+    return;
+  }
+  if (validSignature && partText.length > 0 && acc.pendingThinking.length > 0) {
+    acc.pendingThinking = '';
+    acc.pendingBytes = 0;
+  }
+  const deltaBytes = utf8ByteLength(partText) + (validSignature ? utf8ByteLength(validSignature) : 0);
+  if (acc.bytes + acc.pendingBytes + deltaBytes > MAX_ENTRY_CHARACTERS) {
+    markAccumulatorOverflow(acc);
+    return;
+  }
+  acc.pendingThinking += partText;
+  acc.pendingBytes += deltaBytes;
+  if (validSignature) {
+    acc.pendingSignature = validSignature;
+  }
+}
+
+export function finalizeSignedThoughtAccumulator(acc: SignedThoughtAccumulator): SignedThoughtReplayPart[] | null {
+  flushSignedThoughtRun(acc);
+  if (acc.overflow) return null;
+  return cloneSignedParts(acc.parts);
+}
+
+function extractSignedThoughtParts(parts: readonly unknown[]): {
+  parts: SignedThoughtReplayPart[];
+  size: number;
+  overflow: boolean;
+} {
+  const acc = createSignedThoughtAccumulator();
+  for (const value of parts) {
+    if (acc.overflow) break;
+    observeSignedThoughtPart(acc, value);
+  }
+  flushSignedThoughtRun(acc);
+  return { parts: acc.parts, size: acc.bytes, overflow: acc.overflow };
+}
+
+function shouldRestoreAnthropicSignedParts(
+  clientParts: readonly unknown[],
+  cachedParts: readonly SignedThoughtReplayPart[],
+): boolean {
+  const existing = extractSignedThoughtParts(clientParts);
+  if (existing.overflow) return false;
+  if (existing.parts.length === 0) return true;
+  if (signedPartsEqual(existing.parts, cachedParts)) return false;
+  const existingHasRedacted = existing.parts.some((part) => 'redactedThinking' in part);
+  const cachedHasRedacted = cachedParts.some((part) => 'redactedThinking' in part);
+  if (!existingHasRedacted && cachedHasRedacted) {
+    const cachedSignedOnly = cachedParts.filter((part) => 'thoughtSignature' in part);
+    return signedPartsEqual(existing.parts, cachedSignedOnly);
+  }
+  return false;
+}
 
 /** Canonical JSON fingerprints do not depend on object-property insertion order. */
 function canonical(value: unknown): string {
@@ -115,7 +315,7 @@ function callGroup(parts: readonly unknown[]): string | undefined {
     const call = object(part.functionCall);
     const id = identifier(call?.id),
       name = identifier(call?.name);
-    if (!id || !name || ids.has(id) || calls.length >= 256) return undefined;
+    if (!id || !name || ids.has(id) || calls.length >= MAX_CALLS_PER_TURN) return undefined;
     ids.add(id);
     calls.push({ id, name, args: call?.args ?? {} });
   }
@@ -160,6 +360,46 @@ export class ReasoningReplayCache {
     this.characters = 0;
   }
 
+  private evictIfNeeded(): void {
+    while (this.entries.size > MAX_ENTRIES || this.characters > MAX_TOTAL_CHARACTERS) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.remove(oldestKey);
+    }
+  }
+
+  private recordAnthropic(key: string, parts: readonly unknown[], reusedHistoryGroup: boolean): void {
+    const extracted = reusedHistoryGroup
+      ? { parts: [], size: 0, overflow: false }
+      : extractSignedThoughtParts(parts);
+    const candidateSigned = extracted.overflow || extracted.parts.length === 0 ? null : extracted.parts;
+    const existing = this.entries.get(key);
+    if (existing) {
+      if (
+        existing.signedParts !== null &&
+        (candidateSigned === null || !existing.signedParts || !signedPartsEqual(existing.signedParts, candidateSigned))
+      ) {
+        existing.signedParts = null;
+      }
+      existing.reasoning = null;
+      const size = signedPartsByteLength(existing.signedParts) + encryptedItemSize(existing.encryptedItems);
+      this.characters += size - existing.size;
+      existing.size = size;
+      this.refresh(key);
+      this.evictIfNeeded();
+      return;
+    }
+    const size = candidateSigned ? extracted.size : 0;
+    this.entries.set(key, {
+      reasoning: null,
+      signedParts: candidateSigned,
+      recordedAt: this.now(),
+      size,
+    });
+    this.characters += size;
+    this.evictIfNeeded();
+  }
+
   /** Call only after successful completion, with all mapped thought/tool-call parts. */
   record(
     body: GeminiBody,
@@ -172,9 +412,16 @@ export class ReasoningReplayCache {
     if (!modelScope) return;
     const group = callGroup(parts);
     if (!group) return;
-    const reusedHistoryGroup = body.contents?.some(
-      (content) => content.role === 'model' && Array.isArray(content.parts) && callGroup(content.parts) === group,
+    const reusedHistoryGroup = Boolean(
+      body.contents?.some(
+        (content) => content.role === 'model' && Array.isArray(content.parts) && callGroup(content.parts) === group,
+      ),
     );
+    const key = `${modelScope}:${group}`;
+    if (isAnthropicReplayModel(model)) {
+      this.recordAnthropic(key, parts, reusedHistoryGroup);
+      return;
+    }
     let reasoning = '';
     let overflow = false;
     for (const value of reusedHistoryGroup ? [] : parts) {
@@ -193,7 +440,6 @@ export class ReasoningReplayCache {
       encrypted = undefined;
       encryptedSize = 0;
     }
-    const key = `${modelScope}:${group}`;
     const existing = this.entries.get(key);
     if (existing) {
       if ((overflow || existing.reasoning !== reasoning) && existing.reasoning !== null) {
@@ -212,6 +458,7 @@ export class ReasoningReplayCache {
       this.characters += size - existing.size;
       existing.size = size;
       this.refresh(key);
+      this.evictIfNeeded();
       return;
     }
     // Empty turns, oversized observations, and groups already present in history block later reuse,
@@ -225,9 +472,7 @@ export class ReasoningReplayCache {
       size,
     });
     this.characters += size;
-    while (this.entries.size > MAX_ENTRIES || this.characters > MAX_TOTAL_CHARACTERS) {
-      this.remove(this.entries.keys().next().value!);
-    }
+    this.evictIfNeeded();
   }
 
   /** Recover before context budgeting; return a copy only when a history item changes. */
@@ -235,13 +480,23 @@ export class ReasoningReplayCache {
     this.prune();
     const modelScope = scope(body, model);
     if (!modelScope || !Array.isArray(body.contents)) return body;
+    const anthropic = isAnthropicReplayModel(model);
     let changed = false;
     const contents = body.contents.map((content) => {
-      if (content.role !== 'model' || !Array.isArray(content.parts) || content.parts.some((part) => part.thought))
-        return content;
+      if (content.role !== 'model' || !Array.isArray(content.parts)) return content;
+      if (!anthropic && content.parts.some((part) => part.thought)) return content;
       const group = callGroup(content.parts);
       if (!group) return content;
       const key = `${modelScope}:${group}`;
+      if (anthropic) {
+        const signedParts = this.entries.get(key)?.signedParts;
+        if (!signedParts?.length) return content;
+        if (!shouldRestoreAnthropicSignedParts(content.parts, signedParts)) return content;
+        this.refresh(key);
+        changed = true;
+        const nonThoughtParts = content.parts.filter((part) => !part.thought);
+        return { ...content, parts: [...cloneSignedParts(signedParts), ...nonThoughtParts] };
+      }
       const reasoning = this.entries.get(key)?.reasoning;
       if (!reasoning) return content;
       this.refresh(key);

@@ -2838,4 +2838,561 @@ describe('customRequest parity: RPC errors, decompression, lifecycle, and header
       expect(ttlOnlyCalls).toEqual(['extended-cache-ttl-2025-04-11', undefined]);
     });
   });
+
+  describe('B5: Anthropic signed thinking and redacted_thinking replay runtime', () => {
+    function readAssistantMessageContent(payload: unknown, index = 1): unknown {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
+      const messages = Reflect.get(payload, 'messages');
+      if (!Array.isArray(messages)) return undefined;
+      const entry: unknown = messages[index];
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return undefined;
+      return Reflect.get(entry, 'content');
+    }
+
+    function sendAnthropicSseToolTurn(
+      res: http.ServerResponse,
+      toolId: string,
+      signatureParts: readonly [string, string],
+      redactedData: string,
+    ): void {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const writeEvent = (eventName: string, data: Record<string, unknown>) => {
+        res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+      };
+      writeEvent('message_start', {
+        type: 'message_start',
+        message: {
+          id: `msg_${toolId}`,
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-sonnet-4-6',
+          content: [],
+          usage: { input_tokens: 20, output_tokens: 1 },
+        },
+      });
+      writeEvent('content_block_start', {
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'thinking', thinking: '' },
+      });
+      writeEvent('content_block_delta', {
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'thinking_delta', thinking: 'First part. ' },
+      });
+      writeEvent('content_block_delta', {
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'thinking_delta', thinking: 'Second part.' },
+      });
+      writeEvent('content_block_delta', {
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'signature_delta', signature: signatureParts[0] },
+      });
+      writeEvent('content_block_delta', {
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'signature_delta', signature: signatureParts[1] },
+      });
+      writeEvent('content_block_stop', { type: 'content_block_stop', index: 0 });
+      writeEvent('content_block_start', {
+        type: 'content_block_start',
+        index: 1,
+        content_block: { type: 'redacted_thinking', data: redactedData },
+      });
+      writeEvent('content_block_stop', { type: 'content_block_stop', index: 1 });
+      writeEvent('content_block_start', {
+        type: 'content_block_start',
+        index: 2,
+        content_block: { type: 'text', text: 'Checking file.' },
+      });
+      writeEvent('content_block_stop', { type: 'content_block_stop', index: 2 });
+      writeEvent('content_block_start', {
+        type: 'content_block_start',
+        index: 3,
+        content_block: { type: 'tool_use', id: toolId, name: 'view_file', input: {} },
+      });
+      writeEvent('content_block_delta', {
+        type: 'content_block_delta',
+        index: 3,
+        delta: { type: 'input_json_delta', partial_json: '{"path":"/a.ts"}' },
+      });
+      writeEvent('content_block_stop', { type: 'content_block_stop', index: 3 });
+      writeEvent('message_delta', {
+        type: 'message_delta',
+        delta: { stop_reason: 'tool_use' },
+        usage: { output_tokens: 18 },
+      });
+      writeEvent('message_stop', { type: 'message_stop' });
+      res.end();
+    }
+
+    function sendAnthropicTextDone(res: http.ServerResponse, stream: boolean, text = 'done'): void {
+      if (stream) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write(
+          `event: content_block_start\ndata: ${JSON.stringify({
+            type: 'content_block_start',
+            index: 0,
+            content_block: { type: 'text', text },
+          })}\n\n`,
+        );
+        res.write(
+          `event: message_delta\ndata: ${JSON.stringify({
+            type: 'message_delta',
+            delta: { stop_reason: 'end_turn' },
+            usage: { output_tokens: 5 },
+          })}\n\n`,
+        );
+        res.write(`event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          id: 'msg_done',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-sonnet-4-6',
+          content: [{ type: 'text', text }],
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 10, output_tokens: 5 },
+        }),
+      );
+    }
+
+    async function invokeProxy(targetModel: CustomModel, reqBody: GeminiBody, stream: boolean): Promise<Response> {
+      const url = await serve((_req, res) => {
+        void runCustomModelRequest(res, targetModel, reqBody, stream, [targetModel], false);
+      });
+      return fetch(url);
+    }
+
+    it('records and restores split SSE signed thinking + redacted_thinking across turns without duplicating intact parts or leaking scopes', async () => {
+      const seenPayloads: unknown[] = [];
+      let callCount = 0;
+      const upstream = await serve(async (req, res) => {
+        seenPayloads.push(await body(req));
+        callCount += 1;
+        if (callCount === 1) {
+          sendAnthropicSseToolTurn(res, 'toolu_stream_1', ['sig_part_1_', 'part_2'], 'opaque-stream-blob');
+          return;
+        }
+        sendAnthropicTextDone(res, true);
+      });
+
+      const anthModel = model(`${upstream}/v1/messages`, {
+        provider: 'anthropic',
+        apiFormat: 'anthropic',
+        externalModelName: 'claude-sonnet-4-6',
+        supportsThinking: true,
+      });
+      const convId = 'b5-stream-conv-a';
+
+      const turn1 = await invokeProxy(
+        anthModel,
+        {
+          conversationId: convId,
+          contents: [{ role: 'user', parts: [{ text: 'Read /a.ts' }] }],
+        },
+        true,
+      );
+      expect(turn1.status).toBe(200);
+      await turn1.text();
+
+      const omittedHistory = (id: string): GeminiBody => ({
+        conversationId: id,
+        contents: [
+          { role: 'user', parts: [{ text: 'Read /a.ts' }] },
+          {
+            role: 'model',
+            parts: [
+              { text: 'Checking file.' },
+              { functionCall: { id: 'toolu_stream_1', name: 'view_file', args: { path: '/a.ts' } } },
+            ],
+          },
+          {
+            role: 'user',
+            parts: [{ functionResponse: { id: 'toolu_stream_1', name: 'view_file', response: { ok: true } } }],
+          },
+        ],
+      });
+
+      // Same conversation + provider + model with omitted thoughts -> restores exact signed + redacted blocks in order.
+      const turn2 = await invokeProxy(anthModel, omittedHistory(convId), true);
+      expect(turn2.status).toBe(200);
+      await turn2.text();
+      expect(readAssistantMessageContent(seenPayloads[1])).toEqual([
+        { type: 'thinking', thinking: 'First part. Second part.', signature: 'sig_part_1_part_2' },
+        { type: 'redacted_thinking', data: 'opaque-stream-blob' },
+        { type: 'text', text: 'Checking file.' },
+        { type: 'tool_use', id: 'toolu_stream_1', name: 'view_file', input: { path: '/a.ts' } },
+      ]);
+
+      // Client already kept intact signed + redacted parts -> zero duplication.
+      const intactTurn = await invokeProxy(
+        anthModel,
+        {
+          conversationId: convId,
+          contents: [
+            { role: 'user', parts: [{ text: 'Read /a.ts' }] },
+            {
+              role: 'model',
+              parts: [
+                { text: 'First part. Second part.', thought: true, thoughtSignature: 'sig_part_1_part_2' },
+                { thought: true, redactedThinking: 'opaque-stream-blob' },
+                { text: 'Checking file.' },
+                { functionCall: { id: 'toolu_stream_1', name: 'view_file', args: { path: '/a.ts' } } },
+              ],
+            },
+            {
+              role: 'user',
+              parts: [{ functionResponse: { id: 'toolu_stream_1', name: 'view_file', response: { ok: true } } }],
+            },
+          ],
+        },
+        true,
+      );
+      expect(intactTurn.status).toBe(200);
+      await intactTurn.text();
+      expect(readAssistantMessageContent(seenPayloads[2])).toEqual([
+        { type: 'thinking', thinking: 'First part. Second part.', signature: 'sig_part_1_part_2' },
+        { type: 'redacted_thinking', data: 'opaque-stream-blob' },
+        { type: 'text', text: 'Checking file.' },
+        { type: 'tool_use', id: 'toolu_stream_1', name: 'view_file', input: { path: '/a.ts' } },
+      ]);
+
+      // Different conversation must NOT leak cached thoughts.
+      const otherConv = await invokeProxy(anthModel, omittedHistory('b5-stream-conv-other'), true);
+      expect(otherConv.status).toBe(200);
+      await otherConv.text();
+      expect(readAssistantMessageContent(seenPayloads[3])).toEqual([
+        { type: 'text', text: 'Checking file.' },
+        { type: 'tool_use', id: 'toolu_stream_1', name: 'view_file', input: { path: '/a.ts' } },
+      ]);
+
+      // Different model/provider must NOT leak cached thoughts.
+      const otherModel = { ...anthModel, externalModelName: 'claude-opus-4-6' };
+      const otherModelRes = await invokeProxy(otherModel, omittedHistory(convId), true);
+      expect(otherModelRes.status).toBe(200);
+      await otherModelRes.text();
+      expect(readAssistantMessageContent(seenPayloads[4])).toEqual([
+        { type: 'text', text: 'Checking file.' },
+        { type: 'tool_use', id: 'toolu_stream_1', name: 'view_file', input: { path: '/a.ts' } },
+      ]);
+    });
+
+    it('records and restores signed thinking + redacted_thinking for non-streaming JSON and SSE-coalesced responses', async () => {
+      const seenPayloads: unknown[] = [];
+      let mode: 'json' | 'sse' | 'done' = 'json';
+      const upstream = await serve(async (req, res) => {
+        seenPayloads.push(await body(req));
+        if (mode === 'json') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              id: 'msg_json_1',
+              type: 'message',
+              role: 'assistant',
+              model: 'claude-sonnet-4-6',
+              content: [
+                { type: 'thinking', thinking: 'Non-stream plan', signature: 'sig_json_1' },
+                { type: 'redacted_thinking', data: 'opaque-json-blob' },
+                { type: 'tool_use', id: 'toolu_json_1', name: 'view_file', input: { path: '/b.ts' } },
+              ],
+              stop_reason: 'tool_use',
+              usage: { input_tokens: 15, output_tokens: 12 },
+            }),
+          );
+          return;
+        }
+        if (mode === 'sse') {
+          sendAnthropicSseToolTurn(res, 'toolu_coalesced_1', ['sig_coal_', 'end'], 'opaque-coal-blob');
+          return;
+        }
+        sendAnthropicTextDone(res, false);
+      });
+
+      const anthModel = model(`${upstream}/v1/messages`, {
+        provider: 'anthropic',
+        apiFormat: 'anthropic',
+        externalModelName: 'claude-sonnet-4-6',
+        supportsThinking: true,
+      });
+      const convId = 'b5-nonstream-conv';
+
+      // Non-streaming JSON turn 1 -> turn 2
+      expect(
+        (
+          await invokeProxy(
+            anthModel,
+            { conversationId: convId, contents: [{ role: 'user', parts: [{ text: 'Read /b.ts' }] }] },
+            false,
+          )
+        ).status,
+      ).toBe(200);
+      mode = 'done';
+      const jsonTurn2 = await invokeProxy(
+        anthModel,
+        {
+          conversationId: convId,
+          contents: [
+            { role: 'user', parts: [{ text: 'Read /b.ts' }] },
+            {
+              role: 'model',
+              parts: [{ functionCall: { id: 'toolu_json_1', name: 'view_file', args: { path: '/b.ts' } } }],
+            },
+            {
+              role: 'user',
+              parts: [{ functionResponse: { id: 'toolu_json_1', name: 'view_file', response: { ok: true } } }],
+            },
+          ],
+        },
+        false,
+      );
+      expect(jsonTurn2.status).toBe(200);
+      expect(readAssistantMessageContent(seenPayloads[1])).toEqual([
+        { type: 'thinking', thinking: 'Non-stream plan', signature: 'sig_json_1' },
+        { type: 'redacted_thinking', data: 'opaque-json-blob' },
+        { type: 'tool_use', id: 'toolu_json_1', name: 'view_file', input: { path: '/b.ts' } },
+      ]);
+
+      // Non-streaming caller receiving SSE upstream (streamPipeline coalesced path)
+      mode = 'sse';
+      expect(
+        (
+          await invokeProxy(
+            anthModel,
+            { conversationId: convId, contents: [{ role: 'user', parts: [{ text: 'Read /a.ts' }] }] },
+            false,
+          )
+        ).status,
+      ).toBe(200);
+      mode = 'done';
+      const coalescedTurn2 = await invokeProxy(
+        anthModel,
+        {
+          conversationId: convId,
+          contents: [
+            { role: 'user', parts: [{ text: 'Read /a.ts' }] },
+            {
+              role: 'model',
+              parts: [
+                { text: 'Checking file.' },
+                { functionCall: { id: 'toolu_coalesced_1', name: 'view_file', args: { path: '/a.ts' } } },
+              ],
+            },
+            {
+              role: 'user',
+              parts: [{ functionResponse: { id: 'toolu_coalesced_1', name: 'view_file', response: { ok: true } } }],
+            },
+          ],
+        },
+        false,
+      );
+      expect(coalescedTurn2.status).toBe(200);
+      expect(readAssistantMessageContent(seenPayloads[3])).toEqual([
+        { type: 'thinking', thinking: 'First part. Second part.', signature: 'sig_coal_end' },
+        { type: 'redacted_thinking', data: 'opaque-coal-blob' },
+        { type: 'text', text: 'Checking file.' },
+        { type: 'tool_use', id: 'toolu_coalesced_1', name: 'view_file', input: { path: '/a.ts' } },
+      ]);
+    });
+
+    it('drops unsigned inline <think> and oversized (> 256 KB) signatures without crashing, and preserves pre-header inline SSE error retry', async () => {
+      const seenPayloads: unknown[] = [];
+      let step = 0;
+      const upstream = await serve(async (req, res) => {
+        seenPayloads.push(await body(req));
+        step += 1;
+        if (step === 1) {
+          // Unsigned inline <think> fallback alongside tool_use
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              id: 'msg_unsigned',
+              type: 'message',
+              role: 'assistant',
+              model: 'claude-sonnet-4-6',
+              content: [
+                { type: 'text', text: '<think>unsigned scratchpad</think>Calling tool.' },
+                { type: 'tool_use', id: 'toolu_unsigned', name: 'view_file', input: { path: '/u.ts' } },
+              ],
+              stop_reason: 'tool_use',
+              usage: { input_tokens: 10, output_tokens: 8 },
+            }),
+          );
+          return;
+        }
+        if (step === 2) {
+          sendAnthropicTextDone(res, false);
+          return;
+        }
+        if (step === 3) {
+          // Oversized thoughtSignature > 256 KB
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              id: 'msg_oversized',
+              type: 'message',
+              role: 'assistant',
+              model: 'claude-sonnet-4-6',
+              content: [
+                { type: 'thinking', thinking: 'small', signature: 's'.repeat(256 * 1024 + 1) },
+                { type: 'tool_use', id: 'toolu_over', name: 'view_file', input: { path: '/o.ts' } },
+              ],
+              stop_reason: 'tool_use',
+              usage: { input_tokens: 10, output_tokens: 8 },
+            }),
+          );
+          return;
+        }
+        if (step === 4) {
+          sendAnthropicTextDone(res, false);
+          return;
+        }
+        if (step === 5) {
+          // Pre-header inline SSE error (must retry cleanly via streamPipeline L403-410)
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.write(
+            'event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}\n\n',
+          );
+          res.end();
+          return;
+        }
+        if (step === 6) {
+          sendAnthropicSseToolTurn(res, 'toolu_retry_ok', ['sig_retry_', 'ok'], 'opaque-retry-blob');
+          return;
+        }
+        sendAnthropicTextDone(res, true);
+      });
+
+      const anthModel = model(`${upstream}/v1/messages`, {
+        provider: 'anthropic',
+        apiFormat: 'anthropic',
+        externalModelName: 'claude-sonnet-4-6',
+        supportsThinking: true,
+        maxRetries: 1,
+      });
+      const convId = 'b5-guard-conv';
+
+      // Unsigned inline <think> must NOT be replayed as fake signed block.
+      expect(
+        (
+          await invokeProxy(
+            anthModel,
+            { conversationId: convId, contents: [{ role: 'user', parts: [{ text: 'u' }] }] },
+            false,
+          )
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await invokeProxy(
+            anthModel,
+            {
+              conversationId: convId,
+              contents: [
+                { role: 'user', parts: [{ text: 'u' }] },
+                {
+                  role: 'model',
+                  parts: [
+                    { text: 'Calling tool.' },
+                    { functionCall: { id: 'toolu_unsigned', name: 'view_file', args: { path: '/u.ts' } } },
+                  ],
+                },
+                {
+                  role: 'user',
+                  parts: [{ functionResponse: { id: 'toolu_unsigned', name: 'view_file', response: { ok: true } } }],
+                },
+              ],
+            },
+            false,
+          )
+        ).status,
+      ).toBe(200);
+      expect(readAssistantMessageContent(seenPayloads[1])).toEqual([
+        { type: 'text', text: 'Calling tool.' },
+        { type: 'tool_use', id: 'toolu_unsigned', name: 'view_file', input: { path: '/u.ts' } },
+      ]);
+
+      // Oversized signature (> 256 KB) succeeds HTTP 200 to caller and is dropped from cache.
+      expect(
+        (
+          await invokeProxy(
+            anthModel,
+            { conversationId: convId, contents: [{ role: 'user', parts: [{ text: 'o' }] }] },
+            false,
+          )
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await invokeProxy(
+            anthModel,
+            {
+              conversationId: convId,
+              contents: [
+                { role: 'user', parts: [{ text: 'o' }] },
+                {
+                  role: 'model',
+                  parts: [{ functionCall: { id: 'toolu_over', name: 'view_file', args: { path: '/o.ts' } } }],
+                },
+                {
+                  role: 'user',
+                  parts: [{ functionResponse: { id: 'toolu_over', name: 'view_file', response: { ok: true } } }],
+                },
+              ],
+            },
+            false,
+          )
+        ).status,
+      ).toBe(200);
+      expect(readAssistantMessageContent(seenPayloads[3])).toEqual([
+        { type: 'tool_use', id: 'toolu_over', name: 'view_file', input: { path: '/o.ts' } },
+      ]);
+
+      // Pre-header inline SSE error retries automatically and caches the winning attempt's signed parts.
+      const retryTurn1 = await invokeProxy(
+        anthModel,
+        { conversationId: convId, contents: [{ role: 'user', parts: [{ text: 'retry' }] }] },
+        true,
+      );
+      expect(retryTurn1.status).toBe(200);
+      await retryTurn1.text();
+      expect(step).toBe(6);
+
+      const retryTurn2 = await invokeProxy(
+        anthModel,
+        {
+          conversationId: convId,
+          contents: [
+            { role: 'user', parts: [{ text: 'retry' }] },
+            {
+              role: 'model',
+              parts: [
+                { text: 'Checking file.' },
+                { functionCall: { id: 'toolu_retry_ok', name: 'view_file', args: { path: '/a.ts' } } },
+              ],
+            },
+            {
+              role: 'user',
+              parts: [{ functionResponse: { id: 'toolu_retry_ok', name: 'view_file', response: { ok: true } } }],
+            },
+          ],
+        },
+        true,
+      );
+      expect(retryTurn2.status).toBe(200);
+      await retryTurn2.text();
+      expect(readAssistantMessageContent(seenPayloads[6])).toEqual([
+        { type: 'thinking', thinking: 'First part. Second part.', signature: 'sig_retry_ok' },
+        { type: 'redacted_thinking', data: 'opaque-retry-blob' },
+        { type: 'text', text: 'Checking file.' },
+        { type: 'tool_use', id: 'toolu_retry_ok', name: 'view_file', input: { path: '/a.ts' } },
+      ]);
+    });
+  });
 });

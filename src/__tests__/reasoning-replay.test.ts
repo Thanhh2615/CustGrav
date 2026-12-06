@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ReasoningReplayCache, type ReasoningReplayModel } from '../proxy/reasoningReplay';
 import type { GeminiBody } from '../proxy/requestOptions';
+import { mapGeminiToAnthropic } from '../proxy/translators/anthropic';
 
 const model: ReasoningReplayModel = {
   name: 'models/reasoning',
@@ -256,5 +257,435 @@ describe('LRU eviction and encrypted Responses reasoning', () => {
     cache.record(body(identity), model, [thought(), call()], encrypted);
     expect(cache.restoreEncryptedItems(history([call()], identity), model)).toEqual(encrypted);
     expect(cache.restoreEncryptedItems(history([call()], identity), { ...model, name: 'models/other' })).toBeUndefined();
+  });
+});
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function toAnthropicTranslatorInput(value: GeminiBody): Parameters<typeof mapGeminiToAnthropic>[0] {
+  const contents = (value.contents ?? []).map((item) => {
+    const parts: NonNullable<NonNullable<Parameters<typeof mapGeminiToAnthropic>[0]['contents']>[number]['parts']> = [];
+    for (const part of item.parts ?? []) {
+      const mapped: (typeof parts)[number] = {};
+      if (typeof part.text === 'string') mapped.text = part.text;
+      if (typeof part.thought === 'boolean') mapped.thought = part.thought;
+      if (typeof part.thoughtSignature === 'string') mapped.thoughtSignature = part.thoughtSignature;
+      if (typeof part.redactedThinking === 'string') mapped.redactedThinking = part.redactedThinking;
+      if (isPlainRecord(part.functionCall) && typeof part.functionCall.name === 'string') {
+        mapped.functionCall = {
+          name: part.functionCall.name,
+          args: isPlainRecord(part.functionCall.args) ? part.functionCall.args : {},
+          ...(typeof part.functionCall.id === 'string' ? { id: part.functionCall.id } : {}),
+        };
+      }
+      if (isPlainRecord(part.functionResponse) && typeof part.functionResponse.name === 'string') {
+        mapped.functionResponse = {
+          name: part.functionResponse.name,
+          response: part.functionResponse.response,
+          ...(typeof part.functionResponse.id === 'string' ? { id: part.functionResponse.id } : {}),
+        };
+      }
+      parts.push(mapped);
+    }
+    return { ...(item.role ? { role: item.role } : {}), parts };
+  });
+  return { contents };
+}
+
+describe('Anthropic signed thinking and redacted_thinking replay (B5)', () => {
+  const anthropicModel: ReasoningReplayModel = {
+    name: 'models/claude-sonnet',
+    provider: 'anthropic',
+    apiFormat: 'anthropic',
+    apiUrl: 'https://api.anthropic.com/v1/messages',
+    externalModelName: 'claude-sonnet-4-6',
+    apiKey: 'anthropic-fixture-key',
+  };
+
+  const toolHistoryWithResult = (
+    modelParts: Record<string, unknown>[],
+    identity: Record<string, unknown> = { labels: { cascade_id: 'anth-conv-1' } },
+  ): GeminiBody => ({
+    ...identity,
+    contents: [
+      { role: 'user', parts: [{ text: 'Inspect fixture.' }] },
+      { role: 'model', parts: modelParts },
+      {
+        role: 'user',
+        parts: [{ functionResponse: { id: 'toolu_1', name: 'view_file', response: { content: 'ok' } } }],
+      },
+    ],
+  });
+
+  it('merges split streaming thinking chunks + thoughtSignature + redactedThinking in exact order and translates via mapGeminiToAnthropic', () => {
+    const cache = new ReasoningReplayCache();
+    const conv = { labels: { cascade_id: 'anth-conv-1' } };
+    const toolCall = call('toolu_1', 'view_file', { path: '/fixture.ts' });
+    cache.record(body(conv), anthropicModel, [
+      { text: 'Step 1. ', thought: true },
+      { text: 'Step 2.', thought: true },
+      { text: '', thought: true, thoughtSignature: 'EqoBCgIYAhIM_sig_block_1' },
+      { thought: true, redactedThinking: 'opaque_redacted_payload_1' },
+      { text: 'Step 3.', thought: true },
+      { text: '', thought: true, thoughtSignature: 'EqoBCgIYAhIM_sig_block_2' },
+      { text: 'Checking fixture now.' },
+      toolCall,
+    ]);
+
+    const nextTurn = toolHistoryWithResult([{ text: 'Checking fixture now.' }, toolCall], conv);
+    const snapshot = structuredClone(nextTurn);
+    const restored = cache.restore(nextTurn, anthropicModel);
+
+    expect(nextTurn).toEqual(snapshot);
+    expect(restored).not.toBe(nextTurn);
+    expect(restored.contents?.[1]?.parts).toEqual([
+      { text: 'Step 1. Step 2.', thought: true, thoughtSignature: 'EqoBCgIYAhIM_sig_block_1' },
+      { thought: true, redactedThinking: 'opaque_redacted_payload_1' },
+      { text: 'Step 3.', thought: true, thoughtSignature: 'EqoBCgIYAhIM_sig_block_2' },
+      { text: 'Checking fixture now.' },
+      toolCall,
+    ]);
+
+    // Mutating returned parts must not corrupt cached entry.
+    const firstPart = restored.contents?.[1]?.parts?.[0];
+    if (firstPart) firstPart.thoughtSignature = 'mutated';
+    const restoredAgain = cache.restore(nextTurn, anthropicModel);
+    expect(restoredAgain.contents?.[1]?.parts?.[0]).toEqual({
+      text: 'Step 1. Step 2.',
+      thought: true,
+      thoughtSignature: 'EqoBCgIYAhIM_sig_block_1',
+    });
+
+    const translated = mapGeminiToAnthropic(toAnthropicTranslatorInput(restoredAgain), 'claude-sonnet-4-6');
+    expect(translated.messages[1]).toEqual({
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: 'Step 1. Step 2.', signature: 'EqoBCgIYAhIM_sig_block_1' },
+        { type: 'redacted_thinking', data: 'opaque_redacted_payload_1' },
+        { type: 'thinking', thinking: 'Step 3.', signature: 'EqoBCgIYAhIM_sig_block_2' },
+        { type: 'text', text: 'Checking fixture now.' },
+        { type: 'tool_use', id: 'toolu_1', name: 'view_file', input: { path: '/fixture.ts' } },
+      ],
+    });
+  });
+
+  it('restores non-streaming combined signed thinking, empty signed thinking, and redacted-only turns (including omitted apiFormat)', () => {
+    const cache = new ReasoningReplayCache();
+    const implicitAnthropic: ReasoningReplayModel = {
+      name: 'models/claude-implicit',
+      provider: 'anthropic',
+      apiUrl: 'https://api.anthropic.com/v1/messages',
+      externalModelName: 'claude-sonnet-4-6',
+      apiKey: 'anthropic-fixture-key',
+    };
+    const conv = { conversationId: 'anth-nonstream' };
+
+    cache.record(body(conv), implicitAnthropic, [
+      { text: 'Full reasoning', thought: true, thoughtSignature: 'sig_combined' },
+      call('toolu_a', 'view_file', { path: '/a' }),
+    ]);
+    cache.record(body(conv), implicitAnthropic, [
+      { text: '', thought: true, thoughtSignature: 'sig_empty_text' },
+      call('toolu_b', 'view_file', { path: '/b' }),
+    ]);
+    cache.record(body(conv), implicitAnthropic, [
+      { thought: true, redactedThinking: 'opaque_only' },
+      call('toolu_c', 'view_file', { path: '/c' }),
+    ]);
+
+    expect(cache.restore(history([call('toolu_a', 'view_file', { path: '/a' })], conv), implicitAnthropic).contents?.[1]?.parts).toEqual([
+      { text: 'Full reasoning', thought: true, thoughtSignature: 'sig_combined' },
+      call('toolu_a', 'view_file', { path: '/a' }),
+    ]);
+    expect(cache.restore(history([call('toolu_b', 'view_file', { path: '/b' })], conv), implicitAnthropic).contents?.[1]?.parts).toEqual([
+      { text: '', thought: true, thoughtSignature: 'sig_empty_text' },
+      call('toolu_b', 'view_file', { path: '/b' }),
+    ]);
+    expect(cache.restore(history([call('toolu_c', 'view_file', { path: '/c' })], conv), implicitAnthropic).contents?.[1]?.parts).toEqual([
+      { thought: true, redactedThinking: 'opaque_only' },
+      call('toolu_c', 'view_file', { path: '/c' }),
+    ]);
+  });
+
+  it('does not duplicate intact signed/redacted thoughts, restores stripped signature or dropped redactedThinking cleanly', () => {
+    const cache = new ReasoningReplayCache();
+    const conv = { labels: { cascade_id: 'anth-dedup' } };
+    const toolCall = call('toolu_1', 'view_file', { path: '/a' });
+    cache.record(body(conv), anthropicModel, [
+      { text: 'Verified plan', thought: true, thoughtSignature: 'sig_valid_1' },
+      { thought: true, redactedThinking: 'opaque_1' },
+      toolCall,
+    ]);
+
+    // Client kept both intact -> exact same reference, no duplication.
+    const intact = toolHistoryWithResult(
+      [
+        { text: 'Verified plan', thought: true, thoughtSignature: 'sig_valid_1' },
+        { thought: true, redactedThinking: 'opaque_1' },
+        toolCall,
+      ],
+      conv,
+    );
+    expect(cache.restore(intact, anthropicModel)).toBe(intact);
+
+    // Client kept split signed thinking + redacted intact -> exact same reference, no duplication.
+    const intactSplit = toolHistoryWithResult(
+      [
+        { text: 'Verified ', thought: true },
+        { text: 'plan', thought: true },
+        { text: '', thought: true, thoughtSignature: 'sig_valid_1' },
+        { thought: true, redactedThinking: 'opaque_1' },
+        toolCall,
+      ],
+      conv,
+    );
+    expect(cache.restore(intactSplit, anthropicModel)).toBe(intactSplit);
+
+    // Client kept signed thinking but protobuf dropped redactedThinking -> restore both in order without duplicating signed thinking.
+    const missingRedacted = toolHistoryWithResult(
+      [{ text: 'Verified plan', thought: true, thoughtSignature: 'sig_valid_1' }, toolCall],
+      conv,
+    );
+    expect(cache.restore(missingRedacted, anthropicModel).contents?.[1]?.parts).toEqual([
+      { text: 'Verified plan', thought: true, thoughtSignature: 'sig_valid_1' },
+      { thought: true, redactedThinking: 'opaque_1' },
+      toolCall,
+    ]);
+
+    // Client kept visible thought text but stripped signature -> replace unsigned part without duplication.
+    const strippedSig = toolHistoryWithResult([{ text: 'Verified plan', thought: true }, toolCall], conv);
+    expect(cache.restore(strippedSig, anthropicModel).contents?.[1]?.parts).toEqual([
+      { text: 'Verified plan', thought: true, thoughtSignature: 'sig_valid_1' },
+      { thought: true, redactedThinking: 'opaque_1' },
+      toolCall,
+    ]);
+
+    // Client carries a distinct explicit valid signature -> leave untouched.
+    const distinctSig = toolHistoryWithResult(
+      [{ text: 'Other plan', thought: true, thoughtSignature: 'sig_distinct' }, toolCall],
+      conv,
+    );
+    expect(cache.restore(distinctSig, anthropicModel)).toBe(distinctSig);
+  });
+
+  it('never records or restores unsigned inline <think>, placeholder, or synthetic thought signatures', () => {
+    const cache = new ReasoningReplayCache();
+    const conv = { labels: { cascade_id: 'anth-unsigned' } };
+    const encodedSynthetic = Buffer.from('agym-sig-encoded', 'utf8').toString('base64');
+
+    const rejectedCases: Array<{ id: string; parts: Record<string, unknown>[] }> = [
+      { id: 'u1', parts: [{ text: 'inline <think> fallback', thought: true }] },
+      { id: 'u2', parts: [{ text: 'placeholder', thought: true, thoughtSignature: 'skip_thought_signature_validator' }] },
+      { id: 'u3', parts: [{ text: 'synthetic-agym', thought: true, thoughtSignature: 'agym-sig-1234' }] },
+      { id: 'u4', parts: [{ text: 'synthetic-byom', thought: true, thoughtSignature: 'byom-sig-1234' }] },
+      { id: 'u5', parts: [{ text: 'synthetic-thought', thought: true, thoughtSignature: 'thought_sig_1234' }] },
+      { id: 'u6', parts: [{ text: 'synthetic-b64', thought: true, thoughtSignature: encodedSynthetic }] },
+      { id: 'u7', parts: [{ text: 'blank-sig', thought: true, thoughtSignature: '   ' }] },
+    ];
+
+    for (const entry of rejectedCases) {
+      const tc = call(entry.id, 'view_file', { path: '/x' });
+      cache.record(body(conv), anthropicModel, [...entry.parts, tc]);
+      const req = history([tc], conv);
+      expect(cache.restore(req, anthropicModel)).toBe(req);
+    }
+
+    // Unsigned thought separated by visible text must not attach to a later empty-text signed block.
+    const separatedCall = call('u8', 'view_file', { path: '/sep' });
+    cache.record(body(conv), anthropicModel, [
+      { text: 'orphan unsigned', thought: true },
+      { text: 'visible reply' },
+      { text: '', thought: true, thoughtSignature: 'sig_after_text' },
+      separatedCall,
+    ]);
+    expect(cache.restore(history([separatedCall], conv), anthropicModel).contents?.[1]?.parts).toEqual([
+      { text: '', thought: true, thoughtSignature: 'sig_after_text' },
+      separatedCall,
+    ]);
+
+    // Unsigned thought before a self-contained signed part must not merge into it.
+    const selfContainedCall = call('u9', 'view_file', { path: '/self' });
+    cache.record(body(conv), anthropicModel, [
+      { text: 'orphan unsigned', thought: true },
+      { text: 'real signed', thought: true, thoughtSignature: 'sig_real' },
+      selfContainedCall,
+    ]);
+    expect(cache.restore(history([selfContainedCall], conv), anthropicModel).contents?.[1]?.parts).toEqual([
+      { text: 'real signed', thought: true, thoughtSignature: 'sig_real' },
+      selfContainedCall,
+    ]);
+  });
+
+  it('isolates Anthropic signed parts strictly by conversation, provider, model, and credentials', () => {
+    const cache = new ReasoningReplayCache();
+    const convA = { labels: { cascade_id: 'anth-conv-a' } };
+    const convB = { labels: { cascade_id: 'anth-conv-b' } };
+    const tc = call('toolu_iso', 'view_file', { path: '/secret' });
+    cache.record(body(convA), anthropicModel, [
+      { text: 'Private chain', thought: true, thoughtSignature: 'sig_private' },
+      { thought: true, redactedThinking: 'opaque_private' },
+      tc,
+    ]);
+
+    expect(cache.restore(history([tc], convA), anthropicModel).contents?.[1]?.parts).toHaveLength(3);
+
+    const otherConvReq = history([tc], convB);
+    expect(cache.restore(otherConvReq, anthropicModel)).toBe(otherConvReq);
+
+    const scopeChanges: Partial<ReasoningReplayModel>[] = [
+      { name: 'models/other-claude' },
+      { provider: 'openrouter' },
+      { apiUrl: 'https://other-gateway.test/v1/messages' },
+      { externalModelName: 'claude-opus-4-6' },
+      { apiKey: 'different-key' },
+      { customHeaders: { 'x-tenant': 'b' } },
+      { apiFormat: 'openai' },
+      { rawUrl: true },
+    ];
+    for (const change of scopeChanges) {
+      const req = history([tc], convA);
+      expect(cache.restore(req, { ...anthropicModel, ...change })).toBe(req);
+    }
+  });
+
+  it('tombstones conflicting Anthropic call-group reuse and blocks call groups already in history', () => {
+    const cache = new ReasoningReplayCache();
+    const conv = { labels: { cascade_id: 'anth-conflict' } };
+    const tc = call('toolu_dup', 'view_file', { path: '/dup' });
+
+    cache.record(body(conv), anthropicModel, [
+      { text: 'Plan A', thought: true, thoughtSignature: 'sig_a' },
+      tc,
+    ]);
+    // Identical re-observation keeps entry valid.
+    cache.record(body(conv), anthropicModel, [
+      { text: 'Plan A', thought: true, thoughtSignature: 'sig_a' },
+      tc,
+    ]);
+    expect(cache.restore(history([tc], conv), anthropicModel).contents?.[1]?.parts).toHaveLength(2);
+
+    // Conflicting signature tombstones entry permanently until expiry.
+    cache.record(body(conv), anthropicModel, [
+      { text: 'Plan A', thought: true, thoughtSignature: 'sig_b' },
+      tc,
+    ]);
+    cache.record(body(conv), anthropicModel, [
+      { text: 'Plan A', thought: true, thoughtSignature: 'sig_a' },
+      tc,
+    ]);
+    const req = history([tc], conv);
+    expect(cache.restore(req, anthropicModel)).toBe(req);
+
+    // Unsigned turn followed by signed turn with same call group stays tombstoned.
+    const tc2 = call('toolu_unsigned_first', 'view_file', { path: '/u' });
+    cache.record(body(conv), anthropicModel, [{ text: 'unsigned', thought: true }, tc2]);
+    cache.record(body(conv), anthropicModel, [
+      { text: 'signed', thought: true, thoughtSignature: 'sig_late' },
+      tc2,
+    ]);
+    const req2 = history([tc2], conv);
+    expect(cache.restore(req2, anthropicModel)).toBe(req2);
+
+    // Group already present in history must not be cached.
+    const tc3 = call('toolu_in_history', 'view_file', { path: '/h' });
+    cache.record(history([tc3], conv), anthropicModel, [
+      { text: 'signed', thought: true, thoughtSignature: 'sig_hist' },
+      tc3,
+    ]);
+    const req3 = history([tc3], conv);
+    expect(cache.restore(req3, anthropicModel)).toBe(req3);
+  });
+
+  it('enforces the 256 KB per-turn bound across text + thoughtSignature + redactedThinking, total 4 MB cap, and 128 calls/turn', () => {
+    const cache = new ReasoningReplayCache();
+    const conv = { labels: { cascade_id: 'anth-bounds' } };
+    const limit = 256 * 1024;
+
+    // 1. Oversized thoughtSignature (> 256 KB) rejected & tombstoned.
+    const bigSigCall = call('toolu_big_sig', 'view_file', { path: '/1' });
+    cache.record(body(conv), anthropicModel, [
+      { text: '', thought: true, thoughtSignature: 's'.repeat(limit + 1) },
+      bigSigCall,
+    ]);
+    expect(cache.restore(history([bigSigCall], conv), anthropicModel).contents?.[1]?.parts).toEqual([bigSigCall]);
+    cache.record(body(conv), anthropicModel, [
+      { text: 'small', thought: true, thoughtSignature: 'sig_small' },
+      bigSigCall,
+    ]);
+    expect(cache.restore(history([bigSigCall], conv), anthropicModel).contents?.[1]?.parts).toEqual([bigSigCall]);
+
+    // 2. Oversized redactedThinking (> 256 KB) rejected & tombstoned.
+    const bigRedactedCall = call('toolu_big_red', 'view_file', { path: '/2' });
+    cache.record(body(conv), anthropicModel, [
+      { thought: true, redactedThinking: 'r'.repeat(limit + 1) },
+      bigRedactedCall,
+    ]);
+    expect(cache.restore(history([bigRedactedCall], conv), anthropicModel).contents?.[1]?.parts).toEqual([
+      bigRedactedCall,
+    ]);
+
+    // 3. Combined text + thoughtSignature + redactedThinking exceeding 256 KB drops ENTIRE turn (no partial replay).
+    const combinedCall = call('toolu_combined_over', 'view_file', { path: '/3' });
+    cache.record(body(conv), anthropicModel, [
+      { text: 't'.repeat(100 * 1024), thought: true, thoughtSignature: 's'.repeat(100 * 1024) },
+      { thought: true, redactedThinking: 'r'.repeat(56 * 1024 + 1) },
+      combinedCall,
+    ]);
+    expect(cache.restore(history([combinedCall], conv), anthropicModel).contents?.[1]?.parts).toEqual([combinedCall]);
+
+    // 4. Multi-byte UTF-8 thinking text exceeding 256 KB bytes is rejected.
+    const utf8Call = call('toolu_utf8_over', 'view_file', { path: '/4' });
+    cache.record(body(conv), anthropicModel, [
+      { text: 'é'.repeat(128 * 1024), thought: true, thoughtSignature: 'sig_1' },
+      utf8Call,
+    ]);
+    expect(cache.restore(history([utf8Call], conv), anthropicModel).contents?.[1]?.parts).toEqual([utf8Call]);
+
+    // 5. Overflowing an existing valid entry overwrites it with a tombstone.
+    const reuseCall = call('toolu_reuse_over', 'view_file', { path: '/5' });
+    cache.record(body(conv), anthropicModel, [
+      { text: 'valid', thought: true, thoughtSignature: 'sig_ok' },
+      reuseCall,
+    ]);
+    expect(cache.restore(history([reuseCall], conv), anthropicModel).contents?.[1]?.parts).toHaveLength(2);
+    cache.record(body(conv), anthropicModel, [
+      { thought: true, redactedThinking: 'r'.repeat(limit + 1) },
+      reuseCall,
+    ]);
+    expect(cache.restore(history([reuseCall], conv), anthropicModel).contents?.[1]?.parts).toEqual([reuseCall]);
+
+    // 6. Exact 256 KB fits and counts toward 4 MB global LRU memory cap (17 x 256 KB evicts entry 0).
+    cache.clear();
+    for (let i = 0; i < 17; i++) {
+      cache.record(body(conv), anthropicModel, [
+        { text: 't'.repeat(128 * 1024), thought: true, thoughtSignature: 's'.repeat(64 * 1024) },
+        { thought: true, redactedThinking: 'r'.repeat(64 * 1024) },
+        call(`toolu_lru_${i}`, 'view_file', { idx: i }),
+      ]);
+    }
+    expect(cache.restore(history([call('toolu_lru_0', 'view_file', { idx: 0 })], conv), anthropicModel).contents?.[1]?.parts).toEqual([
+      call('toolu_lru_0', 'view_file', { idx: 0 }),
+    ]);
+    expect(cache.restore(history([call('toolu_lru_16', 'view_file', { idx: 16 })], conv), anthropicModel).contents?.[1]?.parts).toHaveLength(
+      3,
+    );
+
+    // 7. Call group bounded to <= 128 calls per turn.
+    const maxCalls = Array.from({ length: 128 }, (_, i) => call(`c_${i}`, 'view_file', { i }));
+    cache.record(body(conv), anthropicModel, [
+      { text: 'ok', thought: true, thoughtSignature: 'sig_128' },
+      ...maxCalls,
+    ]);
+    expect(cache.restore(history(maxCalls, conv), anthropicModel).contents?.[1]?.parts).toHaveLength(129);
+
+    const tooManyCalls = Array.from({ length: 129 }, (_, i) => call(`m_${i}`, 'view_file', { i }));
+    cache.record(body(conv), anthropicModel, [
+      { text: 'too-many', thought: true, thoughtSignature: 'sig_129' },
+      ...tooManyCalls,
+    ]);
+    const tooManyReq = history(tooManyCalls, conv);
+    expect(cache.restore(tooManyReq, anthropicModel)).toBe(tooManyReq);
   });
 });

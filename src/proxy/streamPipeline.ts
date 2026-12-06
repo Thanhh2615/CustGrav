@@ -344,6 +344,8 @@ export async function consumeSseUpstream(params: StreamPipelineParams): Promise<
           Boolean(prev.thought) === Boolean(part.thought) &&
           !prev.thoughtSignature &&
           !part.thoughtSignature &&
+          !prev.redactedThinking &&
+          !part.redactedThinking &&
           !prev.functionCall &&
           !part.functionCall &&
           !prev.inlineData &&
@@ -577,7 +579,7 @@ export async function consumeSseUpstream(params: StreamPipelineParams): Promise<
   const routed = subagentRouting.rewriteResponse(assembled, routingContext, resolveSubagent) as {
     candidates?: unknown[];
   };
-  if (format === 'openai' || format === 'openai-responses') {
+  if (format === 'openai' || format === 'openai-responses' || format === 'anthropic') {
     for (const item of routed.candidates || []) observeReplayCandidate(item);
   }
   res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -724,7 +726,7 @@ export async function consumeJsonUpstream(params: StreamPipelineParams): Promise
     const routed = subagentRouting.rewriteResponse(enriched, routingContext, resolveSubagent) as {
       candidates?: unknown[];
     };
-    if (format === 'openai' || format === 'openai-responses') {
+    if (format === 'openai' || format === 'openai-responses' || format === 'anthropic') {
       for (const candidate of routed.candidates || []) observeReplayCandidate(candidate);
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });

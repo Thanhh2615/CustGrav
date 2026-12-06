@@ -32,7 +32,13 @@ import { detectModelCapabilities, hasActiveReasoningEffort } from './modelUtils'
 import { subagentRouting, SubagentRoutingError, type SubagentRoutingContext } from './subagentRouting';
 import { resolveConfiguredSubagentModel } from './subagentModels';
 import { isGoogleQuotaFailure } from './googlePoolFailover';
-import { reasoningReplayCache } from './reasoningReplay';
+import {
+  createSignedThoughtAccumulator,
+  finalizeSignedThoughtAccumulator,
+  observeSignedThoughtPart,
+  reasoningReplayCache,
+  type SignedThoughtAccumulator,
+} from './reasoningReplay';
 import type { StreamResponseMetadata } from './usageMetadata';
 import { ToolArgumentValidationError, clearDeltaToolIndex } from './toolValidation';
 import {
@@ -812,15 +818,42 @@ export async function runCustomModelRequest(
   let fallbackUsed = false;
   const subagentRouted = Boolean(prepared.modelName);
 
-  const observeReplayCandidate = (
-    candidate: unknown,
-    state: { reasoning: string; calls: unknown[]; overflow: boolean },
-  ) => {
-    const parts = (candidate as { content?: { parts?: Record<string, unknown>[] } })?.content?.parts;
-    for (const part of parts || []) {
+  interface ReplayObservationState {
+    reasoning: string;
+    anthropic: SignedThoughtAccumulator;
+    calls: unknown[];
+    overflow: boolean;
+  }
+
+  const supportsReasoningReplay = (fmt: ApiFormat): boolean =>
+    fmt === 'openai' || fmt === 'openai-responses' || fmt === 'anthropic';
+
+  const extractReplayParts = (candidate: unknown): readonly unknown[] => {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return [];
+    const content: unknown = Reflect.get(candidate, 'content');
+    if (!content || typeof content !== 'object' || Array.isArray(content)) return [];
+    const parts: unknown = Reflect.get(content, 'parts');
+    return Array.isArray(parts) ? parts : [];
+  };
+
+  const observeReplayCandidate = (candidate: unknown, state: ReplayObservationState, fmt: ApiFormat) => {
+    for (const rawPart of extractReplayParts(candidate)) {
       if (state.overflow) break;
-      if (part.thought === true && typeof part.text === 'string') state.reasoning += part.text;
-      if (part.functionCall) state.calls.push(part);
+      const part = rawPart && typeof rawPart === 'object' && !Array.isArray(rawPart) ? rawPart : undefined;
+      if (fmt === 'anthropic') {
+        observeSignedThoughtPart(state.anthropic, rawPart);
+        if (part && Reflect.get(part, 'functionCall')) state.calls.push(part);
+        if (state.anthropic.overflow || state.calls.length > 128) {
+          state.overflow = true;
+          state.anthropic = createSignedThoughtAccumulator();
+          state.calls.length = 0;
+        }
+        continue;
+      }
+      if (!part) continue;
+      const text: unknown = Reflect.get(part, 'text');
+      if (Reflect.get(part, 'thought') === true && typeof text === 'string') state.reasoning += text;
+      if (Reflect.get(part, 'functionCall')) state.calls.push(part);
       if (state.reasoning.length > 256 * 1024 || state.calls.length > 128) {
         state.overflow = true;
         state.reasoning = '';
@@ -869,7 +902,12 @@ export async function runCustomModelRequest(
 
         for (let iter = 0; iter < maxIterations; iter++) {
           const stateKey = randomUUID();
-          const replayState = { reasoning: '', calls: [] as unknown[], overflow: false };
+          const replayState: ReplayObservationState = {
+            reasoning: '',
+            anthropic: createSignedThoughtAccumulator(),
+            calls: [],
+            overflow: false,
+          };
           let replayEncryptedItems: Record<string, unknown>[] | undefined;
           const writeCandidate = (
             candidate: unknown,
@@ -878,8 +916,9 @@ export async function runCustomModelRequest(
             if (signal.aborted || res.destroyed) throw new Error('Cancelled');
             prepared.context.modelName = effectiveModel.name;
             const routed = subagentRouting.rewriteCandidate(candidate, prepared.context, resolveSubagent);
-            if (currentFormat === 'openai' || currentFormat === 'openai-responses')
-              observeReplayCandidate(routed, replayState);
+            if (supportsReasoningReplay(currentFormat)) {
+              observeReplayCandidate(routed, replayState, currentFormat);
+            }
             const candidateObj =
               routed && typeof routed === 'object' && !Array.isArray(routed)
                 ? { ...(routed as Record<string, unknown>) }
@@ -1018,10 +1057,9 @@ export async function runCustomModelRequest(
 
               // The IDE can omit thought parts when replaying completed tool calls.
               // Recover only this conversation/provider's matching turn before budgeting.
-              let history =
-                format === 'openai' || format === 'openai-responses'
-                  ? reasoningReplayCache.restore(originalBody, model)
-                  : originalBody;
+              let history = supportsReasoningReplay(format)
+                ? reasoningReplayCache.restore(originalBody, model)
+                : originalBody;
               if (format === 'openai-responses') {
                 history = reasoningReplayCache.restoreEncryptedTurns(history, model);
               }
@@ -1359,7 +1397,7 @@ export async function runCustomModelRequest(
               diagnostic,
               envelope,
               writeCandidate,
-              observeReplayCandidate: (candidate: unknown) => observeReplayCandidate(candidate, replayState),
+              observeReplayCandidate: (candidate: unknown) => observeReplayCandidate(candidate, replayState, format),
               createUpstreamError,
               classifyUpstreamFailure,
               onUpstreamOutput: () => {
@@ -1380,17 +1418,21 @@ export async function runCustomModelRequest(
             }
             // Do not retain partial, failed, cancelled, or retried output. This cache
             // outlives the per-attempt translator state, but never the proxy service.
-            if (
-              (format === 'openai' || format === 'openai-responses') &&
-              !replayState.overflow &&
-              !signal.aborted
-            )
-              reasoningReplayCache.record(
-                originalBody,
-                model,
-                [{ text: replayState.reasoning, thought: true }, ...replayState.calls],
-                replayEncryptedItems,
-              );
+            if (supportsReasoningReplay(format) && !replayState.overflow && !signal.aborted) {
+              if (format === 'anthropic') {
+                const signedParts = finalizeSignedThoughtAccumulator(replayState.anthropic);
+                if (signedParts !== null) {
+                  reasoningReplayCache.record(originalBody, model, [...signedParts, ...replayState.calls]);
+                }
+              } else {
+                reasoningReplayCache.record(
+                  originalBody,
+                  model,
+                  [{ text: replayState.reasoning, thought: true }, ...replayState.calls],
+                  replayEncryptedItems,
+                );
+              }
+            }
             circuits.succeed(circuitKey, permit.token);
             circuitResolved = true;
             completed = true;
