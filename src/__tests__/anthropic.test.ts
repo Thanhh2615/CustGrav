@@ -1003,6 +1003,34 @@ describe('Anthropic thinking and tool_choice compatibility', () => {
     ]);
   });
 
+  it('does not merge preceding unsigned thinking into a self-contained signed thinking part, while keeping signature-only stream deltas intact', () => {
+    const result = mapGeminiToAnthropic(
+      {
+        contents: [
+          { role: 'user', parts: [{ text: 'Think carefully' }] },
+          {
+            role: 'model',
+            parts: [
+              { thought: true, text: 'unsigned' },
+              { thought: true, text: 'signed', thoughtSignature: 'sig-a' },
+              { thought: true, text: 'stream-1-' },
+              { thought: true, text: 'stream-2' },
+              { thought: true, text: '', thoughtSignature: 'sig-stream' },
+              { text: 'Done' },
+            ],
+          },
+        ],
+      },
+      'claude-opus-4',
+    );
+    const assistantBlocks = result.messages[1].content as Array<Record<string, unknown>>;
+    expect(assistantBlocks).toEqual([
+      { type: 'thinking', thinking: 'signed', signature: 'sig-a' },
+      { type: 'thinking', thinking: 'stream-1-stream-2', signature: 'sig-stream' },
+      { type: 'text', text: 'Done' },
+    ]);
+  });
+
   it('drops synthetic signatures and skip_thought_signature_validator before sending to Anthropic', () => {
     const result = mapGeminiToAnthropic(
       {
@@ -1042,6 +1070,12 @@ describe('Anthropic thinking and tool_choice compatibility', () => {
 
     const empty = mapGeminiToAnthropic({ contents: [] }, 'claude-opus-4');
     expect(empty.messages).toEqual([]);
+
+    const emptyTextUser = mapGeminiToAnthropic(
+      { contents: [{ role: 'user', parts: [{ text: '' }] }] },
+      'claude-opus-4',
+    );
+    expect(emptyTextUser.messages).toEqual([]);
   });
 
   it('omits cache_control on system, tools, and user messages when skipCacheControl=true', () => {
@@ -1133,6 +1167,7 @@ describe('Anthropic thinking and tool_choice compatibility', () => {
           apiUrl: `${upstreamUrl}/v1/messages`,
           maxRetries: 0,
           circuitBreaker: { failureThreshold: 1, cooldownMs: 60_000 },
+          extraBody: { cache_control: { type: 'ephemeral' } },
         }),
       };
 
@@ -1158,6 +1193,7 @@ describe('Anthropic thinking and tool_choice compatibility', () => {
       expect(receivedPayloads).toHaveLength(2);
       expect(receivedPayloads[0]).toContain('cache_control');
       expect(receivedPayloads[1]).not.toContain('cache_control');
+      expect(testModel.extraBody).toEqual({ cache_control: { type: 'ephemeral' } });
 
       // Second call proves CircuitBreaker (failureThreshold: 1) was NOT tripped by the 400 cache_control retry.
       const res2 = await fetch(proxyUrl);

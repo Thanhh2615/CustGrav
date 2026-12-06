@@ -28,6 +28,23 @@ describe('degradedToolSanitizer', () => {
       ].join('\n');
       expect(stripModelControlMarkup(validCode)).toBe(validCode);
     });
+
+    it('preserves literal control markers inside fenced code blocks and inline code spans', () => {
+      const fenced = [
+        'Before <|endoftext|> marker',
+        '```ts',
+        'const token = "<|endoftext|>";',
+        'const sample = "<function=run><parameter=x>1</parameter></function>";',
+        '```',
+        'Inline `<|fim_middle|>` stays, trailing <|fim_suffix|> goes.',
+      ].join('\n');
+      const cleaned = stripModelControlMarkup(fenced);
+      expect(cleaned).toContain('const token = "<|endoftext|>";');
+      expect(cleaned).toContain('const sample = "<function=run><parameter=x>1</parameter></function>";');
+      expect(cleaned).toContain('Inline `<|fim_middle|>` stays');
+      expect(cleaned).not.toContain('Before <|endoftext|>');
+      expect(cleaned).not.toContain('trailing <|fim_suffix|>');
+    });
   });
 
   describe('sanitizeAnthropicHistory', () => {
@@ -94,6 +111,38 @@ describe('degradedToolSanitizer', () => {
       expect(assistantBlocks.filter((b) => b.type === 'tool_use').map((b) => b.id)).toEqual(['toolu_ok']);
       const userBlocks = result.messages[2].content as Array<{ type: string; tool_use_id?: string }>;
       expect(userBlocks.filter((b) => b.type === 'tool_result').map((b) => b.tool_use_id)).toEqual(['toolu_ok']);
+    });
+
+    it('keeps valid tool_result blocks ahead of neutralized prose when the degraded tool_result appears first', () => {
+      const result = sanitizeAnthropicHistory([
+        { role: 'user', content: 'Check files' },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'tool_use', id: 'toolu_bad_first', name: 'view_file', input: {} },
+            { type: 'tool_use', id: 'toolu_ok_second', name: 'list_dir', input: { DirectoryPath: '/src' } },
+          ],
+        },
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'toolu_bad_first',
+              content: 'Validation error: missing required parameter AbsolutePath',
+              is_error: true,
+            },
+            { type: 'tool_result', tool_use_id: 'toolu_ok_second', content: '["a.ts"]' },
+          ],
+        },
+      ]);
+
+      expect(result.neutralizedCount).toBe(1);
+      const userBlocks = result.messages[2].content as Array<{ type: string; tool_use_id?: string; text?: string }>;
+      expect(userBlocks).toHaveLength(2);
+      expect(userBlocks[0]).toMatchObject({ type: 'tool_result', tool_use_id: 'toolu_ok_second' });
+      expect(userBlocks[1].type).toBe('text');
+      expect(userBlocks[1].text).toContain('view_file');
     });
   });
 });

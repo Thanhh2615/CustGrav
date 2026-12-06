@@ -194,6 +194,7 @@ function mapAssistantParts(parts, tracker) {
                 blocks.push({ type: 'redacted_thinking', data: part.redactedThinking });
             }
             else {
+                const partText = typeof part.text === 'string' ? part.text : '';
                 const rawSignature = typeof part.thoughtSignature === 'string' ? part.thoughtSignature : '';
                 const hasRawSignature = rawSignature.trim().length > 0;
                 const validSignature = isValidAnthropicThoughtSignature(rawSignature) ? rawSignature : '';
@@ -207,7 +208,11 @@ function mapAssistantParts(parts, tracker) {
                     pendingSignature = '';
                     continue;
                 }
-                pendingThinking += part.text || '';
+                if (validSignature && partText.length > 0 && pendingThinking.length > 0) {
+                    // A self-contained signed thinking part must not absorb preceding unsigned thinking text.
+                    pendingThinking = '';
+                }
+                pendingThinking += partText;
                 if (validSignature) {
                     pendingSignature = validSignature;
                 }
@@ -366,10 +371,12 @@ function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName, optio
     // Anthropic requires tool results before text, even when Gemini splits the results across items.
     flushToolResults();
     const sanitizedMessages = (0, degradedToolSanitizer_1.sanitizeAnthropicHistory)(messages).messages;
-    const hadConversationContent = Boolean(geminiBody.contents?.some((item) => Array.isArray(item.parts) &&
-        item.parts.length > 0 &&
-        item.role !== 'system' &&
-        item.role !== 'developer'));
+    const hadConversationContent = Boolean(geminiBody.contents?.some((item) => item.role !== 'system' &&
+        item.role !== 'developer' &&
+        Array.isArray(item.parts) &&
+        item.parts.some((part) => (typeof part.text === 'string' && part.text.length > 0) ||
+            Boolean(part.thought && (part.thoughtSignature || part.redactedThinking)) ||
+            Boolean(part.functionCall || part.functionResponse || part.inlineData || part.fileData))));
     if (hadConversationContent && sanitizedMessages.length === 0) {
         sanitizedMessages.push({ role: 'user', content: [{ type: 'text', text: 'Continue.' }] });
     }

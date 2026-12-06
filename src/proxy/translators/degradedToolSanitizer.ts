@@ -11,10 +11,104 @@ const LEAKED_FUNCTION_BLOCK_PATTERN =
 const VALIDATION_ERROR_PATTERN =
   /\b(?:validation\s+error|invalid\s+tool|invalid\s+arg|missing\s+required|required\s+(?:parameter|field|property)|additional\s+properties|schema\s+(?:error|validation)|WRITE_ERROR|tool\s+execution\s+cancelled)\b/i;
 
+function stripPlainSegment(segment: string): string {
+  if (!segment.includes('<|') && !segment.includes('<function=')) return segment;
+  return segment.replace(CONTROL_TOKEN_PATTERN, '').replace(LEAKED_FUNCTION_BLOCK_PATTERN, '');
+}
+
+function findFenceClose(text: string, start: number, fenceChar: string, fenceLen: number): number {
+  let cursor = start;
+  while (cursor < text.length) {
+    const lineEnd = text.indexOf('\n', cursor);
+    const nextCursor = lineEnd === -1 ? text.length : lineEnd + 1;
+    const line = text.slice(cursor, lineEnd === -1 ? text.length : lineEnd).replace(/\r$/, '');
+    let indent = 0;
+    while (indent < 3 && line[indent] === ' ') indent += 1;
+    let count = 0;
+    while (line[indent + count] === fenceChar) count += 1;
+    if (count >= fenceLen && line.slice(indent + count).trim().length === 0) {
+      return nextCursor;
+    }
+    cursor = nextCursor;
+  }
+  return text.length;
+}
+
 export function stripModelControlMarkup(text: string): string {
   if (!text) return text;
   if (!text.includes('<|') && !text.includes('<function=')) return text;
-  return text.replace(CONTROL_TOKEN_PATTERN, '').replace(LEAKED_FUNCTION_BLOCK_PATTERN, '');
+
+  let out = '';
+  let plainStart = 0;
+  let i = 0;
+
+  while (i < text.length) {
+    const atLineStart = i === 0 || text[i - 1] === '\n';
+    if (atLineStart) {
+      let indent = 0;
+      while (indent < 3 && text[i + indent] === ' ') indent += 1;
+      const ch = text[i + indent];
+      if (ch === '`' || ch === '~') {
+        let len = 0;
+        while (text[i + indent + len] === ch) len += 1;
+        const lineEnd = text.indexOf('\n', i + indent + len);
+        const infoString = text.slice(i + indent + len, lineEnd === -1 ? text.length : lineEnd);
+        const validFence = len >= 3 && (ch === '~' || !infoString.includes('`'));
+        if (validFence) {
+          out += stripPlainSegment(text.slice(plainStart, i));
+          const bodyStart = lineEnd === -1 ? text.length : lineEnd + 1;
+          const fenceEnd = lineEnd === -1 ? text.length : findFenceClose(text, bodyStart, ch, len);
+          out += text.slice(i, fenceEnd);
+          i = fenceEnd;
+          plainStart = i;
+          continue;
+        }
+      }
+    }
+
+    if (text[i] === '`') {
+      let tickLen = 0;
+      while (text[i + tickLen] === '`') tickLen += 1;
+      const needle = '`'.repeat(tickLen);
+      let searchFrom = i + tickLen;
+      let closeIdx = -1;
+      while (searchFrom < text.length) {
+        const found = text.indexOf(needle, searchFrom);
+        if (found === -1) break;
+        const beforeIsTick = found > 0 && text[found - 1] === '`';
+        const afterIsTick = text[found + tickLen] === '`';
+        if (!beforeIsTick && !afterIsTick) {
+          closeIdx = found + tickLen;
+          break;
+        }
+        searchFrom = found + 1;
+      }
+      if (closeIdx !== -1) {
+        out += stripPlainSegment(text.slice(plainStart, i));
+        out += text.slice(i, closeIdx);
+        i = closeIdx;
+        plainStart = i;
+        continue;
+      }
+      i += tickLen;
+      continue;
+    }
+
+    i += 1;
+  }
+
+  out += stripPlainSegment(text.slice(plainStart));
+  return out;
+}
+
+function orderUserToolResultsFirst(blocks: AnthropicContentBlock[]): AnthropicContentBlock[] {
+  const toolResults: AnthropicContentBlock[] = [];
+  const otherBlocks: AnthropicContentBlock[] = [];
+  for (const block of blocks) {
+    if (block.type === 'tool_result') toolResults.push(block);
+    else otherBlocks.push(block);
+  }
+  return toolResults.length > 0 && otherBlocks.length > 0 ? [...toolResults, ...otherBlocks] : blocks;
 }
 
 function toBlockArray(content: string | AnthropicContentBlock[]): AnthropicContentBlock[] {
@@ -117,9 +211,10 @@ export function sanitizeAnthropicHistory(messages: AnthropicMessage[]): Sanitize
     }
 
     if (nextBlocks.length === 0) continue;
+    const orderedBlocks = message.role === 'user' && modified ? orderUserToolResultsFirst(nextBlocks) : nextBlocks;
     transformed.push({
       role: message.role,
-      content: modified ? nextBlocks : message.content,
+      content: modified ? orderedBlocks : message.content,
     });
   }
 
@@ -127,7 +222,8 @@ export function sanitizeAnthropicHistory(messages: AnthropicMessage[]): Sanitize
   for (const message of transformed) {
     const prev = merged[merged.length - 1];
     if (prev && prev.role === message.role) {
-      prev.content = [...toBlockArray(prev.content), ...toBlockArray(message.content)];
+      const combined = [...toBlockArray(prev.content), ...toBlockArray(message.content)];
+      prev.content = prev.role === 'user' ? orderUserToolResultsFirst(combined) : combined;
       continue;
     }
     merged.push(message);

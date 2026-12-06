@@ -860,6 +860,37 @@ export function isThinkingRequestModel(model: CustomModel, capabilities = detect
   );
 }
 
+function omitCacheControl(entry: unknown): unknown {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+  const record = entry as Record<string, unknown>;
+  if (!('cache_control' in record)) return entry;
+  const copy = { ...record };
+  delete copy.cache_control;
+  return copy;
+}
+
+function stripAnthropicCacheControl(payload: Record<string, unknown>): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...payload };
+  delete next.cache_control;
+  if (Array.isArray(next.system)) {
+    next.system = next.system.map(omitCacheControl);
+  }
+  if (Array.isArray(next.tools)) {
+    next.tools = next.tools.map(omitCacheControl);
+  }
+  if (Array.isArray(next.messages)) {
+    next.messages = next.messages.map((message) => {
+      if (!message || typeof message !== 'object' || Array.isArray(message)) return message;
+      const cleanedMessage = omitCacheControl(message) as Record<string, unknown>;
+      if (Array.isArray(cleanedMessage.content)) {
+        return { ...cleanedMessage, content: cleanedMessage.content.map(omitCacheControl) };
+      }
+      return cleanedMessage;
+    });
+  }
+  return next;
+}
+
 export async function runCustomModelRequest(
   res: http.ServerResponse,
   primary: CustomModel,
@@ -1153,6 +1184,9 @@ export async function runCustomModelRequest(
                 compactionEffort,
                 { includeStreamUsage: shouldInjectStreamUsage, promptCacheKey: derivedPromptCacheKey },
               );
+              if (format === 'anthropic' && retriedWithoutAnthropicCacheControl) {
+                payload = stripAnthropicCacheControl(payload);
+              }
               const target =
                 cloudCode || model.rawUrl
                   ? model.apiUrl

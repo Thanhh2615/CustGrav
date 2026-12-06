@@ -827,6 +827,38 @@ function isThinkingRequestModel(model, capabilities = (0, modelUtils_1.detectMod
         (typeof model.thinkingBudget === 'number' && model.thinkingBudget > 0) ||
         (0, modelUtils_1.hasActiveReasoningEffort)(model.reasoningEffort));
 }
+function omitCacheControl(entry) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+        return entry;
+    const record = entry;
+    if (!('cache_control' in record))
+        return entry;
+    const copy = { ...record };
+    delete copy.cache_control;
+    return copy;
+}
+function stripAnthropicCacheControl(payload) {
+    const next = { ...payload };
+    delete next.cache_control;
+    if (Array.isArray(next.system)) {
+        next.system = next.system.map(omitCacheControl);
+    }
+    if (Array.isArray(next.tools)) {
+        next.tools = next.tools.map(omitCacheControl);
+    }
+    if (Array.isArray(next.messages)) {
+        next.messages = next.messages.map((message) => {
+            if (!message || typeof message !== 'object' || Array.isArray(message))
+                return message;
+            const cleanedMessage = omitCacheControl(message);
+            if (Array.isArray(cleanedMessage.content)) {
+                return { ...cleanedMessage, content: cleanedMessage.content.map(omitCacheControl) };
+            }
+            return cleanedMessage;
+        });
+    }
+    return next;
+}
 async function runCustomModelRequest(res, primary, originalBody, isStream, allModels, cloudEnvelope = true, kind = 'request', preparedSubagent) {
     const resolveSubagent = (selector) => (0, subagentModels_1.resolveConfiguredSubagentModel)(allModels, selector)?.name;
     let prepared;
@@ -1071,6 +1103,9 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             const body = (0, requestOptions_1.trimContext)(guardedBody, model.contextWindow, outputBudget);
                             const effectiveBudgetModel = outputBudget ? { ...model, maxOutputTokens: outputBudget } : model;
                             payload = (0, requestOptions_1.applyRequestOptions)(registry.translateRequest(model.provider, body, externalName, format, stateKey, retriedWithoutAnthropicCacheControl ? { skipCacheControl: true } : undefined), effectiveBudgetModel, format, isStream, compactionEffort, { includeStreamUsage: shouldInjectStreamUsage, promptCacheKey: derivedPromptCacheKey });
+                            if (format === 'anthropic' && retriedWithoutAnthropicCacheControl) {
+                                payload = stripAnthropicCacheControl(payload);
+                            }
                             const target = cloudCode || model.rawUrl
                                 ? model.apiUrl
                                 : registry.getProviderUrl(model.apiUrl, externalName, isStream, registry.getTranslator(model.provider, format));
