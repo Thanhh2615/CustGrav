@@ -6,6 +6,12 @@ import type { CustomModel } from '../proxy';
 import { applyRequestOptions } from '../proxy/requestOptions';
 import { runCustomModelRequest, stopCustomRequests } from '../proxy/customRequest';
 import { mapGeminiToAnthropic, mapAnthropicToGemini, mapAnthropicChunkToGemini } from '../proxy/translators/anthropic';
+import {
+  createInlineThinkStreamCursor,
+  extractInlineThink,
+  findCodeRanges,
+  isInsideCodeRange,
+} from '../proxy/translators/inlineThink';
 
 const toolArgumentCases: Array<{
   name: string;
@@ -721,9 +727,15 @@ describe('mapAnthropicChunkToGemini', () => {
       ),
     ).toBeNull();
 
-    // signature_delta and redacted_thinking
+    // signature_delta (buffered per block index until content_block_stop) and redacted_thinking
+    const sigDelta = mapAnthropicChunkToGemini(
+      { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'sig_stream_1' } },
+      'claude-opus-4-6',
+      sk,
+    );
+    expect(sigDelta).toBeNull();
     const sigChunk = mapAnthropicChunkToGemini(
-      { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'sig_stream_1' } as never },
+      { type: 'content_block_stop', index: 0 },
       'claude-opus-4-6',
       sk,
     );
@@ -1282,6 +1294,426 @@ describe('Anthropic thinking and tool_choice compatibility', () => {
       // Second call proves CircuitBreaker (failureThreshold: 1) was NOT tripped by the 400 cache_control retry.
       const res2 = await fetch(proxyUrl);
       expect(res2.status).toBe(200);
+    });
+  });
+
+  describe('B2: SSE signature_delta buffering, pre-populated block.text, unreported cache usage, and inline <think>', () => {
+    it('buffers multi-delta signature_delta per block index, flushes once on content_block_stop, and replays as one thinking block', () => {
+      const sk = 'b2-chunked-sig-and-prepop-text';
+      const emittedParts: Array<ReturnType<typeof mapAnthropicChunkToGemini>> = [
+        mapAnthropicChunkToGemini(
+          { type: 'message_start', message: { id: 'msg_sig_1', model: 'claude-sonnet-4-6', usage: { input_tokens: 20, output_tokens: 1 } } },
+          'claude-sonnet-4-6',
+          sk,
+        ),
+        mapAnthropicChunkToGemini(
+          { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } },
+          'claude-sonnet-4-6',
+          sk,
+        ),
+        mapAnthropicChunkToGemini(
+          { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'step 1' } },
+          'claude-sonnet-4-6',
+          sk,
+        ),
+      ];
+
+      const sigDeltaA = mapAnthropicChunkToGemini(
+        { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'SIG_PART_A_' } },
+        'claude-sonnet-4-6',
+        sk,
+      );
+      const sigDeltaB = mapAnthropicChunkToGemini(
+        { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'SIG_PART_B' } },
+        'claude-sonnet-4-6',
+        sk,
+      );
+      expect(sigDeltaA).toBeNull();
+      expect(sigDeltaB).toBeNull();
+
+      const blockStop0 = mapAnthropicChunkToGemini(
+        { type: 'content_block_stop', index: 0 },
+        'claude-sonnet-4-6',
+        sk,
+      );
+      expect(blockStop0).not.toBeNull();
+      expect(blockStop0?.content.parts).toEqual([
+        { text: '', thought: true, thoughtSignature: 'SIG_PART_A_SIG_PART_B' },
+      ]);
+
+      const textStart = mapAnthropicChunkToGemini(
+        { type: 'content_block_start', index: 1, content_block: { type: 'text', text: 'PREFIX ' } },
+        'claude-sonnet-4-6',
+        sk,
+      );
+      const textDelta = mapAnthropicChunkToGemini(
+        { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'FINAL' } },
+        'claude-sonnet-4-6',
+        sk,
+      );
+      const blockStop1 = mapAnthropicChunkToGemini(
+        { type: 'content_block_stop', index: 1 },
+        'claude-sonnet-4-6',
+        sk,
+      );
+      const messageDelta = mapAnthropicChunkToGemini(
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 8 } },
+        'claude-sonnet-4-6',
+        sk,
+      );
+      expect(mapAnthropicChunkToGemini({ type: 'message_stop' }, 'claude-sonnet-4-6', sk)).toBeNull();
+
+      const allParts = [...emittedParts, blockStop0, textStart, textDelta, blockStop1, messageDelta]
+        .filter((candidate): candidate is NonNullable<typeof candidate> => candidate !== null)
+        .flatMap((candidate) => candidate.content.parts);
+
+      const replayed = mapGeminiToAnthropic(
+        {
+          contents: [
+            { role: 'user', parts: [{ text: 'hi' }] },
+            { role: 'model', parts: allParts },
+            { role: 'user', parts: [{ text: 'next' }] },
+          ],
+        },
+        'claude-sonnet-4-6',
+      );
+      expect(replayed.messages[1].content).toEqual([
+        { type: 'thinking', thinking: 'step 1', signature: 'SIG_PART_A_SIG_PART_B' },
+        { type: 'text', text: 'PREFIX ' },
+        { type: 'text', text: 'FINAL' },
+      ]);
+    });
+
+    it('merges pre-populated block.signature with signature_delta and safety-flushes when content_block_stop is skipped', () => {
+      const skDelta = 'b2-sig-safety-message-delta';
+      const start = mapAnthropicChunkToGemini(
+        {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'thinking', thinking: 'init ', signature: 'SIG_INIT_' },
+        },
+        'claude-opus-4-6',
+        skDelta,
+      );
+      expect(start?.content.parts).toEqual([{ text: 'init ', thought: true }]);
+      expect(
+        mapAnthropicChunkToGemini(
+          { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'more' } },
+          'claude-opus-4-6',
+          skDelta,
+        )?.content.parts,
+      ).toEqual([{ text: 'more', thought: true }]);
+      expect(
+        mapAnthropicChunkToGemini(
+          { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'SIG_TAIL' } },
+          'claude-opus-4-6',
+          skDelta,
+        ),
+      ).toBeNull();
+
+      const flushedDelta = mapAnthropicChunkToGemini(
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 4 } },
+        'claude-opus-4-6',
+        skDelta,
+      );
+      expect(flushedDelta?.content.parts).toEqual([
+        { text: '', thought: true, thoughtSignature: 'SIG_INIT_SIG_TAIL' },
+      ]);
+
+      const skStop = 'b2-sig-safety-message-stop';
+      expect(
+        mapAnthropicChunkToGemini(
+          { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'STOP_A_' } },
+          'claude-opus-4-6',
+          skStop,
+        ),
+      ).toBeNull();
+      expect(
+        mapAnthropicChunkToGemini(
+          { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'STOP_B' } },
+          'claude-opus-4-6',
+          skStop,
+        ),
+      ).toBeNull();
+      const flushedStop = mapAnthropicChunkToGemini({ type: 'message_stop' }, 'claude-opus-4-6', skStop);
+      expect(flushedStop?.content.parts).toEqual([
+        { text: '', thought: true, thoughtSignature: 'STOP_A_STOP_B' },
+      ]);
+    });
+
+    it('emits pre-populated content_block_start block.text before subsequent text_delta events', () => {
+      const sk = 'b2-prepop-text-only';
+      const first = mapAnthropicChunkToGemini(
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: 'PREFIX ' } },
+        'claude-sonnet-4-6',
+        sk,
+      );
+      const second = mapAnthropicChunkToGemini(
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'FINAL' } },
+        'claude-sonnet-4-6',
+        sk,
+      );
+      const stop = mapAnthropicChunkToGemini({ type: 'content_block_stop', index: 0 }, 'claude-sonnet-4-6', sk);
+      expect(first?.content.parts).toEqual([{ text: 'PREFIX ' }]);
+      expect(second?.content.parts).toEqual([{ text: 'FINAL' }]);
+      expect(stop).toBeNull();
+      mapAnthropicChunkToGemini({ type: 'message_stop' }, 'claude-sonnet-4-6', sk);
+
+      // Pre-populated block.text carrying a partial <think tag merges seamlessly with text_delta
+      const skSplit = 'b2-prepop-text-split-think';
+      const c1 = mapAnthropicChunkToGemini(
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '<th' } },
+        'claude-sonnet-4-6',
+        skSplit,
+      );
+      const c2 = mapAnthropicChunkToGemini(
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ink>plan</think>answer' } },
+        'claude-sonnet-4-6',
+        skSplit,
+      );
+      const c3 = mapAnthropicChunkToGemini({ type: 'message_stop' }, 'claude-sonnet-4-6', skSplit);
+      const parts = [c1, c2, c3]
+        .filter((c): c is NonNullable<typeof c> => c !== null)
+        .flatMap((c) => c.content.parts);
+      expect(parts).toEqual([{ text: 'plan', thought: true }, { text: 'answer' }]);
+    });
+
+    it('omits cachedContentTokenCount when upstream never reported cache tokens, while preserving explicit zero', () => {
+      const skOmit = 'b2-usage-no-cache';
+      mapAnthropicChunkToGemini(
+        { type: 'message_start', message: { id: 'm_nc', usage: { input_tokens: 120, output_tokens: 1 } } },
+        'claude-sonnet-4-6',
+        skOmit,
+      );
+      const terminalOmit = mapAnthropicChunkToGemini(
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 25 } },
+        'claude-sonnet-4-6',
+        skOmit,
+      );
+      expect(terminalOmit?.usageMetadata).toEqual({
+        promptTokenCount: 120,
+        candidatesTokenCount: 25,
+        totalTokenCount: 145,
+      });
+      expect(terminalOmit?.usageMetadata).not.toHaveProperty('cachedContentTokenCount');
+
+      const skExplicitZero = 'b2-usage-explicit-zero';
+      mapAnthropicChunkToGemini(
+        {
+          type: 'message_start',
+          message: { id: 'm_cz', usage: { input_tokens: 50, cache_read_input_tokens: 0, output_tokens: 1 } },
+        },
+        'claude-sonnet-4-6',
+        skExplicitZero,
+      );
+      const terminalZero = mapAnthropicChunkToGemini(
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 10 } },
+        'claude-sonnet-4-6',
+        skExplicitZero,
+      );
+      expect(terminalZero?.usageMetadata).toEqual({
+        promptTokenCount: 50,
+        candidatesTokenCount: 10,
+        totalTokenCount: 60,
+        cachedContentTokenCount: 0,
+      });
+
+      const skCreateOnly = 'b2-usage-cache-create-only';
+      mapAnthropicChunkToGemini(
+        {
+          type: 'message_start',
+          message: { id: 'm_cc', usage: { input_tokens: 50, cache_creation_input_tokens: 30, output_tokens: 1 } },
+        },
+        'claude-sonnet-4-6',
+        skCreateOnly,
+      );
+      const terminalCreate = mapAnthropicChunkToGemini(
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 10 } },
+        'claude-sonnet-4-6',
+        skCreateOnly,
+      );
+      expect(terminalCreate?.usageMetadata).toEqual({
+        promptTokenCount: 80,
+        candidatesTokenCount: 10,
+        totalTokenCount: 90,
+      });
+      expect(terminalCreate?.usageMetadata).not.toHaveProperty('cachedContentTokenCount');
+    });
+
+    it('extracts inline <think> across split SSE deltas when no native thinking block is seen, ignoring code spans and flushing truncated tags', () => {
+      const collectDeltas = (sk: string, deltas: string[], withBlockStop = true) => {
+        const thoughts: string[] = [];
+        const visible: string[] = [];
+        const pushCandidate = (candidate: ReturnType<typeof mapAnthropicChunkToGemini>) => {
+          if (!candidate) return;
+          for (const part of candidate.content.parts) {
+            if (part.thought && typeof part.text === 'string') thoughts.push(part.text);
+            else if (!part.thought && typeof part.text === 'string') visible.push(part.text);
+          }
+        };
+        pushCandidate(
+          mapAnthropicChunkToGemini(
+            { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+            'c2a/claude-sonnet-5-5',
+            sk,
+          ),
+        );
+        for (const text of deltas) {
+          pushCandidate(
+            mapAnthropicChunkToGemini(
+              { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+              'c2a/claude-sonnet-5-5',
+              sk,
+            ),
+          );
+        }
+        if (withBlockStop) {
+          pushCandidate(
+            mapAnthropicChunkToGemini({ type: 'content_block_stop', index: 0 }, 'c2a/claude-sonnet-5-5', sk),
+          );
+        }
+        pushCandidate(mapAnthropicChunkToGemini({ type: 'message_stop' }, 'c2a/claude-sonnet-5-5', sk));
+        return { thoughts: thoughts.join(''), visible: visible.join('') };
+      };
+
+      expect(collectDeltas('b2-split-think', ['<th', 'ink>', 'pl', 'an', '</th', 'ink>', 'answer'])).toEqual({
+        thoughts: 'plan',
+        visible: 'answer',
+      });
+
+      expect(collectDeltas('b2-split-crlf', ['<think>plan</think>\r', '\nanswer'])).toEqual({
+        thoughts: 'plan',
+        visible: 'answer',
+      });
+
+      // Fenced code blocks (``` and ~~~) split across deltas must stay literal
+      expect(
+        collectDeltas('b2-fenced-bt', ['``', '`\n', '<th', 'ink>code</think>\n', '``', '`\n', '<th', 'ink>real</think>ok']),
+      ).toEqual({
+        thoughts: 'real',
+        visible: '```\n<think>code</think>\n```\nok',
+      });
+
+      expect(
+        collectDeltas('b2-fenced-tilde', ['~~', '~md\n', '<think>code</think>\n', '~~~\n', '<think>real</think>ok']),
+      ).toEqual({
+        thoughts: 'real',
+        visible: '~~~md\n<think>code</think>\n~~~\nok',
+      });
+
+      // Inline backtick code span split across deltas must stay literal
+      expect(collectDeltas('b2-inline-bt', ['Use `', '<th', 'ink>ex</think>', '` in docs'])).toEqual({
+        thoughts: '',
+        visible: 'Use `<think>ex</think>` in docs',
+      });
+
+      // Truncated trailing <think flushes safely on message_stop without hanging
+      expect(collectDeltas('b2-truncated-open', ['hello ', '<think'], false)).toEqual({
+        thoughts: '',
+        visible: 'hello <think',
+      });
+
+      // Unclosed <think> with partial closing tag flushes safely as thought on message_stop
+      expect(collectDeltas('b2-unclosed-think', ['<think>partial', '</thi'], false)).toEqual({
+        thoughts: 'partial</thi',
+        visible: '',
+      });
+    });
+
+    it('extracts inline <think> in non-streaming mapAnthropicToGemini only when zero native thinking blocks are present', () => {
+      const wrapperRes = mapAnthropicToGemini(
+        {
+          content: [
+            {
+              type: 'text',
+              text: '<think>plan</think>answer\n```xml\n<think>fenced</think>\n```\nUse `<think>inline</think>` and ```<think>triple</think>```',
+            },
+          ],
+          stop_reason: 'end_turn',
+        },
+        'c2a/claude-sonnet-5-5',
+      );
+      expect(wrapperRes.candidates[0].content.parts).toEqual([
+        { text: 'plan', thought: true },
+        {
+          text: 'answer\n```xml\n<think>fenced</think>\n```\nUse `<think>inline</think>` and ```<think>triple</think>```',
+        },
+      ]);
+
+      const nativeRes = mapAnthropicToGemini(
+        {
+          content: [
+            { type: 'thinking', thinking: 'real thought', signature: 'sig_native' },
+            { type: 'text', text: '<think>literal</think>answer' },
+          ],
+          stop_reason: 'end_turn',
+        },
+        'claude-opus-4-6',
+      );
+      expect(nativeRes.candidates[0].content.parts).toEqual([
+        { text: 'real thought', thought: true, thoughtSignature: 'sig_native' },
+        { text: '<think>literal</think>answer' },
+      ]);
+    });
+
+    it('leaves literal <think> untouched during SSE streaming when a native thinking block was observed', () => {
+      const sk = 'b2-native-thinking-suppresses-inline';
+      expect(
+        mapAnthropicChunkToGemini(
+          { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } },
+          'claude-opus-4-6',
+          sk,
+        ),
+      ).toBeNull();
+      expect(
+        mapAnthropicChunkToGemini({ type: 'content_block_stop', index: 0 }, 'claude-opus-4-6', sk),
+      ).toBeNull();
+      const textChunk = mapAnthropicChunkToGemini(
+        { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: '<think>literal</think>answer' } },
+        'claude-opus-4-6',
+        sk,
+      );
+      expect(textChunk?.content.parts).toEqual([{ text: '<think>literal</think>answer' }]);
+      mapAnthropicChunkToGemini({ type: 'message_stop' }, 'claude-opus-4-6', sk);
+    });
+
+    it('exposes reusable inlineThink helpers with bounded streaming hold and unmatched-backtick recovery', () => {
+      const sample = '```ts\n<think>fence</think>\n```\n`inline` plain';
+      const ranges = findCodeRanges(sample);
+      expect(ranges).toHaveLength(2);
+      expect(isInsideCodeRange(sample.indexOf('<think>'), ranges)).toBe(true);
+      expect(isInsideCodeRange(sample.indexOf('inline'), ranges)).toBe(true);
+      expect(isInsideCodeRange(sample.indexOf('plain'), ranges)).toBe(false);
+
+      expect(extractInlineThink('Stray ` then <think>plan</think>\nanswer')).toEqual({
+        reasoning: 'plan',
+        cleanText: 'Stray ` then answer',
+      });
+
+      // Unmatched opening backtick exceeding maxHoldChars drains safely without losing text or unbounded buffering
+      const cursor = createInlineThinkStreamCursor(16);
+      const streamed = [
+        ...cursor.push('`'),
+        ...cursor.push('0123456789abcdef0123456789'),
+        ...cursor.push('<think>after</think>ok'),
+        ...cursor.flush(),
+      ];
+      expect(streamed.filter((s) => s.thought).map((s) => s.text).join('')).toBe('after');
+      expect(streamed.filter((s) => !s.thought).map((s) => s.text).join('')).toBe(
+        '`0123456789abcdef0123456789ok',
+      );
+
+      // Single-line triple-backtick inline span split char-by-char does not poison following line
+      const charCursor = createInlineThinkStreamCursor();
+      const input = '```<think>code</think>```\n<think>real</think>done';
+      const charSegments = [
+        ...[...input].flatMap((ch) => charCursor.push(ch)),
+        ...charCursor.flush(),
+      ];
+      expect(charSegments.filter((s) => s.thought).map((s) => s.text).join('')).toBe('real');
+      expect(charSegments.filter((s) => !s.thought).map((s) => s.text).join('')).toBe(
+        '```<think>code</think>```\ndone',
+      );
     });
   });
 });

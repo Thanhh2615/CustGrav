@@ -36,6 +36,12 @@ import {
 import { normalizeModelVersion, type GeminiUsageMetadata } from '../usageMetadata';
 import { isSyntheticThoughtSignature, PLACEHOLDER_THOUGHT_SIGNATURE } from '../thoughtSignatureSanitizer';
 import { sanitizeAnthropicHistory } from './degradedToolSanitizer';
+import {
+  createInlineThinkStreamCursor,
+  extractInlineThink,
+  type InlineThinkSegment,
+  type InlineThinkStreamCursor,
+} from './inlineThink';
 
 export interface TranslateRequestOptions {
   skipCacheControl?: boolean;
@@ -220,12 +226,15 @@ interface GeminiCandidate {
 
 interface AnthropicStreamState {
   inputTokens: number;
-  cacheReadTokens: number;
-  cacheCreationTokens: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
   outputTokens: number;
   hasUsage: boolean;
   modelVersion?: string;
   initialInputBlocks: Set<number>;
+  pendingSignatures: Map<number, string>;
+  textCursors: Map<number, InlineThinkStreamCursor>;
+  sawNativeThinking: boolean;
 }
 
 const MAX_ANTHROPIC_CACHE_BREAKPOINTS = 4;
@@ -237,11 +246,12 @@ function getAnthropicStreamState(context: StreamContext): AnthropicStreamState {
   if (!state) {
     state = {
       inputTokens: 0,
-      cacheReadTokens: 0,
-      cacheCreationTokens: 0,
       outputTokens: 0,
       hasUsage: false,
       initialInputBlocks: new Set<number>(),
+      pendingSignatures: new Map<number, string>(),
+      textCursors: new Map<number, InlineThinkStreamCursor>(),
+      sawNativeThinking: false,
     };
     anthropicStreamStates.set(context, state);
   }
@@ -735,12 +745,19 @@ export function mapAnthropicToGemini(
   toolSchemas?: ToolSchemas,
 ): GeminiGenerateContentResponse {
   const contentBlocks = anthRes.content || [];
+  const hasNativeThinking = contentBlocks.some((block) => block.type === 'thinking');
   const parts: GeminiPart[] = [];
   const functionCalls: GeminiPart[] = [];
 
   for (const block of contentBlocks) {
     if (block.type === 'text' && block.text) {
-      parts.push({ text: block.text });
+      if (hasNativeThinking) {
+        parts.push({ text: block.text });
+      } else {
+        const extracted = extractInlineThink(block.text);
+        if (extracted.reasoning) parts.push({ text: extracted.reasoning, thought: true });
+        if (extracted.cleanText) parts.push({ text: extracted.cleanText });
+      }
     } else if (block.type === 'thinking' && (block.thinking || block.signature)) {
       parts.push({
         text: block.thinking || '',
@@ -789,6 +806,79 @@ function collectToolParts(
   });
 }
 
+function appendPendingSignature(state: AnthropicStreamState, idx: number, signature: string): void {
+  if (!signature) return;
+  state.pendingSignatures.set(idx, (state.pendingSignatures.get(idx) ?? '') + signature);
+}
+
+function takePendingSignaturePart(state: AnthropicStreamState, idx: number): GeminiPart | null {
+  const sig = state.pendingSignatures.get(idx);
+  if (sig === undefined) return null;
+  state.pendingSignatures.delete(idx);
+  return sig.length > 0 ? { text: '', thought: true, thoughtSignature: sig } : null;
+}
+
+function segmentsToGeminiParts(context: StreamContext, segments: readonly InlineThinkSegment[]): GeminiPart[] {
+  const parts: GeminiPart[] = [];
+  for (const segment of segments) {
+    if (!segment.text) continue;
+    if (segment.thought) {
+      context.accumulatedReasoning += segment.text;
+      parts.push({ text: segment.text, thought: true });
+    } else {
+      context.accumulatedText += segment.text;
+      parts.push({ text: segment.text });
+    }
+  }
+  return parts;
+}
+
+function flushTextBlockCursor(context: StreamContext, state: AnthropicStreamState, idx: number): GeminiPart[] {
+  const cursor = state.textCursors.get(idx);
+  if (!cursor) return [];
+  state.textCursors.delete(idx);
+  return segmentsToGeminiParts(context, cursor.flush());
+}
+
+function flushAllPendingStreamParts(context: StreamContext, state: AnthropicStreamState): GeminiPart[] {
+  const parts: GeminiPart[] = [];
+  const sigIndices = [...state.pendingSignatures.keys()].sort((a, b) => a - b);
+  for (const idx of sigIndices) {
+    const sigPart = takePendingSignaturePart(state, idx);
+    if (sigPart) parts.push(sigPart);
+  }
+  const textIndices = [...state.textCursors.keys()].sort((a, b) => a - b);
+  for (const idx of textIndices) {
+    parts.push(...flushTextBlockCursor(context, state, idx));
+  }
+  return parts;
+}
+
+function emitAnthropicStreamText(
+  context: StreamContext,
+  state: AnthropicStreamState,
+  idx: number,
+  text: string,
+): GeminiCandidate | null {
+  if (state.sawNativeThinking) {
+    const flushed = flushTextBlockCursor(context, state, idx);
+    context.accumulatedText += text;
+    return {
+      content: { parts: [...flushed, { text }], role: 'model' },
+      finishReason: 'OTHER',
+      index: 0,
+    };
+  }
+  let cursor = state.textCursors.get(idx);
+  if (!cursor) {
+    cursor = createInlineThinkStreamCursor();
+    state.textCursors.set(idx, cursor);
+  }
+  const parts = segmentsToGeminiParts(context, cursor.push(text));
+  if (parts.length === 0) return null;
+  return { content: { parts, role: 'model' }, finishReason: 'OTHER', index: 0 };
+}
+
 function buildStreamUsageFields(state: AnthropicStreamState): {
   usageMetadata?: GeminiUsageMetadata;
   modelVersion?: string;
@@ -798,8 +888,10 @@ function buildStreamUsageFields(state: AnthropicStreamState): {
       ? {
           usageMetadata: mapAnthropicUsage({
             input_tokens: state.inputTokens,
-            cache_read_input_tokens: state.cacheReadTokens,
-            cache_creation_input_tokens: state.cacheCreationTokens,
+            ...(state.cacheReadTokens !== undefined ? { cache_read_input_tokens: state.cacheReadTokens } : {}),
+            ...(state.cacheCreationTokens !== undefined
+              ? { cache_creation_input_tokens: state.cacheCreationTokens }
+              : {}),
             output_tokens: state.outputTokens,
           }),
         }
@@ -873,22 +965,23 @@ export function mapAnthropicChunkToGemini(
         index: 0,
       };
     }
-    if (block?.type === 'thinking' && (block.thinking || block.signature)) {
-      if (block.thinking) context.accumulatedReasoning += block.thinking;
-      return {
-        content: {
-          parts: [
-            {
-              text: block.thinking || '',
-              thought: true,
-              ...(block.signature ? { thoughtSignature: block.signature } : {}),
-            },
-          ],
-          role: 'model',
-        },
-        finishReason: 'OTHER',
-        index: 0,
-      };
+    if (block?.type === 'thinking') {
+      streamState.sawNativeThinking = true;
+      if (typeof block.signature === 'string' && block.signature.length > 0) {
+        appendPendingSignature(streamState, idx, block.signature);
+      }
+      if (typeof block.thinking === 'string' && block.thinking.length > 0) {
+        context.accumulatedReasoning += block.thinking;
+        return {
+          content: { parts: [{ text: block.thinking, thought: true }], role: 'model' },
+          finishReason: 'OTHER',
+          index: 0,
+        };
+      }
+      return null;
+    }
+    if (block?.type === 'text' && typeof block.text === 'string' && block.text.length > 0) {
+      return emitAnthropicStreamText(context, streamState, idx, block.text);
     }
     return null;
   }
@@ -899,12 +992,12 @@ export function mapAnthropicChunkToGemini(
     if (delta?.type === 'text_delta') {
       const text = delta.text || '';
       if (!text) return null;
-      context.accumulatedText += text;
-      return { content: { parts: [{ text }], role: 'model' }, finishReason: 'OTHER', index: 0 };
+      return emitAnthropicStreamText(context, streamState, idx, text);
     }
     if (delta?.type === 'thinking_delta') {
       const thinkingText = delta.thinking || '';
       if (!thinkingText) return null;
+      streamState.sawNativeThinking = true;
       context.accumulatedReasoning += thinkingText;
       return {
         content: { parts: [{ text: thinkingText, thought: true }], role: 'model' },
@@ -915,11 +1008,9 @@ export function mapAnthropicChunkToGemini(
     if (delta?.type === 'signature_delta') {
       const sig = delta.signature || '';
       if (!sig) return null;
-      return {
-        content: { parts: [{ text: '', thought: true, thoughtSignature: sig }], role: 'model' },
-        finishReason: 'OTHER',
-        index: 0,
-      };
+      streamState.sawNativeThinking = true;
+      appendPendingSignature(streamState, idx, sig);
+      return null;
     }
     if (delta?.type === 'input_json_delta' || delta?.type === 'input_delta') {
       const partial = delta.partial_json || '';
@@ -938,6 +1029,17 @@ export function mapAnthropicChunkToGemini(
     return null;
   }
 
+  if (type === 'content_block_stop') {
+    const idx = chunk.index ?? 0;
+    streamState.initialInputBlocks.delete(idx);
+    const parts: GeminiPart[] = [];
+    const sigPart = takePendingSignaturePart(streamState, idx);
+    if (sigPart) parts.push(sigPart);
+    parts.push(...flushTextBlockCursor(context, streamState, idx));
+    if (parts.length === 0) return null;
+    return { content: { parts, role: 'model' }, finishReason: 'OTHER', index: 0 };
+  }
+
   if (type === 'message_delta') {
     if (chunk.usage) {
       streamState.hasUsage = true;
@@ -953,10 +1055,12 @@ export function mapAnthropicChunkToGemini(
 
     const delta = chunk.delta;
     if (delta?.stop_reason) {
-      const parts =
+      const flushedParts = flushAllPendingStreamParts(context, streamState);
+      const toolParts =
         delta.stop_reason === 'tool_use' || Object.keys(context.toolCalls).length > 0
           ? collectToolParts(context, modelName, toolSchemas)
           : [];
+      const parts = [...flushedParts, ...toolParts];
       const meta = buildStreamUsageFields(streamState);
       activeStreamContexts.delete(streamId);
       markStreamFinished(streamId);
@@ -971,7 +1075,9 @@ export function mapAnthropicChunkToGemini(
   }
 
   if (type === 'message_stop') {
-    const parts = Object.keys(context.toolCalls).length > 0 ? collectToolParts(context, modelName, toolSchemas) : [];
+    const flushedParts = flushAllPendingStreamParts(context, streamState);
+    const toolParts = Object.keys(context.toolCalls).length > 0 ? collectToolParts(context, modelName, toolSchemas) : [];
+    const parts = [...flushedParts, ...toolParts];
     const meta = buildStreamUsageFields(streamState);
     activeStreamContexts.delete(streamId);
     return {
