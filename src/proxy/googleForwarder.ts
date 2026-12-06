@@ -23,7 +23,7 @@ export interface GoogleForwardLogger {
 
 export interface GoogleForwardDeps {
   httpsRequest: typeof https.request;
-  decompressBuffer: (buffer: Buffer, encodingHeader: string | string[] | undefined) => Buffer;
+  decompressBuffer: (buffer: Buffer, encodingHeader: string | string[] | undefined, maxOutputLength?: number) => Buffer;
   log: GoogleForwardLogger;
   trackUpstream: (request: http.ClientRequest) => void;
   isStopping: () => boolean;
@@ -285,10 +285,28 @@ export function forwardToGoogle(
       });
       proxyRes.once('end', () => {
         if (settled || deps.isStopping() || res.destroyed || res.writableEnded || res.socket?.destroyed) return;
-        settled = true;
         const fullResBody = Buffer.concat(responseChunks);
         const encoding = proxyRes.headers['content-encoding'];
-        const textInitial = deps.decompressBuffer(fullResBody, encoding).toString('utf-8');
+        let decompressed: Buffer;
+        try {
+          decompressed = deps.decompressBuffer(fullResBody, encoding, MAX_BUFFERED_GOOGLE_RESPONSE_BYTES);
+        } catch (err) {
+          deps.log.warn(
+            `[Proxy] Buffered upstream response for ${req.url} exceeded ${MAX_BUFFERED_GOOGLE_RESPONSE_BYTES} byte decompressed limit`,
+            err instanceof Error ? err.message : String(err),
+          );
+          failForwarding(502, 'Upstream response exceeded buffer limit.');
+          return;
+        }
+        if (decompressed.length > MAX_BUFFERED_GOOGLE_RESPONSE_BYTES) {
+          deps.log.warn(
+            `[Proxy] Buffered upstream response for ${req.url} exceeded ${MAX_BUFFERED_GOOGLE_RESPONSE_BYTES} byte decompressed limit`,
+          );
+          failForwarding(502, 'Upstream response exceeded buffer limit.');
+          return;
+        }
+        settled = true;
+        const textInitial = decompressed.toString('utf-8');
         let text = textInitial;
 
         deps.log.info(

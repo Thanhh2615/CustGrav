@@ -228,7 +228,20 @@ function currentLanguageServerPort(): number | undefined {
 
 import * as cryptoStore from './cryptoStore';
 
-function decompressBuffer(buffer: Buffer, encodingHeader: string | string[] | undefined): Buffer {
+class DecompressedResponseLimitError extends Error {
+  readonly code = 'ERR_DECOMPRESSED_RESPONSE_LIMIT';
+
+  constructor(limitBytes: number) {
+    super(`Decompressed response exceeded ${limitBytes} byte limit`);
+    this.name = 'DecompressedResponseLimitError';
+  }
+}
+
+function decompressBuffer(
+  buffer: Buffer,
+  encodingHeader: string | string[] | undefined,
+  maxOutputLength = 64 * 1024 * 1024,
+): Buffer {
   const rawEncoding = Array.isArray(encodingHeader) ? encodingHeader.join(',') : encodingHeader || '';
   const encodings = rawEncoding
     .split(',')
@@ -241,12 +254,21 @@ function decompressBuffer(buffer: Buffer, encodingHeader: string | string[] | un
     const zlib = require('zlib') as typeof import('zlib');
     let current = buffer;
     for (const enc of encodings) {
-      if (enc === 'gzip' || enc === 'x-gzip') current = zlib.gunzipSync(current, { maxOutputLength: 64 * 1024 * 1024 });
-      else if (enc === 'deflate') current = zlib.inflateSync(current, { maxOutputLength: 64 * 1024 * 1024 });
-      else if (enc === 'br') current = zlib.brotliDecompressSync(current, { maxOutputLength: 64 * 1024 * 1024 });
+      if (enc === 'gzip' || enc === 'x-gzip') current = zlib.gunzipSync(current, { maxOutputLength });
+      else if (enc === 'deflate') current = zlib.inflateSync(current, { maxOutputLength });
+      else if (enc === 'br') current = zlib.brotliDecompressSync(current, { maxOutputLength });
+      if (current.length > maxOutputLength) {
+        throw new DecompressedResponseLimitError(maxOutputLength);
+      }
     }
     return current;
   } catch (e) {
+    if (
+      e instanceof DecompressedResponseLimitError ||
+      (e && typeof e === 'object' && 'code' in e && (e as { code?: unknown }).code === 'ERR_BUFFER_TOO_LARGE')
+    ) {
+      throw new DecompressedResponseLimitError(maxOutputLength);
+    }
     log.error('[Proxy] Response decompression failed:', e);
     return buffer;
   }
@@ -1349,7 +1371,11 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
           responded = true;
           try {
             const rawBuf = Buffer.concat(chunks);
-            const googleBody = decompressBuffer(rawBuf, googleRes.headers?.['content-encoding']).toString('utf8');
+            const googleBody = decompressBuffer(
+              rawBuf,
+              googleRes.headers?.['content-encoding'],
+              maxModelsBytes,
+            ).toString('utf8');
             const googleJson = JSON.parse(googleBody) as { models?: unknown[] };
             const customModels = loadCustomModels();
             const mappedCustom = customModels.map((m) => mapListedCustomModel(m, true));

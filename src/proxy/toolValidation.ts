@@ -159,22 +159,41 @@ export function validateStreamingToolEvent(params: StreamingToolValidationParams
 }
 
 /** Validate non-streaming tool calls in a parsed JSON response; returns true when any tool calls exist. */
-export function validateNonStreamingToolCalls(format: ApiFormat, parsed: Record<string, unknown>): boolean {
+export function validateNonStreamingToolCalls(
+  format: ApiFormat,
+  parsed: Record<string, unknown>,
+  onToolCallsSeen?: () => void,
+): boolean {
   let sawTools = false;
+  const markSeen = () => {
+    if (sawTools) return;
+    sawTools = true;
+    onToolCallsSeen?.();
+  };
   const choices = Array.isArray(parsed.choices)
-    ? (parsed.choices as Array<{ message?: { tool_calls?: Array<{ function?: { arguments?: unknown } }> } }>)
+    ? (parsed.choices as Array<{ message?: { tool_calls?: unknown } }>)
     : undefined;
   const chatTools = choices?.[0]?.message?.tool_calls;
   if (Array.isArray(chatTools) && chatTools.length > 0) {
-    sawTools = true;
-    for (const tool of chatTools) validateToolArguments(tool.function?.arguments);
+    markSeen();
+    for (const tool of chatTools) {
+      if (!tool || typeof tool !== 'object') {
+        throw new ToolArgumentValidationError('Upstream returned malformed tool call entry.');
+      }
+      const record = tool as { function?: unknown };
+      if (record.function !== undefined && (record.function === null || typeof record.function !== 'object')) {
+        throw new ToolArgumentValidationError('Upstream returned malformed tool call function.');
+      }
+      const fn = record.function as { arguments?: unknown } | undefined;
+      validateToolArguments(fn?.arguments);
+    }
   }
   if (format === 'openai-responses' && Array.isArray(parsed.output)) {
     for (const item of parsed.output) {
       if (!item || typeof item !== 'object') continue;
       const record = item as Record<string, unknown>;
       if (record.type === 'function_call') {
-        sawTools = true;
+        markSeen();
         validateToolArguments(record.arguments);
       }
     }

@@ -1017,6 +1017,26 @@ describe('bounded buffering and stream error/abort resilience', () => {
     expect(chunksSent).toBeLessThan(20);
   });
 
+  it('aborts gzip-compressed buffered forwardToGoogle responses whose decompressed body exceeds 16 MiB with HTTP 502', async () => {
+    const oversizedPlaintext = Buffer.alloc(17 * 1024 * 1024, 0x61); // 17 MiB > 16 MiB
+    const compressedBomb = zlib.gzipSync(oversizedPlaintext);
+    expect(compressedBomb.length).toBeLessThan(1024 * 1024); // Small wire size (< 1 MiB)
+    const upstream = await serve((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Content-Encoding': 'gzip',
+        });
+        res.end(compressedBomb);
+      });
+    });
+    const proxy = await fixture(upstream);
+    const result = await post(`${proxy.url}/v1internal:loadCodeAssist`, '{}', false);
+    expect(result.status).toBe(502);
+    expect(JSON.parse(result.body.toString('utf8')).error?.message).toContain('buffer limit');
+  });
+
   it('returns HTTP 502 cleanly when buffered or piped upstream proxyRes emits error or aborted', async () => {
     let mode: 'buffered-reset' | 'piped-reset' | 'ok' = 'buffered-reset';
     const upstream = await serve((req, res) => {

@@ -579,8 +579,8 @@ async function consumeJsonUpstream(params) {
         (format === 'anthropic' && (!parsed || !Array.isArray(parsed.content)))) {
         throw createUpstreamError('Upstream returned an invalid completion.');
     }
-    if (parsed && (0, toolValidation_1.validateNonStreamingToolCalls)(format, parsed)) {
-        onUpstreamOutput();
+    if (parsed) {
+        (0, toolValidation_1.validateNonStreamingToolCalls)(format, parsed, onUpstreamOutput);
     }
     // Some compatible endpoints return a complete JSON response even when stream=true.
     const mapped = registry.translateResponse(model.provider, effectivePayload, stateKey, format, toolSchemas, artifactContext);

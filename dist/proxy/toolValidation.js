@@ -130,16 +130,31 @@ function validateStreamingToolEvent(params) {
     }
 }
 /** Validate non-streaming tool calls in a parsed JSON response; returns true when any tool calls exist. */
-function validateNonStreamingToolCalls(format, parsed) {
+function validateNonStreamingToolCalls(format, parsed, onToolCallsSeen) {
     let sawTools = false;
+    const markSeen = () => {
+        if (sawTools)
+            return;
+        sawTools = true;
+        onToolCallsSeen?.();
+    };
     const choices = Array.isArray(parsed.choices)
         ? parsed.choices
         : undefined;
     const chatTools = choices?.[0]?.message?.tool_calls;
     if (Array.isArray(chatTools) && chatTools.length > 0) {
-        sawTools = true;
-        for (const tool of chatTools)
-            validateToolArguments(tool.function?.arguments);
+        markSeen();
+        for (const tool of chatTools) {
+            if (!tool || typeof tool !== 'object') {
+                throw new ToolArgumentValidationError('Upstream returned malformed tool call entry.');
+            }
+            const record = tool;
+            if (record.function !== undefined && (record.function === null || typeof record.function !== 'object')) {
+                throw new ToolArgumentValidationError('Upstream returned malformed tool call function.');
+            }
+            const fn = record.function;
+            validateToolArguments(fn?.arguments);
+        }
     }
     if (format === 'openai-responses' && Array.isArray(parsed.output)) {
         for (const item of parsed.output) {
@@ -147,7 +162,7 @@ function validateNonStreamingToolCalls(format, parsed) {
                 continue;
             const record = item;
             if (record.type === 'function_call') {
-                sawTools = true;
+                markSeen();
                 validateToolArguments(record.arguments);
             }
         }

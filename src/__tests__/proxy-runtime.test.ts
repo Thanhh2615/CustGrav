@@ -642,6 +642,44 @@ describe('real upstream HTTP routing', () => {
       expect(requests).toBe(1);
       expect(fallbacks).toBe(0);
     });
+
+    it('rejects a non-streaming JSON response with malformed tool_calls: [null] without retrying or falling back', async () => {
+      let requests = 0;
+      let fallbacks = 0;
+      const upstream = await serve((_req, res) => {
+        requests++;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'chatcmpl-malformed',
+            object: 'chat.completion',
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: 'assistant',
+                  content: null,
+                  tool_calls: [null],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          }),
+        );
+      });
+      const fallback = model(
+        await serve((_req, res) => {
+          fallbacks++;
+          success(res);
+        }),
+      );
+      const configured = model(upstream, { maxRetries: 2, fallbackModels: [fallback.name] });
+      const response = await fetch(await proxy([configured, fallback], false));
+      expect(response.status).toBe(502);
+      expect(await response.text()).toContain('malformed tool call');
+      expect(requests).toBe(1);
+      expect(fallbacks).toBe(0);
+    });
   });
 
   it.each([400, 422])(

@@ -39,5 +39,5 @@ export declare function resolveOpenAIDeltaToolIndex(stateKey: string, pending: R
  */
 export declare function validateStreamingToolEvent(params: StreamingToolValidationParams): void;
 /** Validate non-streaming tool calls in a parsed JSON response; returns true when any tool calls exist. */
-export declare function validateNonStreamingToolCalls(format: ApiFormat, parsed: Record<string, unknown>): boolean;
+export declare function validateNonStreamingToolCalls(format: ApiFormat, parsed: Record<string, unknown>, onToolCallsSeen?: () => void): boolean;
 //# sourceMappingURL=toolValidation.d.ts.map

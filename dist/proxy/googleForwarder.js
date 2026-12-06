@@ -232,10 +232,24 @@ function forwardToGoogle(req, res, reqBody, deps, nativeSubagent, cloudCodeOrigi
             proxyRes.once('end', () => {
                 if (settled || deps.isStopping() || res.destroyed || res.writableEnded || res.socket?.destroyed)
                     return;
-                settled = true;
                 const fullResBody = Buffer.concat(responseChunks);
                 const encoding = proxyRes.headers['content-encoding'];
-                const textInitial = deps.decompressBuffer(fullResBody, encoding).toString('utf-8');
+                let decompressed;
+                try {
+                    decompressed = deps.decompressBuffer(fullResBody, encoding, exports.MAX_BUFFERED_GOOGLE_RESPONSE_BYTES);
+                }
+                catch (err) {
+                    deps.log.warn(`[Proxy] Buffered upstream response for ${req.url} exceeded ${exports.MAX_BUFFERED_GOOGLE_RESPONSE_BYTES} byte decompressed limit`, err instanceof Error ? err.message : String(err));
+                    failForwarding(502, 'Upstream response exceeded buffer limit.');
+                    return;
+                }
+                if (decompressed.length > exports.MAX_BUFFERED_GOOGLE_RESPONSE_BYTES) {
+                    deps.log.warn(`[Proxy] Buffered upstream response for ${req.url} exceeded ${exports.MAX_BUFFERED_GOOGLE_RESPONSE_BYTES} byte decompressed limit`);
+                    failForwarding(502, 'Upstream response exceeded buffer limit.');
+                    return;
+                }
+                settled = true;
+                const textInitial = decompressed.toString('utf-8');
                 let text = textInitial;
                 deps.log.info(`[Proxy] Response for ${req.url} (status: ${proxyRes.statusCode}, encoding: ${encoding}, length: ${text.length})`);
                 // P0-3: Response body content is NOT logged to disk. Only metadata.

@@ -49,6 +49,8 @@ function resolveFormatForCatalog(model, resolveApiFormatFn) {
     }
     if (model.provider === 'google' || model.provider === 'google-cloudcode')
         return 'google';
+    if (model.provider === 'openai-responses')
+        return 'openai-responses';
     return 'openai';
 }
 function advertisedMaxTokens(model, cap) {

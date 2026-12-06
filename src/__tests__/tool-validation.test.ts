@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   ToolArgumentValidationError,
   clearDeltaToolIndex,
+  validateNonStreamingToolCalls,
   validateStreamingToolEvent,
   validateToolArguments,
 } from '../proxy/toolValidation';
@@ -101,12 +102,12 @@ describe('toolValidation', () => {
       ).toThrow(/incomplete tool arguments/);
     });
 
-    it('handles OpenAI Chat indexless tool_calls deltas matched by id and sequential name', () => {
+    it('handles OpenAI Chat indexless tool_calls deltas by opening a new slot instead of concatenating onto the previous slot', () => {
       const stateKey = nextKey('openai-indexless');
       const pending = {
         '0': { id: 'call_a', name: 'first_tool', arguments: '{"ok":true}' },
       };
-      // First chunk establishes last index 0, second tool without index starts new slot 1 with invalid JSON
+      // First chunk establishes last index 0.
       validateStreamingToolEvent({
         format: 'openai',
         stateKey,
@@ -117,6 +118,8 @@ describe('toolValidation', () => {
           ],
         },
       });
+      // Second indexless tool with complete valid JSON MUST pass only if opened in a new slot (1).
+      // If wrongly concatenated onto slot 0, '{"ok":true}{"step":2}' would fail JSON.parse and throw.
       expect(() =>
         validateStreamingToolEvent({
           format: 'openai',
@@ -126,14 +129,14 @@ describe('toolValidation', () => {
             choices: [
               {
                 delta: {
-                  tool_calls: [{ function: { name: 'second_tool', arguments: '{"broken":' } }],
+                  tool_calls: [{ function: { name: 'second_tool', arguments: '{"step":2}' } }],
                 },
                 finish_reason: 'tool_calls',
               },
             ],
           },
         }),
-      ).toThrow(/incomplete tool arguments/);
+      ).not.toThrow();
     });
 
     it('validates OpenAI Responses output_item.done and response.completed / response.incomplete', () => {
@@ -237,6 +240,38 @@ describe('toolValidation', () => {
           chunk: { type: 'message_stop' },
         }),
       ).toThrow(/invalid tool arguments/);
+    });
+  });
+
+  describe('validateNonStreamingToolCalls', () => {
+    it('marks output seen before throwing ToolArgumentValidationError on malformed entries like [null]', () => {
+      let seenBeforeThrow = false;
+      expect(() =>
+        validateNonStreamingToolCalls(
+          'openai',
+          {
+            choices: [{ message: { tool_calls: [null] } }],
+          },
+          () => {
+            seenBeforeThrow = true;
+          },
+        ),
+      ).toThrow(ToolArgumentValidationError);
+      expect(seenBeforeThrow).toBe(true);
+
+      let seenBadFn = false;
+      expect(() =>
+        validateNonStreamingToolCalls(
+          'openai',
+          {
+            choices: [{ message: { tool_calls: [{ function: null }] } }],
+          },
+          () => {
+            seenBadFn = true;
+          },
+        ),
+      ).toThrow(ToolArgumentValidationError);
+      expect(seenBadFn).toBe(true);
     });
   });
 });

@@ -666,8 +666,8 @@ export async function consumeJsonUpstream(params: StreamPipelineParams): Promise
   ) {
     throw createUpstreamError('Upstream returned an invalid completion.');
   }
-  if (parsed && validateNonStreamingToolCalls(format, parsed)) {
-    onUpstreamOutput();
+  if (parsed) {
+    validateNonStreamingToolCalls(format, parsed, onUpstreamOutput);
   }
   // Some compatible endpoints return a complete JSON response even when stream=true.
   const mapped = registry.translateResponse(

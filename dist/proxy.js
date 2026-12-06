@@ -127,7 +127,14 @@ function currentLanguageServerPort() {
     }
 }
 const cryptoStore = __importStar(require("./cryptoStore"));
-function decompressBuffer(buffer, encodingHeader) {
+class DecompressedResponseLimitError extends Error {
+    constructor(limitBytes) {
+        super(`Decompressed response exceeded ${limitBytes} byte limit`);
+        this.code = 'ERR_DECOMPRESSED_RESPONSE_LIMIT';
+        this.name = 'DecompressedResponseLimitError';
+    }
+}
+function decompressBuffer(buffer, encodingHeader, maxOutputLength = 64 * 1024 * 1024) {
     const rawEncoding = Array.isArray(encodingHeader) ? encodingHeader.join(',') : encodingHeader || '';
     const encodings = rawEncoding
         .split(',')
@@ -142,15 +149,22 @@ function decompressBuffer(buffer, encodingHeader) {
         let current = buffer;
         for (const enc of encodings) {
             if (enc === 'gzip' || enc === 'x-gzip')
-                current = zlib.gunzipSync(current, { maxOutputLength: 64 * 1024 * 1024 });
+                current = zlib.gunzipSync(current, { maxOutputLength });
             else if (enc === 'deflate')
-                current = zlib.inflateSync(current, { maxOutputLength: 64 * 1024 * 1024 });
+                current = zlib.inflateSync(current, { maxOutputLength });
             else if (enc === 'br')
-                current = zlib.brotliDecompressSync(current, { maxOutputLength: 64 * 1024 * 1024 });
+                current = zlib.brotliDecompressSync(current, { maxOutputLength });
+            if (current.length > maxOutputLength) {
+                throw new DecompressedResponseLimitError(maxOutputLength);
+            }
         }
         return current;
     }
     catch (e) {
+        if (e instanceof DecompressedResponseLimitError ||
+            (e && typeof e === 'object' && 'code' in e && e.code === 'ERR_BUFFER_TOO_LARGE')) {
+            throw new DecompressedResponseLimitError(maxOutputLength);
+        }
         electron_log_1.default.error('[Proxy] Response decompression failed:', e);
         return buffer;
     }
@@ -1102,7 +1116,7 @@ function handleRequest(req, res) {
                     responded = true;
                     try {
                         const rawBuf = Buffer.concat(chunks);
-                        const googleBody = decompressBuffer(rawBuf, googleRes.headers?.['content-encoding']).toString('utf8');
+                        const googleBody = decompressBuffer(rawBuf, googleRes.headers?.['content-encoding'], maxModelsBytes).toString('utf8');
                         const googleJson = JSON.parse(googleBody);
                         const customModels = loadCustomModels();
                         const mappedCustom = customModels.map((m) => (0, catalogInjector_1.mapListedCustomModel)(m, true));

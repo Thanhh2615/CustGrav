@@ -13,7 +13,7 @@ export interface GoogleForwardLogger {
 }
 export interface GoogleForwardDeps {
     httpsRequest: typeof https.request;
-    decompressBuffer: (buffer: Buffer, encodingHeader: string | string[] | undefined) => Buffer;
+    decompressBuffer: (buffer: Buffer, encodingHeader: string | string[] | undefined, maxOutputLength?: number) => Buffer;
     log: GoogleForwardLogger;
     trackUpstream: (request: http.ClientRequest) => void;
     isStopping: () => boolean;

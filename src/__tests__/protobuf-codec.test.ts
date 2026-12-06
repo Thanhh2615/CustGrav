@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
 import {
   PROTO_INT32_MAX,
   encodeModelEntryForGetModels,
@@ -11,6 +15,7 @@ import {
   toProtoInt32,
   type ProtoField,
 } from '../proxy/protobufCodec';
+import { resolveFormatForCatalog } from '../proxy/catalogInjector';
 
 describe('protobufCodec', () => {
   describe('toProtoInt32', () => {
@@ -139,6 +144,45 @@ describe('protobufCodec', () => {
       expect((parsedCustom[0].value as Buffer).toString('utf8')).toBe('models/custom-x');
       expect((parsedCustom[1].value as Buffer).toString('utf8')).toBe('Custom X');
       expect(parsedCustom[2].value).toBe(0);
+    });
+  });
+
+  describe('catalogInjector resolveFormatForCatalog provider resolution', () => {
+    it('uses CommonJS ../providers when available and falls back cleanly when ../providers is unavailable', () => {
+      // 1. Live CommonJS ../providers resolution branch
+      expect(resolveFormatForCatalog({ provider: 'deepseek' })).toBe('anthropic');
+      expect(resolveFormatForCatalog({ provider: 'openai' })).toBe('openai');
+      expect(resolveFormatForCatalog({ provider: 'openai', apiFormat: 'openai-responses' })).toBe('openai-responses');
+
+      // 2. Unavailable ../providers fallback branch executed in an isolated VM context
+      const compiledCatalog = ts.transpileModule(
+        fs.readFileSync(path.resolve('src/proxy/catalogInjector.ts'), 'utf8'),
+        {
+          compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
+        },
+      ).outputText;
+      const mod = { exports: {} as { resolveFormatForCatalog: typeof resolveFormatForCatalog } };
+      runInNewContext(compiledCatalog, {
+        module: mod,
+        exports: mod.exports,
+        Buffer,
+        URL,
+        require: (id: string) => {
+          if (id === '../providers') throw new Error('providers module unavailable');
+          if (id === './modelUtils') return { formatModelLabel: (m: { name: string }) => m.name };
+          if (id === './modelCatalog') return { sanitizeAICodeFetchConfigBody: (s: string) => s };
+          if (id === './subagentModels') return { isNativeOrchestratorRole: () => false };
+          return {};
+        },
+      });
+      expect(mod.exports.resolveFormatForCatalog({ provider: 'deepseek' })).toBe('anthropic');
+      expect(mod.exports.resolveFormatForCatalog({ provider: 'google-cloudcode' })).toBe('google');
+      expect(mod.exports.resolveFormatForCatalog({ provider: 'openai-responses' })).toBe('openai-responses');
+      expect(mod.exports.resolveFormatForCatalog({ provider: 'ollama' })).toBe('openai');
+      expect(mod.exports.resolveFormatForCatalog({ provider: 'openai' })).toBe('openai');
+      expect(mod.exports.resolveFormatForCatalog({ provider: 'custom', apiFormat: 'openai-responses' })).toBe(
+        'openai-responses',
+      );
     });
   });
 });

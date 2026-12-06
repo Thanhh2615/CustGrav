@@ -75,6 +75,7 @@ export function resolveFormatForCatalog(
     return 'anthropic';
   }
   if (model.provider === 'google' || model.provider === 'google-cloudcode') return 'google';
+  if (model.provider === 'openai-responses') return 'openai-responses';
   return 'openai';
 }
 
