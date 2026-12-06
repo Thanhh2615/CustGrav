@@ -1188,6 +1188,14 @@ function proxyToGoogle(
     .finally(() => res.off('close', cancel));
 }
 
+const MAX_BUFFERED_GOOGLE_RESPONSE_BYTES = 16 * 1024 * 1024;
+const LS_FORWARDED_HEADERS = [
+  'authorization',
+  'x-codeium-csrf-token',
+  'connect-protocol-version',
+  'content-type',
+] as const;
+
 function forwardToGoogle(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -1239,7 +1247,10 @@ function forwardToGoogle(
   };
 
   let nativeResponse: http.IncomingMessage | undefined;
+  let settled = false;
   const failForwarding = (status: number, message: string) => {
+    if (settled) return;
+    settled = true;
     if (stoppingProxy || res.destroyed || res.writableEnded || res.socket?.destroyed) return;
     if (res.headersSent) {
       res.destroy();
@@ -1298,7 +1309,12 @@ function forwardToGoogle(
           cloudCodeOrigin || targetUrl,
         )
           .then((handled) => {
-            if (handled || stoppingProxy || res.destroyed || res.writableEnded) return;
+            if (settled || stoppingProxy || res.destroyed || res.writableEnded) return;
+            if (handled) {
+              settled = true;
+              return;
+            }
+            settled = true;
             const responseHeaders = forwardingHeaders(proxyRes.headers);
             responseHeaders['content-length'] = String(original.length);
             res.writeHead(proxyRes.statusCode || 429, responseHeaders);
@@ -1318,10 +1334,41 @@ function forwardToGoogle(
       return;
     }
 
+    const handleProxyResFailure = (reason: string) => {
+      if (settled) return;
+      log.error(`[Proxy] Upstream Google response ${reason} (${req.method} ${req.url})`);
+      failForwarding(502, `Upstream response ${reason}.`);
+      proxyRes.destroy();
+    };
+    proxyRes.once('error', (err) => handleProxyResFailure(`error: ${err.message}`));
+    proxyRes.once('aborted', () => handleProxyResFailure('aborted'));
+    proxyRes.once('close', () => {
+      if (!settled && !proxyRes.complete) {
+        handleProxyResFailure('closed prematurely');
+      }
+    });
+
     if (shouldBufferAndModify) {
       const responseChunks: Buffer[] = [];
-      proxyRes.on('data', (chunk) => responseChunks.push(chunk));
-      proxyRes.on('end', () => {
+      let totalBytes = 0;
+      proxyRes.on('data', (chunk: Buffer | string) => {
+        if (settled) return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += buf.length;
+        if (totalBytes > MAX_BUFFERED_GOOGLE_RESPONSE_BYTES) {
+          log.warn(
+            `[Proxy] Buffered upstream response for ${req.url} exceeded ${MAX_BUFFERED_GOOGLE_RESPONSE_BYTES} byte limit`,
+          );
+          failForwarding(502, 'Upstream response exceeded buffer limit.');
+          proxyRes.destroy();
+          proxyReq.destroy();
+          return;
+        }
+        responseChunks.push(buf);
+      });
+      proxyRes.once('end', () => {
+        if (settled || stoppingProxy || res.destroyed || res.writableEnded || res.socket?.destroyed) return;
+        settled = true;
         const fullResBody = Buffer.concat(responseChunks);
         const encoding = proxyRes.headers['content-encoding'];
         const textInitial = decompressBuffer(fullResBody, encoding).toString('utf-8');
@@ -1393,6 +1440,9 @@ function forwardToGoogle(
         res.end(modifiedBuffer);
       });
     } else {
+      proxyRes.once('end', () => {
+        settled = true;
+      });
       res.writeHead(proxyRes.statusCode || 200, forwardingHeaders(proxyRes.headers));
       proxyRes.pipe(res);
     }
@@ -1770,7 +1820,12 @@ function encodeModelEntryForGetModels(
 
 // ─── GetAvailableModels Proxy Handler ───────────────────────────────────────
 
-function handleGetAvailableModelsProxy(res: http.ServerResponse, reqBody: Buffer, lsUrl: string): void {
+function handleGetAvailableModelsProxy(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  reqBody: Buffer,
+  lsUrl: string,
+): void {
   const lsParsed = languageServerModelsUrl(lsUrl, currentLanguageServerPort());
   if (!lsParsed) {
     res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -1781,25 +1836,82 @@ function handleGetAvailableModelsProxy(res: http.ServerResponse, reqBody: Buffer
   }
   const client = lsParsed.protocol === 'https:' ? https : http;
 
+  const sanitizedIncoming = forwardingHeaders(req.headers);
+  const outboundHeaders: Record<string, string> = {
+    'content-type': 'application/grpc-web+proto',
+    accept: 'application/grpc-web+proto',
+    'content-length': String(reqBody.length),
+  };
+  for (const name of LS_FORWARDED_HEADERS) {
+    const value = sanitizedIncoming[name];
+    if (typeof value === 'string' && value.length > 0) {
+      outboundHeaders[name] = value;
+    } else if (Array.isArray(value) && value.length > 0) {
+      outboundHeaders[name] = value.join(', ');
+    }
+  }
+
   const options: https.RequestOptions = {
     method: 'POST',
     hostname: lsParsed.hostname,
     port: lsParsed.port || (lsParsed.protocol === 'https:' ? '443' : '80'),
     path: lsParsed.pathname + lsParsed.search,
-    headers: {
-      'Content-Type': 'application/grpc-web+proto',
-      Accept: 'application/grpc-web+proto',
-      'Content-Length': String(reqBody.length),
-    },
+    headers: outboundHeaders,
     // The app's own loopback language server uses a self-signed certificate.
     // This exception is reachable only after matching its trusted port and RPC path.
     rejectUnauthorized: false,
   };
 
+  let settled = false;
+  const failLsProxy = (status: number, message: string) => {
+    if (settled) return;
+    settled = true;
+    if (stoppingProxy || res.destroyed || res.writableEnded || res.socket?.destroyed) return;
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
+    res.writeHead(status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { message } }));
+  };
+
   const lsReq = client.request(options, (lsRes) => {
     const chunks: Buffer[] = [];
-    lsRes.on('data', (chunk: Buffer) => chunks.push(chunk));
-    lsRes.on('end', () => {
+    let totalBytes = 0;
+
+    const handleLsResFailure = (reason: string) => {
+      if (settled) return;
+      log.error(`[Proxy] LS ${reason} for GetAvailableModels`);
+      failLsProxy(502, `Language server response ${reason}.`);
+      lsRes.destroy();
+    };
+    lsRes.once('error', (err) => handleLsResFailure(`error: ${err.message}`));
+    lsRes.once('aborted', () => handleLsResFailure('aborted'));
+    lsRes.once('close', () => {
+      if (!settled && !lsRes.complete) {
+        handleLsResFailure('closed prematurely');
+      }
+    });
+
+    lsRes.on('data', (chunk: Buffer | string) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+      if (totalBytes > MAX_BUFFERED_GOOGLE_RESPONSE_BYTES) {
+        log.warn(
+          `[Proxy] GetAvailableModels response exceeded ${MAX_BUFFERED_GOOGLE_RESPONSE_BYTES} byte buffer limit`,
+        );
+        failLsProxy(502, 'Language server response exceeded buffer limit.');
+        lsRes.destroy();
+        lsReq.destroy();
+        return;
+      }
+      chunks.push(buf);
+    });
+
+    lsRes.once('end', () => {
+      if (settled || stoppingProxy || res.destroyed || res.writableEnded || res.socket?.destroyed) return;
+      settled = true;
       const responseBuf = Buffer.concat(chunks);
       const customModels = loadCustomModels();
       const identities = modelIdentities(customModels);
@@ -1853,33 +1965,22 @@ function handleGetAvailableModelsProxy(res: http.ServerResponse, reqBody: Buffer
       });
       res.end(modifiedBuf);
     });
-
-    lsRes.on('error', (err) => {
-      if (stoppingProxy || res.destroyed || res.socket?.destroyed) return;
-      log.error('[Proxy] LS error for GetAvailableModels:', err.message);
-      if (!res.headersSent) {
-        res.writeHead(502);
-        res.end();
-      }
-    });
   });
 
-  lsReq.setTimeout(30_000, () => {
+  lsReq.setTimeout(30_000);
+  lsReq.once('timeout', () => {
     log.error('[Proxy] GetAvailableModels forward timed out');
+    failLsProxy(504, 'GetAvailableModels forward timed out.');
     lsReq.destroy();
-    if (!res.headersSent) {
-      res.writeHead(504);
-      res.end();
-    }
   });
 
-  lsReq.on('error', (err) => {
-    if (stoppingProxy || res.destroyed || res.socket?.destroyed) return;
+  lsReq.once('error', (err) => {
     log.error('[Proxy] GetAvailableModels forward error:', err.message);
-    if (!res.headersSent) {
-      res.writeHead(502);
-      res.end();
-    }
+    failLsProxy(502, `GetAvailableModels forward error: ${err.message}`);
+  });
+
+  res.once('close', () => {
+    if (!res.writableFinished) lsReq.destroy();
   });
 
   trackUpstream(lsReq);
@@ -1975,7 +2076,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
       const gavParsed = new URL(req.url!, 'http://127.0.0.1');
       const lsUrl = gavParsed.searchParams.get('ls');
       if (lsUrl) {
-        handleGetAvailableModelsProxy(res, fullBody, lsUrl);
+        handleGetAvailableModelsProxy(req, res, fullBody, lsUrl);
         return;
       }
       res.writeHead(400, { 'Content-Type': 'application/json' });

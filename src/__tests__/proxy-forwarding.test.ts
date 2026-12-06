@@ -54,6 +54,7 @@ async function fixture(
   lookup?: ConstructorParameters<typeof CloudCodeRouting>[1],
   shutdownGraceMs?: number,
   models: Record<string, unknown>[] = [],
+  onHttpRequest?: (req: http.ClientRequest, options: http.RequestOptions) => void,
 ) {
   const directory = fs.mkdtempSync(path.join(tmpdir(), 'agy-forwarding-'));
   directories.push(directory);
@@ -64,6 +65,21 @@ async function fixture(
   const dependencies: Record<string, unknown> = {
     http: {
       ...http,
+      request: (
+        urlOrOptions: string | URL | http.RequestOptions,
+        optionsOrCb?: http.RequestOptions | ((response: http.IncomingMessage) => void),
+        maybeCb?: (response: http.IncomingMessage) => void,
+      ) => {
+        const req = (http.request as (...args: unknown[]) => http.ClientRequest)(
+          urlOrOptions,
+          optionsOrCb,
+          maybeCb,
+        );
+        if (onHttpRequest && typeof urlOrOptions === 'object' && !(urlOrOptions instanceof URL)) {
+          onHttpRequest(req, urlOrOptions);
+        }
+        return req;
+      },
       createServer: (handler: http.RequestListener) => {
         const server = http.createServer(handler);
         servers.push(server);
@@ -117,7 +133,11 @@ async function fixture(
     },
   };
   const module = {
-    exports: {} as { startProxy(options: ProxyStartOptions): Promise<number>; stopProxy(): Promise<void> },
+    exports: {} as {
+      startProxy(options: ProxyStartOptions): Promise<number>;
+      stopProxy(): Promise<void>;
+      setLanguageServerPortResolver(resolve: () => number | undefined): void;
+    },
   };
   runInNewContext(compiled, {
     module,
@@ -140,6 +160,7 @@ async function fixture(
     forwarded,
     log,
     stop: module.exports.stopProxy,
+    setLanguageServerPortResolver: module.exports.setLanguageServerPortResolver,
   };
 }
 
@@ -956,5 +977,230 @@ describe('proxy.ts parity: fail-closed identity, GET /v1beta/models, and Cloud C
     expect(await res.json()).toEqual({ summary: 'alt-routed' });
     expect(lookupCalls).toHaveLength(1);
     expect(proxy.forwarded[0].target).toBe('https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary');
+  });
+});
+
+describe('bounded buffering and stream error/abort resilience', () => {
+  it('aborts buffered forwardToGoogle responses exceeding 16 MiB with HTTP 502', async () => {
+    const chunk = Buffer.alloc(4 * 1024 * 1024, 0x61); // 4 MiB
+    let chunksSent = 0;
+    let serverClosed = false;
+    const upstream = await serve((req, res) => {
+      req.resume();
+      req.socket.once('close', () => {
+        serverClosed = true;
+      });
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        const pump = () => {
+          if (serverClosed || res.destroyed || res.writableEnded || chunksSent >= 20) {
+            if (!res.destroyed && !res.writableEnded) res.end();
+            return;
+          }
+          chunksSent++;
+          res.write(chunk);
+          setTimeout(pump, 2);
+        };
+        pump();
+      });
+    });
+    const proxy = await fixture(upstream);
+    const result = await post(`${proxy.url}/v1internal:loadCodeAssist`, '{}', false);
+    expect(result.status).toBe(502);
+    expect(JSON.parse(result.body.toString('utf8')).error?.message).toContain('buffer limit');
+    expect(chunksSent).toBeLessThan(20);
+  });
+
+  it('returns HTTP 502 cleanly when buffered or piped upstream proxyRes emits error or aborted', async () => {
+    let mode: 'buffered-reset' | 'piped-reset' | 'ok' = 'buffered-reset';
+    const upstream = await serve((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        if (mode === 'ok') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end('{"ok":true}');
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': mode === 'buffered-reset' ? 'application/json' : 'text/event-stream',
+        });
+        res.write(mode === 'buffered-reset' ? '{"partial":' : 'data: {"partial":true}\n\n');
+        setTimeout(() => {
+          res.socket?.destroy();
+        }, 10);
+      });
+    });
+    const proxy = await fixture(upstream);
+
+    // 1. Buffered path (shouldBufferAndModify = true) returns clean HTTP 502
+    mode = 'buffered-reset';
+    const bufferedResult = await post(`${proxy.url}/v1internal:loadCodeAssist`, '{}', false);
+    expect(bufferedResult.status).toBe(502);
+
+    // 2. Streaming pipe path (else proxyRes.pipe(res)) destroys response cleanly on mid-stream reset without hanging
+    mode = 'piped-reset';
+    const pipedOutcome = await new Promise<{ status: number; interrupted: boolean; timedOut: boolean }>((resolve) => {
+      let settled = false;
+      const done = (outcome: { status: number; interrupted: boolean; timedOut: boolean }) => {
+        if (settled) return;
+        settled = true;
+        resolve(outcome);
+      };
+      const req = http.request(
+        `${proxy.url}/v1beta/models/gemini-2.5-flash:streamGenerateContent`,
+        { method: 'POST', headers: { 'content-type': 'application/json' } },
+        (response) => {
+          const status = response.statusCode || 0;
+          response.resume();
+          response.once('error', () => done({ status, interrupted: true, timedOut: false }));
+          response.once('aborted', () => done({ status, interrupted: true, timedOut: false }));
+          response.once('close', () => done({ status, interrupted: !response.complete, timedOut: false }));
+          response.once('end', () => done({ status, interrupted: false, timedOut: false }));
+        },
+      );
+      req.setTimeout(2000, () => {
+        req.destroy();
+        done({ status: 0, interrupted: false, timedOut: true });
+      });
+      req.on('error', () => done({ status: 0, interrupted: true, timedOut: false }));
+      req.end('{}');
+    });
+    expect(pipedOutcome.timedOut).toBe(false);
+    expect(pipedOutcome.status).toBe(200);
+    expect(pipedOutcome.interrupted).toBe(true);
+
+    // Proxy stays healthy after both failures
+    mode = 'ok';
+    const recovery = await post(`${proxy.url}/v1internal:loadCodeAssist`, '{}', false);
+    expect(recovery.status).toBe(200);
+  });
+
+  it('bounds /GetAvailableModels upstream buffer and returns 502 on lsRes error or lsReq timeout', async () => {
+    let lsMode: 'overflow' | 'abort' | 'timeout' = 'overflow';
+    let activeLsReq: http.ClientRequest | undefined;
+    const observedTimeouts: number[] = [];
+    const chunk = Buffer.alloc(4 * 1024 * 1024, 0x62);
+    let chunksSent = 0;
+    let lsClosed = false;
+
+    const lsServer = await serve((req, res) => {
+      req.resume();
+      req.socket.once('close', () => {
+        lsClosed = true;
+      });
+      req.on('end', () => {
+        if (lsMode === 'overflow') {
+          res.writeHead(200, { 'Content-Type': 'application/grpc-web+proto' });
+          const pump = () => {
+            if (lsClosed || res.destroyed || res.writableEnded || chunksSent >= 20) {
+              if (!res.destroyed && !res.writableEnded) res.end();
+              return;
+            }
+            chunksSent++;
+            res.write(chunk);
+            setTimeout(pump, 2);
+          };
+          pump();
+        } else if (lsMode === 'abort') {
+          res.writeHead(200, { 'Content-Type': 'application/grpc-web+proto' });
+          res.write(Buffer.from([0, 0, 0, 0, 10, 1, 2]));
+          setTimeout(() => {
+            res.socket?.destroy();
+          }, 10);
+        } else {
+          // Hang until timeout event triggers on lsReq
+          setTimeout(() => {
+            activeLsReq?.emit('timeout');
+          }, 10);
+        }
+      });
+    });
+
+    const lsPort = Number(new URL(lsServer).port);
+    const proxy = await fixture(lsServer, false, undefined, undefined, [], (req, options) => {
+      if (String(options.path || '').includes('GetAvailableModels')) {
+        activeLsReq = req;
+        const origSetTimeout = req.setTimeout.bind(req);
+        req.setTimeout = ((msecs: number, cb?: () => void) => {
+          observedTimeouts.push(msecs);
+          return origSetTimeout(msecs, cb);
+        }) as typeof req.setTimeout;
+      }
+    });
+    proxy.setLanguageServerPortResolver(() => lsPort);
+    const targetUrl = `${lsServer}/exa.language_server_pb.LanguageServerService/GetAvailableModels`;
+    const gavUrl = `${proxy.url}/GetAvailableModels?ls=${encodeURIComponent(targetUrl)}`;
+
+    // 1. >16 MiB buffer limit -> 502
+    lsMode = 'overflow';
+    const overflowRes = await post(gavUrl, Buffer.from([0, 0, 0, 0, 0]).toString(), false);
+    expect(overflowRes.status).toBe(502);
+    expect(chunksSent).toBeLessThan(20);
+
+    // 2. lsRes mid-stream abort -> 502
+    lsMode = 'abort';
+    const abortRes = await post(gavUrl, Buffer.from([0, 0, 0, 0, 0]).toString(), false);
+    expect(abortRes.status).toBe(502);
+
+    // 3. lsReq timeout (30s configured) -> clean 504/502 without hanging
+    lsMode = 'timeout';
+    const timeoutRes = await post(gavUrl, Buffer.from([0, 0, 0, 0, 0]).toString(), false);
+    expect(observedTimeouts).toContain(30_000);
+    expect([502, 504]).toContain(timeoutRes.status);
+  });
+
+  it('forwards allowlisted auth and CSRF headers on /GetAvailableModels to verified loopback LS', async () => {
+    const receivedHeaders: http.IncomingHttpHeaders[] = [];
+    const lsServer = await serve((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        receivedHeaders.push({ ...req.headers });
+        res.writeHead(200, { 'Content-Type': 'application/grpc-web+proto' });
+        res.end(Buffer.from([0x80, 0, 0, 0, 0]));
+      });
+    });
+    const lsPort = Number(new URL(lsServer).port);
+    const proxy = await fixture(lsServer);
+    proxy.setLanguageServerPortResolver(() => lsPort);
+
+    const targetUrl = `${lsServer}/exa.language_server_pb.LanguageServerService/GetAvailableModels`;
+    const response = await new Promise<{ status: number; body: Buffer }>((resolve, reject) => {
+      const req = http.request(
+        `${proxy.url}/GetAvailableModels?ls=${encodeURIComponent(targetUrl)}`,
+        {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer ls-secret-token',
+            'x-codeium-csrf-token': 'csrf-token-value',
+            'connect-protocol-version': '1',
+            'content-type': 'application/connect+proto',
+            connection: 'close, x-fixture-request-hop',
+            'x-fixture-request-hop': 'must-not-forward',
+            'keep-alive': 'timeout=5',
+            'x-unexpected-header': 'must-not-forward',
+            cookie: 'session=must-not-forward',
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          res.on('error', reject);
+          res.on('end', () => resolve({ status: res.statusCode || 0, body: Buffer.concat(chunks) }));
+        },
+      );
+      req.on('error', reject);
+      req.end(Buffer.from([0, 0, 0, 0, 0]));
+    });
+
+    expect(response.status).toBe(200);
+    expect(receivedHeaders).toHaveLength(1);
+    expect(receivedHeaders[0].authorization).toBe('Bearer ls-secret-token');
+    expect(receivedHeaders[0]['x-codeium-csrf-token']).toBe('csrf-token-value');
+    expect(receivedHeaders[0]['connect-protocol-version']).toBe('1');
+    expect(receivedHeaders[0]['content-type']).toBe('application/connect+proto');
+    expect(receivedHeaders[0]['x-fixture-request-hop']).toBeUndefined();
+    expect(receivedHeaders[0]['keep-alive']).toBeUndefined();
+    expect(receivedHeaders[0]['x-unexpected-header']).toBeUndefined();
+    expect(receivedHeaders[0].cookie).toBeUndefined();
   });
 });
