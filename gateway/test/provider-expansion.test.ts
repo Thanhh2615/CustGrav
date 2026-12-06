@@ -11,6 +11,7 @@ import { buildProviders } from '../src/config.js';
 import { openAIEndpoint } from '../src/provider-endpoints.js';
 import { httpPool } from '../src/http-pool.js';
 import { mapTools } from '../src/mapper.js';
+import { clearModelCapabilityCache, detectModelCapabilities } from '../src/model-capabilities.js';
 
 const additions = [
   'together',
@@ -526,4 +527,61 @@ test('Workers AI rejects repeated pages instead of reporting a truncated catalog
   assert.ok(result.error);
   assert.deepEqual(result.models, []);
   assert.equal(requests, 2);
+});
+
+test('D5-C1: detectModelCapabilities avoids tier1 /r1/ false positive and detects modern provider families', () => {
+  clearModelCapabilityCache();
+
+  // Boundary safety: tier1/tier2 must NOT trigger r1/r2 reasoning
+  for (const plain of ['tier1-basic', 'tier2-basic', 'model-primary']) {
+    const caps = detectModelCapabilities(plain);
+    assert.equal(caps.supportsReasoning, false, `${plain} must not false-positive reasoning`);
+    assert.equal(caps.supportsTools, false, `${plain} must not false-positive tools`);
+    assert.equal(caps.supportsImages, false, `${plain} must not false-positive vision`);
+  }
+
+  const cases: Array<{ model: string; vision: boolean; tools: boolean; reasoning: boolean }> = [
+    { model: 'claude-3-5-sonnet-20241022', vision: true, tools: true, reasoning: false },
+    { model: 'claude-3-7-sonnet', vision: true, tools: true, reasoning: true },
+    { model: 'claude-sonnet-4-5', vision: true, tools: true, reasoning: true },
+    { model: 'claude-haiku-4-5', vision: true, tools: true, reasoning: true },
+    { model: 'claude-opus-4-6', vision: true, tools: true, reasoning: true },
+    { model: 'c2a/claude-sonnet-5-5', vision: true, tools: true, reasoning: true },
+    { model: 'claude-fable-5', vision: true, tools: true, reasoning: true },
+    { model: 'no-think/claude-sonnet-5-5-thinking', vision: true, tools: true, reasoning: false },
+    { model: 'gpt-4o', vision: true, tools: true, reasoning: false },
+    { model: 'gpt-4.1', vision: true, tools: true, reasoning: false },
+    { model: 'gpt-5', vision: true, tools: true, reasoning: true },
+    { model: 'gpt-5.3-codex', vision: true, tools: true, reasoning: true },
+    { model: 'codex-mini', vision: false, tools: true, reasoning: true },
+    { model: 'o3-mini', vision: false, tools: true, reasoning: true },
+    { model: 'o4-mini', vision: true, tools: true, reasoning: true },
+    { model: 'gemini-2.0-flash', vision: true, tools: true, reasoning: false },
+    { model: 'gemini-2.5-pro', vision: true, tools: true, reasoning: true },
+    { model: 'gemini-3.5-flash', vision: true, tools: true, reasoning: true },
+    { model: 'gemini-4-neon', vision: true, tools: true, reasoning: true },
+    { model: 'deepseek-chat', vision: false, tools: true, reasoning: false },
+    { model: 'deepseek-r1', vision: false, tools: true, reasoning: true },
+    { model: 'deepseek-v3.2', vision: false, tools: true, reasoning: true },
+    { model: 'deepseek-vl2', vision: true, tools: true, reasoning: false },
+    { model: 'grok-3', vision: false, tools: true, reasoning: false },
+    { model: 'grok-3-mini', vision: false, tools: true, reasoning: true },
+    { model: 'grok-4', vision: true, tools: true, reasoning: true },
+    { model: 'qwen2.5-72b', vision: false, tools: true, reasoning: false },
+    { model: 'qwen2.5-vl-72b', vision: true, tools: true, reasoning: false },
+    { model: 'qwen3-235b', vision: false, tools: true, reasoning: true },
+    { model: 'glm-4-plus', vision: false, tools: true, reasoning: false },
+    { model: 'glm-4.5', vision: false, tools: true, reasoning: true },
+    { model: 'glm-4.5v', vision: true, tools: true, reasoning: true },
+    { model: 'kimi-k2', vision: false, tools: true, reasoning: false },
+    { model: 'kimi-k2-thinking', vision: false, tools: true, reasoning: true },
+    { model: 'kimi-k2.5', vision: true, tools: true, reasoning: true },
+  ];
+
+  for (const c of cases) {
+    const caps = detectModelCapabilities(c.model);
+    assert.equal(caps.supportsImages, c.vision, `${c.model} vision`);
+    assert.equal(caps.supportsTools, c.tools, `${c.model} tools`);
+    assert.equal(caps.supportsReasoning, c.reasoning, `${c.model} reasoning`);
+  }
 });

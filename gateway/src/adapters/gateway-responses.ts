@@ -89,8 +89,13 @@ export function buildResponsesRequest(
     // reasoning models restrict them.
 
   };
-  const effort = (config as any)?.providerOptions?.openai?.reasoningEffort || getEffortForModel(model);
-  if (effort && effort !== 'default') body.reasoning = { effort: effort === 'max' ? 'high' : effort };
+  const providerOptions = isRecord(config?.providerOptions) ? config.providerOptions : undefined;
+  const openaiOptions = isRecord(providerOptions?.openai) ? providerOptions.openai : undefined;
+  const explicitEffort = typeof openaiOptions?.reasoningEffort === 'string' ? openaiOptions.reasoningEffort : '';
+  const effort = explicitEffort || getEffortForModel(model);
+  if (effort && effort !== 'default' && effort !== 'none') {
+    body.reasoning = { effort: effort === 'max' ? 'high' : effort };
+  }
   if (instructions) body.instructions = instructions;
   if (tools && Object.keys(tools).length > 0) {
     body.tools = Object.entries(tools).map(([name, tool]: [string, any]) => ({

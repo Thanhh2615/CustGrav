@@ -69,3 +69,131 @@ test('A2: GoogleAdapter.buildAuthHeaders does not put the key in the URL', () =>
   assert.ok(headerStr.includes(FAKE_KEY), 'Key should appear in x-goog-api-key');
   assert.ok(!headerStr.includes(`key=${FAKE_KEY}`), 'Key should not be in query-string form');
 });
+
+test('D5-G1: GoogleAdapter emits string thinkingLevel (INV-06) for Gemini 3.5/3.8 Flash, 3.1 Pro, and Gemini 4 models', () => {
+  const adapter = new GoogleAdapter(FAKE_BASE, FAKE_KEY);
+  const messages = [{ role: 'user' as const, content: 'hi' }];
+  const levelOf = (model: string, effort: string) => {
+    const body = (adapter as any).buildRequest(model, messages, undefined, { compactionEffort: effort });
+    const cfg = body.generationConfig?.thinkingConfig;
+    assert.ok(cfg && typeof cfg.thinkingLevel === 'string', `${model} (${effort}) must emit string thinkingLevel, got ${JSON.stringify(cfg)}`);
+    return cfg.thinkingLevel;
+  };
+
+  for (const flash of ['gemini-3.5-flash', 'gemini-3.5-flash-preview', 'gemini-3.8-flash', 'models/gemini-3.8-flash']) {
+    assert.equal(levelOf(flash, 'none'), 'MINIMAL', flash);
+    assert.equal(levelOf(flash, 'minimal'), 'MINIMAL', flash);
+    assert.equal(levelOf(flash, 'low'), 'LOW', flash);
+    assert.equal(levelOf(flash, 'medium'), 'MEDIUM', flash);
+    assert.equal(levelOf(flash, 'high'), 'HIGH', flash);
+    assert.equal(levelOf(flash, 'xhigh'), 'HIGH', flash);
+    assert.equal(levelOf(flash, 'max'), 'HIGH', flash);
+  }
+
+  for (const pro of ['gemini-3.1-pro', 'gemini-3.1-pro-preview']) {
+    assert.equal(levelOf(pro, 'none'), 'LOW', pro);
+    assert.equal(levelOf(pro, 'minimal'), 'LOW', pro);
+    assert.equal(levelOf(pro, 'low'), 'LOW', pro);
+    assert.equal(levelOf(pro, 'medium'), 'MEDIUM', pro);
+    assert.equal(levelOf(pro, 'high'), 'HIGH', pro);
+    assert.equal(levelOf(pro, 'xhigh'), 'XHIGH', pro);
+    assert.equal(levelOf(pro, 'max'), 'MAX', pro);
+  }
+
+  for (const g4 of ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'gemini-4-hydrogen', 'models/gemini-4-neon']) {
+    assert.equal(levelOf(g4, 'none'), 'MINIMAL', g4);
+    assert.equal(levelOf(g4, 'minimal'), 'MINIMAL', g4);
+    assert.equal(levelOf(g4, 'low'), 'LOW', g4);
+    assert.equal(levelOf(g4, 'medium'), 'MEDIUM', g4);
+    assert.equal(levelOf(g4, 'high'), 'HIGH', g4);
+    assert.equal(levelOf(g4, 'xhigh'), 'XHIGH', g4);
+    assert.equal(levelOf(g4, 'max'), 'MAX', g4);
+  }
+});
+
+test('D5-G2: GoogleAdapter infers MIME type from URL extension and metadata instead of hardcoding image/jpeg', () => {
+  const adapter = new GoogleAdapter(FAKE_BASE, FAKE_KEY);
+  const converted = (adapter as any).convertMessages([
+    {
+      role: 'user',
+      content: [
+        { type: 'image_url', image_url: { url: 'https://cdn.example.com/photo.png?token=abc#frag' } },
+        { type: 'image_url', image_url: { url: 'https://cdn.example.com/banner.WEBP' } },
+        { type: 'image_url', image_url: { url: 'https://cdn.example.com/anim.gif' } },
+        { type: 'image_url', image_url: { url: 'https://cdn.example.com/spec.pdf' } },
+        { type: 'image_url', image_url: { url: 'https://cdn.example.com/blob?id=7', mimeType: 'image/avif' } },
+        { type: 'image_url', mime_type: 'application/pdf', image_url: { url: 'gs://bucket/file-without-ext' } },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+      ],
+    },
+  ]);
+  const parts = converted[0].parts;
+  assert.deepEqual(parts, [
+    { fileData: { fileUri: 'https://cdn.example.com/photo.png?token=abc#frag', mimeType: 'image/png' } },
+    { fileData: { fileUri: 'https://cdn.example.com/banner.WEBP', mimeType: 'image/webp' } },
+    { fileData: { fileUri: 'https://cdn.example.com/anim.gif', mimeType: 'image/gif' } },
+    { fileData: { fileUri: 'https://cdn.example.com/spec.pdf', mimeType: 'application/pdf' } },
+    { fileData: { fileUri: 'https://cdn.example.com/blob?id=7', mimeType: 'image/avif' } },
+    { fileData: { fileUri: 'gs://bucket/file-without-ext', mimeType: 'application/pdf' } },
+    { inlineData: { mimeType: 'image/png', data: 'AAAA' } },
+  ]);
+});
+
+test('D5-G3: GoogleAdapter preserves thoughtSignature across history replay', () => {
+  const adapter = new GoogleAdapter(FAKE_BASE, FAKE_KEY);
+  const converted = (adapter as any).convertMessages([
+    {
+      role: 'assistant',
+      reasoning_content: 'step 1',
+      thoughtSignature: 'sig-thought-1',
+      content: 'answer 1',
+    },
+    {
+      role: 'assistant',
+      content: [
+        { type: 'thought', text: 'step 2', thought_signature: 'sig-part-thought' },
+        { type: 'text', text: 'answer 2', thoughtSignature: 'sig-part-text' },
+      ],
+    },
+    {
+      role: 'assistant',
+      content: null,
+      tool_calls: [
+        { id: 'c1', type: 'function', function: { name: 'lookup', arguments: '{"q":"a"}' }, thoughtSignature: 'sig-tc-1' },
+        { id: 'c2', type: 'function', function: { name: 'lookup', arguments: '{"q":"b"}' }, extra_content: { google: { thought_signature: 'sig-tc-2' } } },
+      ],
+    },
+    {
+      role: 'assistant',
+      content: null,
+      thoughtSignature: 'sig-turn-fc',
+      tool_calls: [
+        { id: 'c3', type: 'function', function: { name: 'run', arguments: '{}' } },
+      ],
+    },
+    {
+      role: 'assistant',
+      content: null,
+      thoughtSignature: 'sig-only',
+    },
+  ]);
+
+  assert.deepEqual(converted[0].parts, [
+    { thought: true, text: 'step 1', thoughtSignature: 'sig-thought-1' },
+    { text: 'answer 1' },
+  ]);
+  assert.deepEqual(converted[1].parts, [
+    { thought: true, text: 'step 2', thoughtSignature: 'sig-part-thought' },
+    { text: 'answer 2', thoughtSignature: 'sig-part-text' },
+  ]);
+  assert.deepEqual(converted[2].parts, [
+    { functionCall: { name: 'lookup', args: { q: 'a' } }, thoughtSignature: 'sig-tc-1' },
+    { functionCall: { name: 'lookup', args: { q: 'b' } }, thoughtSignature: 'sig-tc-2' },
+  ]);
+  assert.deepEqual(converted[3].parts, [
+    { functionCall: { name: 'run', args: {} }, thoughtSignature: 'sig-turn-fc' },
+  ]);
+  assert.deepEqual(converted[4].parts, [
+    { thought: true, text: '', thoughtSignature: 'sig-only' },
+  ]);
+});

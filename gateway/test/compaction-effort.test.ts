@@ -16,6 +16,12 @@ import { GatewayMessagesAdapter } from '../src/adapters/gateway-messages.js';
 import { GoogleAdapter } from '../src/adapters/google.js';
 import { buildResponsesRequest } from '../src/adapters/gateway-responses.js';
 import { mapGenerationConfig } from '../src/mapper.js';
+import {
+  getEffortForModel,
+  setModelReasoningEffort,
+  supportsReasoningEffort,
+  type ReasoningEffort,
+} from '../src/reasoning-effort.js';
 
 const filename = dataFile('models.json');
 const original = fs.readFileSync(filename, 'utf8');
@@ -61,7 +67,7 @@ test('environment summary effort takes precedence over the model file and reject
   assert.throws(() => getCompactionConfig(), /compaction reasoning effort/);
 });
 
-test('OpenAI chat and Responses preserve explicit compaction effort including none', () => {
+test('OpenAI chat preserves explicit compaction effort including none while Responses omits reasoning on none (R6)', () => {
   const adapter = new OpenAICompatAdapter('openai', 'https://example.invalid/v1', 'fixture-key');
   for (const effort of ['none', 'minimal', 'low', 'xhigh']) {
     const config = options(effort);
@@ -69,7 +75,11 @@ test('OpenAI chat and Responses preserve explicit compaction effort including no
     const chat = (adapter as any).buildRequest('fixture-model', messages, undefined, config);
     const responses = buildResponsesRequest('fixture-model', messages, undefined, config) as any;
     assert.equal(chat.reasoning_effort, effort);
-    assert.deepEqual(responses.reasoning, { effort });
+    if (effort === 'none') {
+      assert.equal('reasoning' in responses, false, 'R6: Responses API must omit body.reasoning when effort is none');
+    } else {
+      assert.deepEqual(responses.reasoning, { effort });
+    }
     assert.equal(chat.compactionEffort, undefined, 'internal request purpose is not sent to the provider');
     assert.equal(responses.compactionEffort, undefined);
     assert.equal(JSON.stringify(config), before, 'request options remain reusable');
@@ -138,8 +148,13 @@ test('Google compaction maps effort to each Gemini family and leaves ordinary ge
   assert.deepEqual(build('models/gemini-3-pro-preview', 'none'), { thinkingLevel: 'LOW' });
   assert.deepEqual(build('gemini-3-pro-preview', 'minimal'), { thinkingLevel: 'LOW' });
   assert.deepEqual(build('gemini-3-pro-preview', 'medium'), { thinkingLevel: 'HIGH' });
-  assert.deepEqual(build('gemini-3.1-pro-preview', 'xhigh'), { thinkingLevel: 'HIGH' });
-  assert.deepEqual(build('gemini-3.8-flash', 'none'), { thinkingLevel: 'LOW' }, 'do not assume future Flash models support minimal');
+  assert.deepEqual(build('gemini-3.1-pro-preview', 'xhigh'), { thinkingLevel: 'XHIGH' });
+  assert.deepEqual(build('gemini-3.1-pro-preview', 'max'), { thinkingLevel: 'MAX' });
+  assert.deepEqual(build('gemini-3.5-flash', 'none'), { thinkingLevel: 'MINIMAL' });
+  assert.deepEqual(build('gemini-3.8-flash', 'none'), { thinkingLevel: 'MINIMAL' });
+  assert.deepEqual(build('gemini-3.9-flash', 'none'), { thinkingLevel: 'LOW' }, 'do not assume unknown future 3.x Flash supports minimal');
+  assert.deepEqual(build('gemini-4-neon', 'xhigh'), { thinkingLevel: 'XHIGH' });
+  assert.deepEqual(build('gemini-4-carbon', 'max'), { thinkingLevel: 'MAX' });
   const normal = (adapter as any).buildRequest('gemini-3-pro-preview', messages, undefined, { maxTokens: 20000, providerOptions: { openai: { reasoningEffort: 'high' } } });
   assert.equal(normal.generationConfig.thinkingConfig, undefined);
 });
@@ -198,4 +213,64 @@ test('compaction preserves leading system messages, labels [System] in prompt, a
   assert.equal(compacted.messages[0]?.role, 'system');
   assert.equal(compacted.messages[0]?.content, 'top system');
   assert.match(String(compacted.messages[1]?.content), /\[Context compacted\]/);
+});
+
+test('D5-R1: reasoning-effort supports none/minimal/xhigh, modern model patterns, and R6 per-model none omission', () => {
+  const newEfforts: ReasoningEffort[] = ['none', 'minimal', 'xhigh'];
+  try {
+    for (const effort of newEfforts) {
+      assert.equal(setModelReasoningEffort('gpt-5-fixture', effort), true);
+      assert.equal(getEffortForModel('gpt-5-fixture'), effort);
+    }
+    setModelReasoningEffort('gpt-5-fixture', 'none');
+    const resp = buildResponsesRequest('gpt-5-fixture', messages);
+    assert.equal('reasoning' in resp, false, 'R6: per-model effort=none must omit body.reasoning');
+  } finally {
+    setModelReasoningEffort('gpt-5-fixture', null);
+  }
+
+  for (const supported of [
+    'gpt-5',
+    'gpt-5.4-mini',
+    'openai/gpt-5',
+    'codex-mini',
+    'gpt-5.3-codex',
+    'claude-opus-4-6',
+    'claude-sonnet-4-7',
+    'claude-sonnet-5-5',
+    'c2a/claude-sonnet-5-5',
+    'claude-haiku-5-5',
+    'claude-fable-5',
+    'gemini-2.5-flash',
+    'gemini-2.5-pro',
+    'gemini-3-flash',
+    'gemini-3.1-pro',
+    'gemini-3.5-flash',
+    'gemini-3.8-flash',
+    'gemini-4-neon',
+    'gemini-4-carbon',
+    'gemini-4-argon',
+    'gemini-4-hydrogen',
+    'deepseek-v3.2',
+    'deepseek/deepseek-v3.2',
+    'grok-3-mini',
+    'xai/grok-4',
+    'grok-4.6',
+  ]) {
+    assert.equal(supportsReasoningEffort(supported), true, `${supported} should support reasoning effort`);
+  }
+
+  for (const unsupported of [
+    'gpt-4o',
+    'tier1-basic',
+    'claude-3-5-sonnet',
+    'claude-sonnet-4-5',
+    'gemini-2.0-flash',
+    'deepseek-v3.1',
+    'grok-3',
+    'no-think/claude-sonnet-5-5-thinking',
+    'nothink/gpt-5',
+  ]) {
+    assert.equal(supportsReasoningEffort(unsupported), false, `${unsupported} should not support reasoning effort`);
+  }
 });

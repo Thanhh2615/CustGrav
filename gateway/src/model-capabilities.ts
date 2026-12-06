@@ -51,37 +51,163 @@ interface ModelPattern {
   label: string;
 }
 
+const NO_THINK_PREFIX_RE = /^no-?think\//i;
+const TEXT_ONLY_IMAGE_RE = /audio|embedding|embed-|(?:^|[^a-z0-9])o[13]-mini(?=$|[^a-z0-9])/i;
+
 /**
  * Patterns for detecting model capabilities from model names.
- * Ordered most-specific first — the first match wins.
+ * All matching patterns are merged onto DEFAULT_CAPABILITIES.
  */
 const MODEL_PATTERNS: ModelPattern[] = [
-  // Reasoning models — detect by name keywords
-  { pattern: /r1/i,                     capabilities: { supportsReasoning: true }, label: 'reasoning-r1' },
-  { pattern: /r2/i,                     capabilities: { supportsReasoning: true }, label: 'reasoning-r2' },
-  { pattern: /reasoner/i,               capabilities: { supportsReasoning: true }, label: 'reasoning-reasoner' },
-  { pattern: /-thinking$/i,             capabilities: { supportsReasoning: true }, label: 'reasoning-thinking-suffix' },
-  { pattern: /thinking/i,               capabilities: { supportsReasoning: true }, label: 'reasoning-thinking' },
-  { pattern: /qwq/i,                    capabilities: { supportsReasoning: true }, label: 'reasoning-qwq' },
-  { pattern: /deepseek.*r[0-9]/i,       capabilities: { supportsReasoning: true }, label: 'reasoning-deepseek-r' },
-  { pattern: /^o[1-9]/i,                capabilities: { supportsReasoning: true }, label: 'reasoning-o-series' },
-  { pattern: /stepfun/i,                capabilities: { supportsReasoning: true }, label: 'reasoning-stepfun' },
-  { pattern: /step-[0-9]/i,             capabilities: { supportsReasoning: true }, label: 'reasoning-step' },
-  { pattern: /claude.*think/i,          capabilities: { supportsReasoning: true }, label: 'reasoning-claude-thinking' },
+  // Reasoning keywords (word/separator-bounded so e.g. 'tier1-basic' is not false-positive)
+  { pattern: /(?:^|[^a-z0-9])r1(?=$|[^a-z0-9])/i,        capabilities: { supportsReasoning: true }, label: 'reasoning-r1' },
+  { pattern: /(?:^|[^a-z0-9])r2(?=$|[^a-z0-9])/i,        capabilities: { supportsReasoning: true }, label: 'reasoning-r2' },
+  { pattern: /(?:^|[^a-z0-9])reasoner(?=$|[^a-z0-9])/i,  capabilities: { supportsReasoning: true }, label: 'reasoning-reasoner' },
+  { pattern: /(?:^|[^a-z0-9])thinking(?=$|[^a-z0-9])/i,  capabilities: { supportsReasoning: true }, label: 'reasoning-thinking' },
+  { pattern: /(?:^|[^a-z0-9])reasoning(?=$|[^a-z0-9])/i, capabilities: { supportsReasoning: true }, label: 'reasoning-keyword' },
+  { pattern: /(?:^|[^a-z0-9])qwq(?=$|[^a-z0-9])/i,       capabilities: { supportsReasoning: true }, label: 'reasoning-qwq' },
+  { pattern: /(?:^|[^a-z0-9])deepseek[-/.]?r[0-9]/i,     capabilities: { supportsReasoning: true }, label: 'reasoning-deepseek-r' },
+  { pattern: /(?:^|\/)o[1-9](?:$|-)/i,                   capabilities: { supportsReasoning: true, supportsTools: true }, label: 'reasoning-o-series' },
+  { pattern: /(?:^|[^a-z0-9])stepfun(?=$|[^a-z0-9])/i,   capabilities: { supportsReasoning: true }, label: 'reasoning-stepfun' },
+  { pattern: /(?:^|[^a-z0-9])step-[0-9]/i,               capabilities: { supportsReasoning: true }, label: 'reasoning-step' },
 
-  // Vision models — detect image support
-  { pattern: /vision/i,                 capabilities: { supportsImages: true },    label: 'vision' },
-  { pattern: /vl$/i,                    capabilities: { supportsImages: true },    label: 'vision-vl' },
-  { pattern: /multimodal/i,             capabilities: { supportsImages: true },    label: 'vision-multimodal' },
-  { pattern: /llava/i,                  capabilities: { supportsImages: true },    label: 'vision-llava' },
-  { pattern: /cogvlm/i,                 capabilities: { supportsImages: true },    label: 'vision-cogvlm' },
-  { pattern: /qwen.*vl/i,               capabilities: { supportsImages: true },    label: 'vision-qwen-vl' },
-  { pattern: /gemini.*vision/i,         capabilities: { supportsImages: true },    label: 'vision-gemini' },
-  { pattern: /gpt.*vision/i,            capabilities: { supportsImages: true },    label: 'vision-gpt' },
+  // Anthropic Claude 3 / 4 / 5 (incl. standalone opus/sonnet/haiku/fable)
+  {
+    pattern: /(?:^|[/.])(?:claude-(?:[3-9]|[a-z]+-[3-9])|(?:opus|sonnet|haiku|fable)-[3-9])(?=$|[^0-9])/i,
+    capabilities: { supportsTools: true, supportsImages: true },
+    label: 'family-claude-3-plus',
+  },
+  {
+    pattern: /(?:^|[^a-z0-9])(?:claude-3[.-]7|(?:opus|sonnet)-[4-9]|haiku-(?:4[.-][5-9]|[5-9])|fable-[5-9]|claude-(?:[a-z]+-[5-9]|[4-9]))(?=$|[^0-9])/i,
+    capabilities: { supportsReasoning: true },
+    label: 'reasoning-claude-3.7-plus',
+  },
 
-  // Tool-capable models — known to support function calling
-  { pattern: /function/i,               capabilities: { supportsTools: true },     label: 'tools-function' },
-  { pattern: /tool/i,                   capabilities: { supportsTools: true },     label: 'tools-tool' },
+  // OpenAI GPT-4o / 4.1 / 4.5 / 5+ / Codex / o3-o4 vision
+  {
+    pattern: /(?:^|\/)gpt-4(?:o|-turbo|\.[15])(?=$|[.-])/i,
+    capabilities: { supportsTools: true, supportsImages: true, supportsJsonMode: true },
+    label: 'family-gpt-4o-4.1',
+  },
+  {
+    pattern: /(?:^|\/)gpt-[5-9](?:$|[.-])/i,
+    capabilities: { supportsTools: true, supportsImages: true, supportsReasoning: true, supportsJsonMode: true },
+    label: 'family-gpt-5-plus',
+  },
+  {
+    pattern: /(?:^|\/|-)codex(?:$|[.-])/i,
+    capabilities: { supportsTools: true, supportsReasoning: true, supportsJsonMode: true },
+    label: 'family-codex',
+  },
+  {
+    pattern: /(?:^|\/)o[34](?:$|-)/i,
+    capabilities: { supportsImages: true },
+    label: 'vision-o3-o4',
+  },
+
+  // Google Gemini 1.5 / 2 / 2.5 / 3 / 4
+  {
+    pattern: /(?:^|\/)gemini-(?:1\.5|[2-9](?:\.\d+)?)(?:$|[.-])/i,
+    capabilities: { supportsTools: true, supportsImages: true, supportsJsonMode: true },
+    label: 'family-gemini',
+  },
+  {
+    pattern: /(?:^|\/)gemini-(?:2\.5|[3-9](?:\.\d+)?)(?:$|[.-])/i,
+    capabilities: { supportsReasoning: true },
+    label: 'reasoning-gemini-2.5-plus',
+  },
+
+  // DeepSeek
+  {
+    pattern: /(?:^|\/)deepseek(?:$|[.-])/i,
+    capabilities: { supportsTools: true, supportsJsonMode: true },
+    label: 'family-deepseek',
+  },
+  {
+    pattern: /(?:^|\/)deepseek[-/.]?(?:v3[.-][2-9]|r[1-9]|reasoner)(?:$|[^0-9])/i,
+    capabilities: { supportsReasoning: true },
+    label: 'reasoning-deepseek',
+  },
+  {
+    pattern: /(?:^|\/)deepseek[-_ ]?vl2?(?:$|[^a-z0-9])/i,
+    capabilities: { supportsImages: true },
+    label: 'vision-deepseek-vl',
+  },
+
+  // xAI Grok
+  {
+    pattern: /(?:^|\/)grok-[2-9](?:$|[.-])/i,
+    capabilities: { supportsTools: true, supportsJsonMode: true },
+    label: 'family-grok',
+  },
+  {
+    pattern: /(?:^|\/)grok-(?:3-mini|[4-9])(?:$|[.-])/i,
+    capabilities: { supportsReasoning: true },
+    label: 'reasoning-grok',
+  },
+  {
+    pattern: /(?:^|\/)grok-(?:2-vision|[4-9])(?:$|[.-])/i,
+    capabilities: { supportsImages: true },
+    label: 'vision-grok',
+  },
+
+  // Qwen
+  {
+    pattern: /(?:^|\/)qwen[-_]?(?:2\.5|[3-9](?:\.\d+)?)(?:$|[-_])/i,
+    capabilities: { supportsTools: true },
+    label: 'family-qwen',
+  },
+  {
+    pattern: /(?:^|\/)qwen[-_]?3(?![.\d])(?:$|[-_])/i,
+    capabilities: { supportsReasoning: true },
+    label: 'reasoning-qwen3',
+  },
+
+  // GLM (Zhipu)
+  {
+    pattern: /(?:^|\/)glm-(?:4(?:\.[0-9]+)?|[5-9](?:\.\d+)?)(?:$|[-v])/i,
+    capabilities: { supportsTools: true },
+    label: 'family-glm',
+  },
+  {
+    pattern: /(?:^|\/)glm-(?:4[.-][5-9]|[5-9](?:[.-]\d+)?)(?:$|[^0-9])/i,
+    capabilities: { supportsReasoning: true },
+    label: 'reasoning-glm-4.5-plus',
+  },
+  {
+    pattern: /(?:^|\/)glm-[4-9](?:\.\d+)?v(?:$|[^a-z0-9])/i,
+    capabilities: { supportsImages: true },
+    label: 'vision-glm-v',
+  },
+
+  // Kimi (Moonshot)
+  {
+    pattern: /(?:^|\/)kimi(?:$|[.-])/i,
+    capabilities: { supportsTools: true },
+    label: 'family-kimi',
+  },
+  {
+    pattern: /(?:^|\/)kimi-(?:k1\.5|k2[.-]thinking|k2\.5)(?:$|[.-])/i,
+    capabilities: { supportsReasoning: true },
+    label: 'reasoning-kimi',
+  },
+  {
+    pattern: /(?:^|\/)kimi-(?:vl|k2\.5)(?:$|[.-])/i,
+    capabilities: { supportsImages: true },
+    label: 'vision-kimi',
+  },
+
+  // Generic vision keywords
+  { pattern: /vision/i,                                  capabilities: { supportsImages: true }, label: 'vision' },
+  { pattern: /(?:^|[^a-z0-9])vl(?=$|[^a-z0-9])/i,        capabilities: { supportsImages: true }, label: 'vision-vl' },
+  { pattern: /multimodal/i,                              capabilities: { supportsImages: true }, label: 'vision-multimodal' },
+  { pattern: /llava/i,                                   capabilities: { supportsImages: true }, label: 'vision-llava' },
+  { pattern: /cogvlm/i,                                  capabilities: { supportsImages: true }, label: 'vision-cogvlm' },
+  { pattern: /pixtral/i,                                 capabilities: { supportsImages: true }, label: 'vision-pixtral' },
+
+  // Generic tool keywords
+  { pattern: /function/i,                                capabilities: { supportsTools: true },  label: 'tools-function' },
+  { pattern: /tool/i,                                    capabilities: { supportsTools: true },  label: 'tools-tool' },
 ];
 
 // ─── Cache ─────────────────────────────────────────────────────────────
@@ -115,6 +241,12 @@ export function detectModelCapabilities(modelName: string): ModelCapabilities {
     if (mp.pattern.test(lower)) {
       Object.assign(result, mp.capabilities);
     }
+  }
+  if (NO_THINK_PREFIX_RE.test(lower.trim())) {
+    result.supportsReasoning = false;
+  }
+  if (TEXT_ONLY_IMAGE_RE.test(lower)) {
+    result.supportsImages = false;
   }
 
   // Cache and return
