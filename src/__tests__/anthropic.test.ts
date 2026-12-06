@@ -1,7 +1,10 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { afterAll, afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
+import * as http from 'node:http';
+import { randomUUID } from 'node:crypto';
 import * as shared from '../proxy/shared';
 import type { CustomModel } from '../proxy';
 import { applyRequestOptions } from '../proxy/requestOptions';
+import { runCustomModelRequest, stopCustomRequests } from '../proxy/customRequest';
 import { mapGeminiToAnthropic, mapAnthropicToGemini, mapAnthropicChunkToGemini } from '../proxy/translators/anthropic';
 
 const toolArgumentCases: Array<{
@@ -39,14 +42,18 @@ const toolArgumentCases: Array<{
   },
 ];
 
-// Mock detectModelCapabilitiesByName to avoid importing the full module chain
-vi.mock('../proxy/modelUtils', () => ({
-  detectModelCapabilitiesByName: vi.fn((name: string) => ({
-    isThinkingModel: name.includes('opus') || name.includes('thinking'),
-    supportsToolCalls: true,
-    supportsReasoning: name.includes('opus') || name.includes('thinking') || name.includes('deepseek'),
-  })),
-}));
+// Mock detectModelCapabilitiesByName while keeping real helpers for integration tests
+vi.mock('../proxy/modelUtils', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../proxy/modelUtils')>();
+  return {
+    ...actual,
+    detectModelCapabilitiesByName: vi.fn((name: string) => ({
+      isThinkingModel: name.includes('opus') || name.includes('thinking'),
+      supportsToolCalls: true,
+      supportsReasoning: name.includes('opus') || name.includes('thinking') || name.includes('deepseek'),
+    })),
+  };
+});
 
 // Reset shared state before each test
 beforeEach(() => {
@@ -969,5 +976,192 @@ describe('Anthropic thinking and tool_choice compatibility', () => {
     );
     expect(result.thinking).toMatchObject({ type: 'enabled', budget_tokens: 2048 });
     expect(result.tool_choice).toEqual({ type: 'auto' });
+  });
+
+  it('flushes separate signed thinking blocks instead of concatenating pendingSignature', () => {
+    const result = mapGeminiToAnthropic(
+      {
+        contents: [
+          { role: 'user', parts: [{ text: 'Think twice' }] },
+          {
+            role: 'model',
+            parts: [
+              { thought: true, text: 'First thought', thoughtSignature: 'sig-a' },
+              { thought: true, text: 'Second thought', thoughtSignature: 'sig-b' },
+              { text: 'Final answer' },
+            ],
+          },
+        ],
+      },
+      'claude-opus-4',
+    );
+    const assistantBlocks = result.messages[1].content as Array<Record<string, unknown>>;
+    expect(assistantBlocks).toEqual([
+      { type: 'thinking', thinking: 'First thought', signature: 'sig-a' },
+      { type: 'thinking', thinking: 'Second thought', signature: 'sig-b' },
+      { type: 'text', text: 'Final answer' },
+    ]);
+  });
+
+  it('drops synthetic signatures and skip_thought_signature_validator before sending to Anthropic', () => {
+    const result = mapGeminiToAnthropic(
+      {
+        contents: [
+          { role: 'user', parts: [{ text: 'Switch provider' }] },
+          {
+            role: 'model',
+            parts: [
+              { thought: true, text: 'Valid thought', thoughtSignature: 'sig-real' },
+              { thought: true, text: 'Synthetic agym', thoughtSignature: 'agym-sig-123' },
+              { thought: true, text: 'Synthetic byom', thoughtSignature: 'byom-sig-456' },
+              { thought: true, text: 'Placeholder thought', thoughtSignature: 'skip_thought_signature_validator' },
+              { text: 'Visible reply' },
+            ],
+          },
+        ],
+      },
+      'claude-opus-4',
+    );
+    const assistantBlocks = result.messages[1].content as Array<Record<string, unknown>>;
+    expect(assistantBlocks).toEqual([
+      { type: 'thinking', thinking: 'Valid thought', signature: 'sig-real' },
+      { type: 'text', text: 'Visible reply' },
+    ]);
+  });
+
+  it('recovers with a fallback user message only when stripping unsigned/synthetic thinking empties a non-empty conversation', () => {
+    const stripped = mapGeminiToAnthropic(
+      {
+        contents: [{ role: 'model', parts: [{ thought: true, text: 'unsigned only' }] }],
+      },
+      'claude-opus-4',
+    );
+    expect(stripped.messages).toHaveLength(1);
+    expect(stripped.messages[0].role).toBe('user');
+    expect(JSON.stringify(stripped.messages[0])).toContain('Continue.');
+
+    const empty = mapGeminiToAnthropic({ contents: [] }, 'claude-opus-4');
+    expect(empty.messages).toEqual([]);
+  });
+
+  it('omits cache_control on system, tools, and user messages when skipCacheControl=true', () => {
+    const result = (
+      mapGeminiToAnthropic as (
+        body: Parameters<typeof mapGeminiToAnthropic>[0],
+        modelName: string,
+        stateKey?: string,
+        options?: { skipCacheControl?: boolean },
+      ) => ReturnType<typeof mapGeminiToAnthropic>
+    )(
+      {
+        systemInstruction: { parts: [{ text: 'System rules' }] },
+        contents: [{ role: 'user', parts: [{ text: 'Hello' }] }],
+        tools: [{ functionDeclarations: [{ name: 'search', parameters: { type: 'OBJECT', properties: {} } }] }],
+      },
+      'claude-sonnet-4-5',
+      undefined,
+      { skipCacheControl: true },
+    );
+    expect(JSON.stringify(result)).not.toContain('cache_control');
+    expect(result.system).toEqual([{ type: 'text', text: 'System rules' }]);
+  });
+
+  describe('Anthropic cache_control 400 retry-strip integration', () => {
+    const servers: http.Server[] = [];
+
+    afterAll(shared.stopCleanupInterval);
+
+    afterEach(async () => {
+      stopCustomRequests();
+      await Promise.all(
+        servers.splice(0).map(
+          (server) =>
+            new Promise<void>((resolve) => {
+              server.closeAllConnections();
+              server.close(() => resolve());
+            }),
+        ),
+      );
+    });
+
+    function serve(handler: http.RequestListener): Promise<string> {
+      const server = http.createServer(handler);
+      servers.push(server);
+      return new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve)).then(
+        () => `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+      );
+    }
+
+    it('retries once with skipCacheControl on HTTP 400 mentioning cache_control without tripping CircuitBreaker', async () => {
+      const receivedPayloads: string[] = [];
+      let callCount = 0;
+      const upstreamUrl = await serve((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+        req.on('end', () => {
+          callCount += 1;
+          const raw = Buffer.concat(chunks).toString('utf8');
+          receivedPayloads.push(raw);
+          if (raw.includes('cache_control')) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                type: 'error',
+                error: { type: 'invalid_request_error', message: 'cache_control is not supported by this proxy' },
+              }),
+            );
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              id: `msg_${callCount}`,
+              type: 'message',
+              role: 'assistant',
+              model: 'claude-sonnet',
+              content: [{ type: 'text', text: `ok-${callCount}` }],
+              stop_reason: 'end_turn',
+              usage: { input_tokens: 10, output_tokens: 4 },
+            }),
+          );
+        });
+      });
+
+      const testModel: CustomModel = {
+        ...model({
+          name: `models/anthropic-cache-retry-${randomUUID()}`,
+          apiUrl: `${upstreamUrl}/v1/messages`,
+          maxRetries: 0,
+          circuitBreaker: { failureThreshold: 1, cooldownMs: 60_000 },
+        }),
+      };
+
+      const proxyUrl = await serve((_req, res) =>
+        void runCustomModelRequest(
+          res,
+          testModel,
+          {
+            systemInstruction: { parts: [{ text: 'Be helpful.' }] },
+            contents: [{ role: 'user', parts: [{ text: 'Hi' }] }],
+          },
+          false,
+          [testModel],
+          false,
+        ),
+      );
+
+      // First call hits 400 on cache_control and retries cleanly without cache_control inside the same attempt.
+      const res1 = await fetch(proxyUrl);
+      expect(res1.status).toBe(200);
+      const body1 = await res1.text();
+      expect(body1).toContain('ok-2');
+      expect(receivedPayloads).toHaveLength(2);
+      expect(receivedPayloads[0]).toContain('cache_control');
+      expect(receivedPayloads[1]).not.toContain('cache_control');
+
+      // Second call proves CircuitBreaker (failureThreshold: 1) was NOT tripped by the 400 cache_control retry.
+      const res2 = await fetch(proxyUrl);
+      expect(res2.status).toBe(200);
+    });
   });
 });

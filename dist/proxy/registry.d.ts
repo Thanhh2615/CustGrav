@@ -1,6 +1,8 @@
+import * as anthropic from './translators/anthropic';
 import { ApiFormat } from '../providers';
 import type { ToolSchemas } from './translators/utils';
 import { type ArtifactContext } from './artifactMetadata';
+export type { TranslateRequestOptions } from './translators/anthropic';
 export interface TranslatorModule {
     [key: string]: unknown;
 }
@@ -9,7 +11,7 @@ export interface ProviderHeaders {
     [key: string]: string | undefined;
 }
 export declare function getTranslator(provider: string, apiFormat?: ApiFormat): TranslatorModule;
-export declare function translateRequest(provider: string, body: unknown, modelName: string, apiFormat?: ApiFormat, stateKey?: string): unknown;
+export declare function translateRequest(provider: string, body: unknown, modelName: string, apiFormat?: ApiFormat, stateKey?: string, options?: anthropic.TranslateRequestOptions): unknown;
 export declare function translateResponse(provider: string, response: unknown, stateKey: string, apiFormat?: ApiFormat, toolSchemas?: ToolSchemas, artifactContext?: ArtifactContext): unknown;
 export declare function translateStreamChunk(provider: string, chunk: unknown, stateKey: string, apiFormat?: ApiFormat, streamKey?: string, toolSchemas?: ToolSchemas, artifactContext?: ArtifactContext): unknown;
 export declare function getProviderHeaders(provider: string, apiKey?: string, apiFormat?: ApiFormat, apiUrl?: string): ProviderHeaders;

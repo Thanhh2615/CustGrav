@@ -988,6 +988,7 @@ export async function runCustomModelRequest(
         const maxIterations = retries + Math.max(0, accountCount - 1) + 1;
         let retriedWithoutStreamOptions = false;
         let retriedWithoutPromptCacheKey = false;
+        let retriedWithoutAnthropicCacheControl = false;
 
         for (let iter = 0; iter < maxIterations; iter++) {
           const stateKey = randomUUID();
@@ -1134,7 +1135,14 @@ export async function runCustomModelRequest(
               const body = trimContext(guardedBody, model.contextWindow, outputBudget);
               const effectiveBudgetModel = outputBudget ? { ...model, maxOutputTokens: outputBudget } : model;
               payload = applyRequestOptions(
-                registry.translateRequest(model.provider, body, externalName, format, stateKey) as Record<
+                registry.translateRequest(
+                  model.provider,
+                  body,
+                  externalName,
+                  format,
+                  stateKey,
+                  retriedWithoutAnthropicCacheControl ? { skipCacheControl: true } : undefined,
+                ) as Record<
                   string,
                   unknown
                 >,
@@ -1258,6 +1266,20 @@ export async function runCustomModelRequest(
               const isOverflowError =
                 errorFields !== undefined &&
                 isContextOverflowText([...errorFields.texts, errorFields.rawText].join(' '), errorFields.safeIdentifiers);
+              if (
+                format === 'anthropic' &&
+                status === 400 &&
+                !retriedWithoutAnthropicCacheControl &&
+                !res.headersSent &&
+                !upstreamOutput &&
+                !isOverflowError &&
+                /\bcache_control\b/i.test(errorBody)
+              ) {
+                retriedWithoutAnthropicCacheControl = true;
+                upstream.destroy();
+                iter -= 1;
+                continue;
+              }
               if (
                 (status === 400 || status === 422) &&
                 (shouldInjectStreamUsage || shouldInjectPromptCacheKey) &&

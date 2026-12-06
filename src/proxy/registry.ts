@@ -8,6 +8,8 @@ import { ApiFormat, isOpencodeEndpoint, OPENCODE_USER_AGENT, resolveApiFormat } 
 import type { ToolSchemas } from './translators/utils';
 import { normalizeArtifactCandidate, normalizeArtifactResponse, type ArtifactContext } from './artifactMetadata';
 
+export type { TranslateRequestOptions } from './translators/anthropic';
+
 export interface TranslatorModule {
   [key: string]: unknown;
 }
@@ -30,12 +32,13 @@ export function translateRequest(
   modelName: string,
   apiFormat?: ApiFormat,
   stateKey?: string,
+  options?: anthropic.TranslateRequestOptions,
 ): unknown {
   const format = resolveApiFormat(provider, apiFormat);
   if (format === 'google') return google.mapGeminiToGoogle(body as never, modelName);
   if (format === 'openai-responses')
     return openaiResponses.mapGeminiToOpenAIResponses(body as never, modelName, stateKey);
-  if (format === 'anthropic') return anthropic.mapGeminiToAnthropic(body as never, modelName, stateKey);
+  if (format === 'anthropic') return anthropic.mapGeminiToAnthropic(body as never, modelName, stateKey, options);
   return openai.mapGeminiToOpenAI(body as never, modelName, stateKey);
 }
 

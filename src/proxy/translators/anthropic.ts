@@ -34,6 +34,12 @@ import {
   StreamContext,
 } from '../shared';
 import { normalizeModelVersion, type GeminiUsageMetadata } from '../usageMetadata';
+import { isSyntheticThoughtSignature, PLACEHOLDER_THOUGHT_SIGNATURE } from '../thoughtSignatureSanitizer';
+import { sanitizeAnthropicHistory } from './degradedToolSanitizer';
+
+export interface TranslateRequestOptions {
+  skipCacheControl?: boolean;
+}
 
 // ─── Types ────────────────────────────────────────────────────────────────
 
@@ -117,7 +123,7 @@ type DocumentSource =
   | { type: 'base64'; media_type: 'application/pdf'; data: string }
   | { type: 'url'; url: string };
 
-interface AnthropicContentBlock {
+export interface AnthropicContentBlock {
   type: 'text' | 'tool_use' | 'tool_result' | 'thinking' | 'redacted_thinking' | 'image' | 'document';
   text?: string;
   thinking?: string;
@@ -139,9 +145,9 @@ interface AnthropicSystemBlock {
   cache_control?: { type: 'ephemeral' };
 }
 
-type AnthropicMessageRole = 'user' | 'assistant';
+export type AnthropicMessageRole = 'user' | 'assistant';
 
-interface AnthropicMessage {
+export interface AnthropicMessage {
   role: AnthropicMessageRole;
   content: string | AnthropicContentBlock[];
 }
@@ -363,6 +369,14 @@ function toBlockArray(content: string | AnthropicContentBlock[]): AnthropicConte
   return content.length > 0 ? [{ type: 'text', text: content }] : [];
 }
 
+function isValidAnthropicThoughtSignature(signature: unknown): signature is string {
+  if (typeof signature !== 'string') return false;
+  const trimmed = signature.trim();
+  if (!trimmed) return false;
+  if (trimmed === PLACEHOLDER_THOUGHT_SIGNATURE) return false;
+  return !isSyntheticThoughtSignature(trimmed);
+}
+
 function mapAssistantParts(
   parts: GeminiPart[],
   tracker: ReturnType<typeof createToolCallTracker>,
@@ -386,9 +400,22 @@ function mapAssistantParts(
         flushThoughtRun();
         blocks.push({ type: 'redacted_thinking', data: part.redactedThinking });
       } else {
+        const rawSignature = typeof part.thoughtSignature === 'string' ? part.thoughtSignature : '';
+        const hasRawSignature = rawSignature.trim().length > 0;
+        const validSignature = isValidAnthropicThoughtSignature(rawSignature) ? rawSignature : '';
+        if (pendingSignature) {
+          // Never concatenate signatures or merge subsequent thoughts into an already-signed block.
+          flushThoughtRun();
+        }
+        if (hasRawSignature && !validSignature) {
+          // Drop synthetic or placeholder-signed thinking blocks instead of forwarding them to Anthropic.
+          pendingThinking = '';
+          pendingSignature = '';
+          continue;
+        }
         pendingThinking += part.text || '';
-        if (typeof part.thoughtSignature === 'string' && part.thoughtSignature) {
-          pendingSignature += part.thoughtSignature;
+        if (validSignature) {
+          pendingSignature = validSignature;
         }
       }
       continue;
@@ -426,6 +453,7 @@ export function mapGeminiToAnthropic(
   geminiBody: GeminiRequestBody,
   modelName: string,
   stateKey = modelName,
+  options?: TranslateRequestOptions,
 ): AnthropicRequestBody {
   const messages: AnthropicMessage[] = [];
   const tracker = createToolCallTracker('anthropic', modelToolCallIds.get(stateKey));
@@ -551,19 +579,40 @@ export function mapGeminiToAnthropic(
   // Anthropic requires tool results before text, even when Gemini splits the results across items.
   flushToolResults();
 
+  const sanitizedMessages = sanitizeAnthropicHistory(messages).messages;
+  const hadConversationContent = Boolean(
+    geminiBody.contents?.some(
+      (item) =>
+        Array.isArray(item.parts) &&
+        item.parts.length > 0 &&
+        item.role !== 'system' &&
+        item.role !== 'developer',
+    ),
+  );
+  if (hadConversationContent && sanitizedMessages.length === 0) {
+    sanitizedMessages.push({ role: 'user', content: [{ type: 'text', text: 'Continue.' }] });
+  }
+
+  const skipCacheControl = options?.skipCacheControl === true;
   let breakpoints = 0;
   const systemText = systemParts.join('\n\n');
   let system: AnthropicSystemBlock[] | undefined;
   if (systemText.length > 0) {
-    system = [{ type: 'text', text: systemText, cache_control: { type: 'ephemeral' } }];
-    breakpoints += 1;
+    system = [
+      {
+        type: 'text',
+        text: systemText,
+        ...(skipCacheControl ? {} : { cache_control: { type: 'ephemeral' } }),
+      },
+    ];
+    if (!skipCacheControl) breakpoints += 1;
   }
 
   let tools: AnthropicTool[] | undefined;
   if (geminiBody.tools && Array.isArray(geminiBody.tools)) {
     const anthTools = mapGeminiToolsToAnthropic(geminiBody.tools);
     if (anthTools.length > 0) {
-      if (breakpoints < MAX_ANTHROPIC_CACHE_BREAKPOINTS) {
+      if (!skipCacheControl && breakpoints < MAX_ANTHROPIC_CACHE_BREAKPOINTS) {
         anthTools[anthTools.length - 1].cache_control = { type: 'ephemeral' };
         breakpoints += 1;
       }
@@ -571,13 +620,13 @@ export function mapGeminiToAnthropic(
     }
   }
 
-  if (breakpoints < MAX_ANTHROPIC_CACHE_BREAKPOINTS) {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role !== 'user') continue;
-      const blocks = toBlockArray(messages[i].content);
+  if (!skipCacheControl && breakpoints < MAX_ANTHROPIC_CACHE_BREAKPOINTS) {
+    for (let i = sanitizedMessages.length - 1; i >= 0; i--) {
+      if (sanitizedMessages[i].role !== 'user') continue;
+      const blocks = toBlockArray(sanitizedMessages[i].content);
       if (blocks.length > 0) {
         blocks[blocks.length - 1] = { ...blocks[blocks.length - 1], cache_control: { type: 'ephemeral' } };
-        messages[i].content = blocks;
+        sanitizedMessages[i].content = blocks;
         breakpoints += 1;
         break;
       }
@@ -594,7 +643,7 @@ export function mapGeminiToAnthropic(
 
   const result: AnthropicRequestBody = {
     model: modelName,
-    messages,
+    messages: sanitizedMessages,
     ...(system ? { system } : {}),
     max_tokens: genConfig?.maxOutputTokens ?? 16000,
   };

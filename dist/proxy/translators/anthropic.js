@@ -16,6 +16,8 @@ const images_1 = require("./images");
 const utils_1 = require("./utils");
 const shared_1 = require("../shared");
 const usageMetadata_1 = require("../usageMetadata");
+const thoughtSignatureSanitizer_1 = require("../thoughtSignatureSanitizer");
+const degradedToolSanitizer_1 = require("./degradedToolSanitizer");
 const MAX_ANTHROPIC_CACHE_BREAKPOINTS = 4;
 const anthropicStreamStates = new WeakMap();
 const finishedAnthropicStreams = new Set();
@@ -163,6 +165,16 @@ function toBlockArray(content) {
         return content;
     return content.length > 0 ? [{ type: 'text', text: content }] : [];
 }
+function isValidAnthropicThoughtSignature(signature) {
+    if (typeof signature !== 'string')
+        return false;
+    const trimmed = signature.trim();
+    if (!trimmed)
+        return false;
+    if (trimmed === thoughtSignatureSanitizer_1.PLACEHOLDER_THOUGHT_SIGNATURE)
+        return false;
+    return !(0, thoughtSignatureSanitizer_1.isSyntheticThoughtSignature)(trimmed);
+}
 function mapAssistantParts(parts, tracker) {
     const blocks = [];
     let pendingThinking = '';
@@ -182,9 +194,22 @@ function mapAssistantParts(parts, tracker) {
                 blocks.push({ type: 'redacted_thinking', data: part.redactedThinking });
             }
             else {
+                const rawSignature = typeof part.thoughtSignature === 'string' ? part.thoughtSignature : '';
+                const hasRawSignature = rawSignature.trim().length > 0;
+                const validSignature = isValidAnthropicThoughtSignature(rawSignature) ? rawSignature : '';
+                if (pendingSignature) {
+                    // Never concatenate signatures or merge subsequent thoughts into an already-signed block.
+                    flushThoughtRun();
+                }
+                if (hasRawSignature && !validSignature) {
+                    // Drop synthetic or placeholder-signed thinking blocks instead of forwarding them to Anthropic.
+                    pendingThinking = '';
+                    pendingSignature = '';
+                    continue;
+                }
                 pendingThinking += part.text || '';
-                if (typeof part.thoughtSignature === 'string' && part.thoughtSignature) {
-                    pendingSignature += part.thoughtSignature;
+                if (validSignature) {
+                    pendingSignature = validSignature;
                 }
             }
             continue;
@@ -213,7 +238,7 @@ function mapAssistantParts(parts, tracker) {
     flushThoughtRun();
     return blocks;
 }
-function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName) {
+function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName, options) {
     const messages = [];
     const tracker = (0, utils_1.createToolCallTracker)('anthropic', shared_1.modelToolCallIds.get(stateKey));
     const pendingToolResults = [];
@@ -340,32 +365,48 @@ function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName) {
     }
     // Anthropic requires tool results before text, even when Gemini splits the results across items.
     flushToolResults();
+    const sanitizedMessages = (0, degradedToolSanitizer_1.sanitizeAnthropicHistory)(messages).messages;
+    const hadConversationContent = Boolean(geminiBody.contents?.some((item) => Array.isArray(item.parts) &&
+        item.parts.length > 0 &&
+        item.role !== 'system' &&
+        item.role !== 'developer'));
+    if (hadConversationContent && sanitizedMessages.length === 0) {
+        sanitizedMessages.push({ role: 'user', content: [{ type: 'text', text: 'Continue.' }] });
+    }
+    const skipCacheControl = options?.skipCacheControl === true;
     let breakpoints = 0;
     const systemText = systemParts.join('\n\n');
     let system;
     if (systemText.length > 0) {
-        system = [{ type: 'text', text: systemText, cache_control: { type: 'ephemeral' } }];
-        breakpoints += 1;
+        system = [
+            {
+                type: 'text',
+                text: systemText,
+                ...(skipCacheControl ? {} : { cache_control: { type: 'ephemeral' } }),
+            },
+        ];
+        if (!skipCacheControl)
+            breakpoints += 1;
     }
     let tools;
     if (geminiBody.tools && Array.isArray(geminiBody.tools)) {
         const anthTools = mapGeminiToolsToAnthropic(geminiBody.tools);
         if (anthTools.length > 0) {
-            if (breakpoints < MAX_ANTHROPIC_CACHE_BREAKPOINTS) {
+            if (!skipCacheControl && breakpoints < MAX_ANTHROPIC_CACHE_BREAKPOINTS) {
                 anthTools[anthTools.length - 1].cache_control = { type: 'ephemeral' };
                 breakpoints += 1;
             }
             tools = anthTools;
         }
     }
-    if (breakpoints < MAX_ANTHROPIC_CACHE_BREAKPOINTS) {
-        for (let i = messages.length - 1; i >= 0; i--) {
-            if (messages[i].role !== 'user')
+    if (!skipCacheControl && breakpoints < MAX_ANTHROPIC_CACHE_BREAKPOINTS) {
+        for (let i = sanitizedMessages.length - 1; i >= 0; i--) {
+            if (sanitizedMessages[i].role !== 'user')
                 continue;
-            const blocks = toBlockArray(messages[i].content);
+            const blocks = toBlockArray(sanitizedMessages[i].content);
             if (blocks.length > 0) {
                 blocks[blocks.length - 1] = { ...blocks[blocks.length - 1], cache_control: { type: 'ephemeral' } };
-                messages[i].content = blocks;
+                sanitizedMessages[i].content = blocks;
                 breakpoints += 1;
                 break;
             }
@@ -378,7 +419,7 @@ function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName) {
             (typeof thinkingConfig.thinkingLevel === 'string' && thinkingConfig.thinkingLevel.toUpperCase() !== 'NONE')));
     const result = {
         model: modelName,
-        messages,
+        messages: sanitizedMessages,
         ...(system ? { system } : {}),
         max_tokens: genConfig?.maxOutputTokens ?? 16000,
     };

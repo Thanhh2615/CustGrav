@@ -1,6 +1,9 @@
 import { ImageSource } from './images';
 import { ToolSchemas } from './utils';
 import { type GeminiUsageMetadata } from '../usageMetadata';
+export interface TranslateRequestOptions {
+    skipCacheControl?: boolean;
+}
 interface GeminiTool {
     functionDeclarations?: GeminiFunctionDeclaration[];
 }
@@ -86,7 +89,7 @@ type DocumentSource = {
     type: 'url';
     url: string;
 };
-interface AnthropicContentBlock {
+export interface AnthropicContentBlock {
     type: 'text' | 'tool_use' | 'tool_result' | 'thinking' | 'redacted_thinking' | 'image' | 'document';
     text?: string;
     thinking?: string;
@@ -110,8 +113,8 @@ interface AnthropicSystemBlock {
         type: 'ephemeral';
     };
 }
-type AnthropicMessageRole = 'user' | 'assistant';
-interface AnthropicMessage {
+export type AnthropicMessageRole = 'user' | 'assistant';
+export interface AnthropicMessage {
     role: AnthropicMessageRole;
     content: string | AnthropicContentBlock[];
 }
@@ -181,7 +184,7 @@ interface GeminiCandidate {
     modelVersion?: string;
 }
 declare function mapGeminiToolsToAnthropic(geminiTools: GeminiTool[]): AnthropicTool[];
-export declare function mapGeminiToAnthropic(geminiBody: GeminiRequestBody, modelName: string, stateKey?: string): AnthropicRequestBody;
+export declare function mapGeminiToAnthropic(geminiBody: GeminiRequestBody, modelName: string, stateKey?: string, options?: TranslateRequestOptions): AnthropicRequestBody;
 export declare function mapAnthropicToGemini(anthRes: AnthropicResponse, modelName: string, toolSchemas?: ToolSchemas): GeminiGenerateContentResponse;
 export declare function mapAnthropicChunkToGemini(chunk: AnthropicResponse, modelName: string, streamKey?: string, toolSchemas?: ToolSchemas): GeminiCandidate | null;
 export { mapGeminiToolsToAnthropic };

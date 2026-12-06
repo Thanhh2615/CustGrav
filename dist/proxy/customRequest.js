@@ -943,6 +943,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                 const maxIterations = retries + Math.max(0, accountCount - 1) + 1;
                 let retriedWithoutStreamOptions = false;
                 let retriedWithoutPromptCacheKey = false;
+                let retriedWithoutAnthropicCacheControl = false;
                 for (let iter = 0; iter < maxIterations; iter++) {
                     const stateKey = (0, crypto_1.randomUUID)();
                     const replayState = { reasoning: '', calls: [], overflow: false };
@@ -1068,7 +1069,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 : (0, images_1.omitUnsupportedToolImages)(prompted, capabilities.supportsImages);
                             const body = (0, requestOptions_1.trimContext)(guardedBody, model.contextWindow, outputBudget);
                             const effectiveBudgetModel = outputBudget ? { ...model, maxOutputTokens: outputBudget } : model;
-                            payload = (0, requestOptions_1.applyRequestOptions)(registry.translateRequest(model.provider, body, externalName, format, stateKey), effectiveBudgetModel, format, isStream, compactionEffort, { includeStreamUsage: shouldInjectStreamUsage, promptCacheKey: derivedPromptCacheKey });
+                            payload = (0, requestOptions_1.applyRequestOptions)(registry.translateRequest(model.provider, body, externalName, format, stateKey, retriedWithoutAnthropicCacheControl ? { skipCacheControl: true } : undefined), effectiveBudgetModel, format, isStream, compactionEffort, { includeStreamUsage: shouldInjectStreamUsage, promptCacheKey: derivedPromptCacheKey });
                             const target = cloudCode || model.rawUrl
                                 ? model.apiUrl
                                 : registry.getProviderUrl(model.apiUrl, externalName, isStream, registry.getTranslator(model.provider, format));
@@ -1159,6 +1160,18 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             const errorFields = errorBody ? extractErrorFields(errorBody) : undefined;
                             const isOverflowError = errorFields !== undefined &&
                                 isContextOverflowText([...errorFields.texts, errorFields.rawText].join(' '), errorFields.safeIdentifiers);
+                            if (format === 'anthropic' &&
+                                status === 400 &&
+                                !retriedWithoutAnthropicCacheControl &&
+                                !res.headersSent &&
+                                !upstreamOutput &&
+                                !isOverflowError &&
+                                /\bcache_control\b/i.test(errorBody)) {
+                                retriedWithoutAnthropicCacheControl = true;
+                                upstream.destroy();
+                                iter -= 1;
+                                continue;
+                            }
                             if ((status === 400 || status === 422) &&
                                 (shouldInjectStreamUsage || shouldInjectPromptCacheKey) &&
                                 !res.headersSent &&
