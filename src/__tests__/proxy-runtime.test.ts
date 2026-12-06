@@ -2532,14 +2532,19 @@ describe('customRequest parity: RPC errors, decompression, lifecycle, and header
       expect(readFirstSystemCacheControl(calls[4].payload)).toEqual({ type: 'ephemeral' });
     });
 
-    it('terminates after a single retry on double HTTP 400 for anthropic-beta and for ttl (no infinite loop)', async () => {
-      let betaCalls = 0;
-      const alwaysRejectBeta = await serve(async (req, res) => {
+    it('terminates after a single retry on double HTTP 400 without poisoning opt-out caches for subsequent requests', async () => {
+      let failBeta = true;
+      const betaSeenHeaders: Array<string | string[] | undefined> = [];
+      const betaServer = await serve(async (req, res) => {
         await body(req);
-        betaCalls += 1;
-        sendAnthropic400(res, 'anthropic-beta error persists');
+        betaSeenHeaders.push(req.headers['anthropic-beta']);
+        if (failBeta) {
+          sendAnthropic400(res, 'unrelated validation mentioning anthropic-beta');
+          return;
+        }
+        sendAnthropicOk(res, 'beta-not-poisoned');
       });
-      const betaModel = model(`${alwaysRejectBeta}/v1/messages`, {
+      const betaModel = model(`${betaServer}/v1/messages`, {
         provider: 'anthropic',
         apiFormat: 'anthropic',
         externalModelName: 'claude-double-beta',
@@ -2556,15 +2561,30 @@ describe('customRequest parity: RPC errors, decompression, lifecycle, and header
         );
       });
       expect((await fetch(betaProxy)).status).toBe(400);
-      expect(betaCalls).toBe(2);
+      expect(betaSeenHeaders).toEqual(['interleaved-thinking-2025-05-14', undefined]);
 
-      let ttlCalls = 0;
-      const alwaysRejectTtl = await serve(async (req, res) => {
-        await body(req);
-        ttlCalls += 1;
-        sendAnthropic400(res, 'invalid ttl value persists');
+      // Subsequent request must still send anthropic-beta because the stripped retry also returned 400.
+      failBeta = false;
+      const betaRecovered = await fetch(betaProxy);
+      expect(betaRecovered.status).toBe(200);
+      expect(betaSeenHeaders).toEqual([
+        'interleaved-thinking-2025-05-14',
+        undefined,
+        'interleaved-thinking-2025-05-14',
+      ]);
+
+      let failTtl = true;
+      const ttlCalls: Array<{ beta: string | string[] | undefined; payload: unknown }> = [];
+      const ttlServer = await serve(async (req, res) => {
+        const parsed = await body(req);
+        ttlCalls.push({ beta: req.headers['anthropic-beta'], payload: parsed });
+        if (failTtl) {
+          sendAnthropic400(res, 'tool schema property ttl must be an integer');
+          return;
+        }
+        sendAnthropicOk(res, 'ttl-not-poisoned');
       });
-      const ttlModel = model(`${alwaysRejectTtl}/v1/messages`, {
+      const ttlModel = model(`${ttlServer}/v1/messages`, {
         provider: 'anthropic',
         apiFormat: 'anthropic',
         externalModelName: 'claude-double-ttl',
@@ -2581,7 +2601,166 @@ describe('customRequest parity: RPC errors, decompression, lifecycle, and header
         );
       });
       expect((await fetch(ttlProxy)).status).toBe(400);
-      expect(ttlCalls).toBe(2);
+      expect(ttlCalls).toHaveLength(2);
+      expect(ttlCalls[0].beta).toBe('extended-cache-ttl-2025-04-11');
+      expect(ttlCalls[1].beta).toBeUndefined();
+
+      // Subsequent request must still send extended-cache-ttl beta and ttl: 1h (no cache poisoning).
+      failTtl = false;
+      const ttlRecovered = await fetch(ttlProxy);
+      expect(ttlRecovered.status).toBe(200);
+      expect(ttlCalls).toHaveLength(3);
+      expect(ttlCalls[2].beta).toBe('extended-cache-ttl-2025-04-11');
+      expect(readLastUserCacheControl(ttlCalls[2].payload)).toEqual({ type: 'ephemeral', ttl: '1h' });
+    });
+
+    it('narrows 400 mentioning both extended-cache-ttl-2025-04-11 (or cache_control.ttl) and anthropic-beta to TTL downgrade first, falling back to beta strip only if retry also rejects anthropic-beta', async () => {
+      const narrowCalls: Array<{ beta: string | string[] | undefined; payload: unknown }> = [];
+      const narrowUpstream = await serve(async (req, res) => {
+        const parsed = await body(req);
+        const beta = req.headers['anthropic-beta'];
+        narrowCalls.push({ beta, payload: parsed });
+        if (typeof beta === 'string' && beta.includes('extended-cache-ttl-2025-04-11')) {
+          sendAnthropic400(res, "Unexpected value(s) 'extended-cache-ttl-2025-04-11' for the 'anthropic-beta' header");
+          return;
+        }
+        sendAnthropicOk(res, 'narrow-ok');
+      });
+
+      const primary = model(`${narrowUpstream}/v1/messages`, {
+        provider: 'anthropic',
+        apiFormat: 'anthropic',
+        externalModelName: 'claude-narrow-ttl',
+        customHeaders: { 'Anthropic-Beta': 'user-beta-2025-01-01' },
+        anthropicBetas: ['extended-cache-ttl-2025-04-11', 'interleaved-thinking-2025-05-14'],
+        anthropicCacheTtl: '1h',
+      });
+      const sameTargetSibling = model(`${narrowUpstream}/v1/messages`, {
+        provider: 'anthropic',
+        apiFormat: 'anthropic',
+        externalModelName: 'claude-narrow-ttl',
+        anthropicBetas: ['interleaved-thinking-2025-05-14'],
+      });
+      const primaryProxy = await serve((_req, res) => {
+        void runCustomModelRequest(
+          res,
+          primary,
+          { systemInstruction: { parts: [{ text: 'Static' }] }, contents: [{ role: 'user', parts: [{ text: 'Hi' }] }] },
+          false,
+          [primary],
+          false,
+        );
+      });
+      const siblingProxy = await serve((_req, res) => {
+        void runCustomModelRequest(
+          res,
+          sameTargetSibling,
+          { contents: [{ role: 'user', parts: [{ text: 'Hi' }] }] },
+          false,
+          [sameTargetSibling],
+          false,
+        );
+      });
+
+      const res1 = await fetch(primaryProxy);
+      expect(res1.status).toBe(200);
+      expect(await res1.text()).toContain('narrow-ok');
+      expect(narrowCalls).toHaveLength(2);
+      expect(narrowCalls[0].beta).toBe(
+        'user-beta-2025-01-01,extended-cache-ttl-2025-04-11,interleaved-thinking-2025-05-14',
+      );
+      expect(readFirstSystemCacheControl(narrowCalls[0].payload)).toEqual({ type: 'ephemeral', ttl: '1h' });
+      expect(narrowCalls[1].beta).toBe('user-beta-2025-01-01,interleaved-thinking-2025-05-14');
+      expect(readFirstSystemCacheControl(narrowCalls[1].payload)).toEqual({ type: 'ephemeral' });
+
+      // Sibling sharing (apiUrl, externalModelName) keeps its anthropicBetas because anthropicBetaOptOut was NOT set.
+      expect((await fetch(siblingProxy)).status).toBe(200);
+      expect(narrowCalls).toHaveLength(3);
+      expect(narrowCalls[2].beta).toBe('interleaved-thinking-2025-05-14');
+
+      // Primary caches anthropicCacheTtlOptOut and skips ttl: 1h + extended-cache-ttl beta on next call.
+      expect((await fetch(primaryProxy)).status).toBe(200);
+      expect(narrowCalls).toHaveLength(4);
+      expect(narrowCalls[3].beta).toBe('user-beta-2025-01-01,interleaved-thinking-2025-05-14');
+      expect(readFirstSystemCacheControl(narrowCalls[3].payload)).toEqual({ type: 'ephemeral' });
+
+      // Fallback case: first 400 names both extended-cache-ttl-2025-04-11 & anthropic-beta, retry ALSO 400s on anthropic-beta -> strips remaining beta and succeeds 200.
+      const fallbackCalls: Array<{ beta: string | string[] | undefined; payload: unknown }> = [];
+      const fallbackUpstream = await serve(async (req, res) => {
+        const parsed = await body(req);
+        const beta = req.headers['anthropic-beta'];
+        fallbackCalls.push({ beta, payload: parsed });
+        if (typeof beta === 'string' && beta.includes('extended-cache-ttl-2025-04-11')) {
+          sendAnthropic400(res, "Unexpected value(s) 'extended-cache-ttl-2025-04-11' for the 'anthropic-beta' header");
+          return;
+        }
+        if (beta !== undefined) {
+          sendAnthropic400(res, 'Unsupported header: anthropic-beta');
+          return;
+        }
+        sendAnthropicOk(res, 'fallback-beta-ok');
+      });
+      const fallbackModel = model(`${fallbackUpstream}/v1/messages`, {
+        provider: 'anthropic',
+        apiFormat: 'anthropic',
+        externalModelName: 'claude-narrow-fallback',
+        anthropicBetas: ['interleaved-thinking-2025-05-14'],
+        anthropicCacheTtl: '1h',
+      });
+      const fallbackProxy = await serve((_req, res) => {
+        void runCustomModelRequest(
+          res,
+          fallbackModel,
+          { contents: [{ role: 'user', parts: [{ text: 'Hi' }] }] },
+          false,
+          [fallbackModel],
+          false,
+        );
+      });
+      const fbRes = await fetch(fallbackProxy);
+      expect(fbRes.status).toBe(200);
+      expect(await fbRes.text()).toContain('fallback-beta-ok');
+      expect(fallbackCalls).toHaveLength(3);
+      expect(fallbackCalls[0].beta).toBe('interleaved-thinking-2025-05-14,extended-cache-ttl-2025-04-11');
+      expect(readLastUserCacheControl(fallbackCalls[0].payload)).toEqual({ type: 'ephemeral', ttl: '1h' });
+      expect(fallbackCalls[1].beta).toBe('interleaved-thinking-2025-05-14');
+      expect(readLastUserCacheControl(fallbackCalls[1].payload)).toEqual({ type: 'ephemeral' });
+      expect(fallbackCalls[2].beta).toBeUndefined();
+      expect(readLastUserCacheControl(fallbackCalls[2].payload)).toEqual({ type: 'ephemeral' });
+
+      // Also narrow when error mentions cache_control.ttl alongside anthropic-beta.
+      const ccTtlCalls: Array<string | string[] | undefined> = [];
+      const ccTtlUpstream = await serve(async (req, res) => {
+        const parsed = await body(req);
+        ccTtlCalls.push(req.headers['anthropic-beta']);
+        if (JSON.stringify(parsed).includes('"ttl":"1h"')) {
+          sendAnthropic400(res, 'cache_control.ttl requires a supported anthropic-beta flag');
+          return;
+        }
+        sendAnthropicOk(res, 'cc-ttl-ok');
+      });
+      const ccTtlModel = model(`${ccTtlUpstream}/v1/messages`, {
+        provider: 'anthropic',
+        apiFormat: 'anthropic',
+        externalModelName: 'claude-cc-ttl-beta',
+        anthropicBetas: ['interleaved-thinking-2025-05-14'],
+        anthropicCacheTtl: '1h',
+      });
+      const ccTtlProxy = await serve((_req, res) => {
+        void runCustomModelRequest(
+          res,
+          ccTtlModel,
+          { contents: [{ role: 'user', parts: [{ text: 'Hi' }] }] },
+          false,
+          [ccTtlModel],
+          false,
+        );
+      });
+      expect((await fetch(ccTtlProxy)).status).toBe(200);
+      expect(ccTtlCalls).toEqual([
+        'interleaved-thinking-2025-05-14,extended-cache-ttl-2025-04-11',
+        'interleaved-thinking-2025-05-14',
+      ]);
     });
 
     it('handles chained ttl 400 -> anthropic-beta 400 -> 200 in one request and strips auto beta when no custom anthropicBetas exist', async () => {

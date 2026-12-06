@@ -181,11 +181,12 @@ describe('B4: Registry - opt-in anthropic-beta headers', () => {
     expect(Object.prototype.hasOwnProperty.call(skippedBeta, 'anthropic-beta')).toBe(false);
 
     const skippedTtl = getProviderHeaders('anthropic', 'sk-ant', 'anthropic', 'https://api.anthropic.com', {
-      anthropicBetas: ['interleaved-thinking-2025-05-14'],
+      existingHeaders: { 'Anthropic-Beta': 'user-beta-1, extended-cache-ttl-2025-04-11' },
+      anthropicBetas: ['extended-cache-ttl-2025-04-11', 'interleaved-thinking-2025-05-14'],
       anthropicCacheTtl: '1h',
       skipAnthropicCacheTtl: true,
     });
-    expect(skippedTtl['anthropic-beta']).toBe('interleaved-thinking-2025-05-14');
+    expect(skippedTtl['anthropic-beta']).toBe('user-beta-1,interleaved-thinking-2025-05-14');
 
     const skippedTtlOnly = getProviderHeaders('anthropic', 'sk-ant', 'anthropic', 'https://api.anthropic.com', {
       anthropicCacheTtl: '1h',

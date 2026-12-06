@@ -109,6 +109,7 @@ function resolveAnthropicBetaHeader(options?: ProviderHeaderOptions): string | u
   const addToken = (raw: string) => {
     const token = raw.trim();
     if (!token || seen.has(token)) return;
+    if (options.skipAnthropicCacheTtl && token.toLowerCase() === ANTHROPIC_EXTENDED_CACHE_TTL_BETA.toLowerCase()) return;
     seen.add(token);
     tokens.push(token);
   };

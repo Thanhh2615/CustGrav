@@ -964,10 +964,11 @@ export async function runCustomModelRequest(
               !skipAnthropicBeta
                 ? '1h'
                 : undefined;
-            const sentConfiguredAnthropicBeta =
+            const hasAutoOrConfiguredAnthropicBeta =
               format === 'anthropic' &&
               !skipAnthropicBeta &&
               (hasConfiguredBetaList || (model.anthropicCacheTtl === '1h' && !suppressAutoCacheTtlBeta));
+            let sentConfiguredAnthropicBeta = false;
             let sentAnthropicCacheTtl = false;
             if (cloudCode) {
               const identity =
@@ -1108,6 +1109,10 @@ export async function runCustomModelRequest(
               if (headers['anthropic-beta'] !== undefined) {
                 http.validateHeaderValue('anthropic-beta', headers['anthropic-beta']);
               }
+              sentConfiguredAnthropicBeta =
+                hasAutoOrConfiguredAnthropicBeta &&
+                typeof headers['anthropic-beta'] === 'string' &&
+                headers['anthropic-beta'].length > 0;
               if (accountLease) {
                 url = new URL(googleAccountEndpoint(accountLease.account, model.apiUrl));
                 if (accountLease.account.authMode === 'antigravity' && !accountLease.account.project)
@@ -1141,7 +1146,12 @@ export async function runCustomModelRequest(
               }
               for (const [key, value] of Object.entries(customHeaders)) {
                 const lowerKey = key.toLowerCase();
-                if (lowerKey === 'anthropic-beta' && (sentConfiguredAnthropicBeta || skipAnthropicBeta)) {
+                if (
+                  lowerKey === 'anthropic-beta' &&
+                  (sentConfiguredAnthropicBeta ||
+                    skipAnthropicBeta ||
+                    (modelRequestsAnthropicBeta && suppressAutoCacheTtlBeta))
+                ) {
                   continue;
                 }
                 for (const existingKey of Object.keys(headers)) {
@@ -1214,20 +1224,32 @@ export async function runCustomModelRequest(
                 !upstreamOutput &&
                 !isOverflowError
               ) {
+                const mentionsExtendedCacheTtlBeta = errorBody
+                  .toLowerCase()
+                  .includes(registry.ANTHROPIC_EXTENDED_CACHE_TTL_BETA.toLowerCase());
+                const mentionsCacheControlTtl = /\bcache_control(?:\.[a-z0-9_]+)*\.ttl\b/i.test(errorBody);
+                if (
+                  sentAnthropicCacheTtl &&
+                  !retriedWithoutCacheTtl &&
+                  (mentionsExtendedCacheTtlBeta || mentionsCacheControlTtl)
+                ) {
+                  retriedWithoutCacheTtl = true;
+                  upstream.destroy();
+                  iter -= 1;
+                  continue;
+                }
                 if (
                   sentConfiguredAnthropicBeta &&
                   !retriedWithoutAnthropicBeta &&
                   /\banthropic-beta\b/i.test(errorBody)
                 ) {
                   retriedWithoutAnthropicBeta = true;
-                  markCompatFieldUnsupported(anthropicBetaOptOut, optOutKey);
                   upstream.destroy();
                   iter -= 1;
                   continue;
                 }
                 if (sentAnthropicCacheTtl && !retriedWithoutCacheTtl && /\bttl\b/i.test(errorBody)) {
                   retriedWithoutCacheTtl = true;
-                  markCompatFieldUnsupported(anthropicCacheTtlOptOut, optOutKey);
                   upstream.destroy();
                   iter -= 1;
                   continue;
@@ -1291,6 +1313,12 @@ export async function runCustomModelRequest(
             }
             if (retriedWithoutPromptCacheKey) {
               markCompatFieldUnsupported(promptCacheKeyOptOut, optOutKey);
+            }
+            if (retriedWithoutAnthropicBeta) {
+              markCompatFieldUnsupported(anthropicBetaOptOut, optOutKey);
+            }
+            if (retriedWithoutCacheTtl) {
+              markCompatFieldUnsupported(anthropicCacheTtlOptOut, optOutKey);
             }
 
             const createUpstreamError = (
