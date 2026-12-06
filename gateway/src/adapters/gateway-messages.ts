@@ -15,10 +15,19 @@ export class GatewayMessagesAdapter extends AnthropicAdapter {
   }
 
   protected override buildHeaders(config?: Record<string, unknown>): Record<string, string> {
-    const sessionId = (config as any)?.providerOptions?.sessionId || randomUUID();
+    const providerOptions = config?.providerOptions;
+    const rawSessionId =
+      providerOptions &&
+      typeof providerOptions === 'object' &&
+      !Array.isArray(providerOptions) &&
+      'sessionId' in providerOptions
+        ? providerOptions.sessionId
+        : undefined;
+    const sessionId = rawSessionId || randomUUID();
     return {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${this.apiKey}`,
+      'anthropic-version': '2023-06-01',
       'x-opencode-session': String(sessionId),
       'User-Agent': 'custgrav-gateway/1.0.0',
     };

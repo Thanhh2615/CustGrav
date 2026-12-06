@@ -5,6 +5,7 @@ const names = [
   'mapper-translation', 'google-adapter', 'gateway-protocols', 'router-classify',
   'reasoning-store', 'session-store-ttl', 'safe-write', 'error-response',
   'context-windows', 'plugin-architecture', 'provider-expansion', 'settings-validation', 'compaction-effort',
+  'anthropic-parity',
 ];
 const selected = process.argv[2] ? names.filter(n => n.includes(process.argv[2])) : names;
 if (!selected.length) throw new Error('No matching test module');
