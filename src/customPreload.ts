@@ -3948,6 +3948,29 @@ window.addEventListener('DOMContentLoaded', () => {
     }
     return uniqueById;
   }
+  function parseNumberedDisambig(label: string, baseLabel: string, shortName: string): number | null {
+    const prefix = `${baseLabel} (${shortName} #`;
+    if (!label.startsWith(prefix) || !label.endsWith(')')) return null;
+    const raw = label.slice(prefix.length, -1);
+    if (!/^[1-9]\d*$/.test(raw)) return null;
+    const index = Number(raw);
+    return Number.isSafeInteger(index) && index >= 2 ? index : null;
+  }
+  function matchUniqueNumberedDisambig(label: string, enabledModels: CustomModelEntry[]): CustomModelEntry | undefined {
+    if (!label || knownNativeLabels.has(label)) return undefined;
+    let found: CustomModelEntry | undefined;
+    for (const entry of enabledModels) {
+      const baseLabel = String(entry.displayName || entry.name).trim();
+      const shortName = String(entry.name).replace(/^models\//, '');
+      const resolved = customCatalogLabels.get(entry.name);
+      if (resolved && resolved !== label) continue;
+      if (parseNumberedDisambig(label, baseLabel, shortName) !== null) {
+        if (found) return undefined;
+        found = entry;
+      }
+    }
+    return found;
+  }
   function matchPickerRows(
     rows: HTMLElement[],
     enabledModels: CustomModelEntry[],
@@ -3955,11 +3978,18 @@ window.addEventListener('DOMContentLoaded', () => {
   ): Map<HTMLElement, CustomModelEntry> {
     const uniqueById = buildUniqueCustomIdMap(enabledModels);
     let learnedNativeLabel = false;
+    let learnedCatalogLabel = false;
     const recordNativeLabel = (label: string | null | undefined) => {
       const clean = label?.trim();
       if (clean && !knownNativeLabels.has(clean)) {
         knownNativeLabels.add(clean);
         learnedNativeLabel = true;
+      }
+    };
+    const recordCatalogLabel = (modelName: string, label: string) => {
+      if (customCatalogLabels.get(modelName) !== label) {
+        customCatalogLabels.set(modelName, label);
+        learnedCatalogLabel = true;
       }
     };
     for (const row of rows) {
@@ -3984,25 +4014,10 @@ window.addEventListener('DOMContentLoaded', () => {
       const disambig = `${baseLabel} (${String(entry.name).replace(/^models\//, '')})`;
       disambigCounts.set(disambig, (disambigCounts.get(disambig) || 0) + 1);
     }
-    const uniqueBaseByLabel = new Map<string, CustomModelEntry>();
-    const uniqueDisambigByLabel = new Map<string, CustomModelEntry>();
-    for (const entry of enabledModels) {
-      const baseLabel = String(entry.displayName || entry.name).trim();
-      const disambig = `${baseLabel} (${String(entry.name).replace(/^models\//, '')})`;
-      if (disambigCounts.get(disambig) === 1 && !baseLabelCounts.has(disambig)) {
-        uniqueDisambigByLabel.set(disambig, entry);
-      }
-      const catalogLabel = customCatalogLabels.get(entry.name);
-      if (catalogLabel && catalogLabel !== baseLabel && !knownNativeLabels.has(catalogLabel)) {
-        uniqueDisambigByLabel.set(catalogLabel, entry);
-      } else if (baseLabel && baseLabelCounts.get(baseLabel) === 1) {
-        uniqueBaseByLabel.set(baseLabel, entry);
-      }
-    }
     const candidates: [HTMLElement, CustomModelEntry][] = [];
     const rowCounts = new Map<string, number>();
     const matchedEntries = new Set<string>();
-    const pendingPlainRows: [HTMLElement, string][] = [];
+    const unlabeledRows: [HTMLElement, string][] = [];
     for (const row of rows) {
       if (!isRowEligibleForReasoning(row, menu)) continue;
       const nativeId = rowNativeIdentifier(row);
@@ -4018,7 +4033,65 @@ window.addEventListener('DOMContentLoaded', () => {
         continue;
       }
       const label = rowLeafLabel(row);
-      if (!label) continue;
+      if (label) unlabeledRows.push([row, label]);
+    }
+    const consumedRows = new Set<HTMLElement>();
+    for (const entry of enabledModels) {
+      if (matchedEntries.has(entry.name)) continue;
+      const baseLabel = String(entry.displayName || entry.name).trim();
+      const shortName = String(entry.name).replace(/^models\//, '');
+      const disambig = `${baseLabel} (${shortName})`;
+      if (disambigCounts.get(disambig) !== 1) continue;
+      const numberedMatches: { row: HTMLElement; label: string; suffix: number }[] = [];
+      let maxSuffix = 0;
+      for (const [row, label] of unlabeledRows) {
+        if (consumedRows.has(row) || baseLabelCounts.has(label) || knownNativeLabels.has(label)) continue;
+        const suffix = parseNumberedDisambig(label, baseLabel, shortName);
+        if (suffix === null) continue;
+        numberedMatches.push({ row, label, suffix });
+        if (suffix > maxSuffix) maxSuffix = suffix;
+      }
+      if (!numberedMatches.length) continue;
+      let winningLabel = '';
+      for (const item of numberedMatches) {
+        consumedRows.add(item.row);
+        if (item.suffix === maxSuffix) {
+          winningLabel = item.label;
+          candidates.push([item.row, entry]);
+          rowCounts.set(entry.name, (rowCounts.get(entry.name) || 0) + 1);
+          matchedEntries.add(entry.name);
+        } else {
+          recordNativeLabel(item.label);
+        }
+      }
+      if (winningLabel) recordCatalogLabel(entry.name, winningLabel);
+      if (baseLabel) recordNativeLabel(baseLabel);
+      recordNativeLabel(disambig);
+    }
+    const uniqueBaseByLabel = new Map<string, CustomModelEntry>();
+    const uniqueDisambigByLabel = new Map<string, CustomModelEntry>();
+    for (const entry of enabledModels) {
+      if (matchedEntries.has(entry.name)) continue;
+      const baseLabel = String(entry.displayName || entry.name).trim();
+      const disambig = `${baseLabel} (${String(entry.name).replace(/^models\//, '')})`;
+      const catalogLabel = customCatalogLabels.get(entry.name);
+      if (
+        disambigCounts.get(disambig) === 1 &&
+        !baseLabelCounts.has(disambig) &&
+        !knownNativeLabels.has(disambig) &&
+        (!catalogLabel || catalogLabel === disambig)
+      ) {
+        uniqueDisambigByLabel.set(disambig, entry);
+      }
+      if (catalogLabel && catalogLabel !== baseLabel && !knownNativeLabels.has(catalogLabel)) {
+        uniqueDisambigByLabel.set(catalogLabel, entry);
+      } else if (baseLabel && baseLabelCounts.get(baseLabel) === 1 && (!catalogLabel || catalogLabel === baseLabel)) {
+        uniqueBaseByLabel.set(baseLabel, entry);
+      }
+    }
+    const pendingPlainRows: [HTMLElement, string][] = [];
+    for (const [row, label] of unlabeledRows) {
+      if (consumedRows.has(row) || knownNativeLabels.has(label)) continue;
       const disambigMatched = uniqueDisambigByLabel.get(label);
       if (disambigMatched) {
         candidates.push([row, disambigMatched]);
@@ -4026,7 +4099,7 @@ window.addEventListener('DOMContentLoaded', () => {
         matchedEntries.add(disambigMatched.name);
         const baseLabel = String(disambigMatched.displayName || disambigMatched.name).trim();
         if (baseLabel && label !== baseLabel) {
-          customCatalogLabels.set(disambigMatched.name, label);
+          recordCatalogLabel(disambigMatched.name, label);
           recordNativeLabel(baseLabel);
         }
         continue;
@@ -4043,7 +4116,7 @@ window.addEventListener('DOMContentLoaded', () => {
       candidates.push([row, matched]);
       rowCounts.set(matched.name, (rowCounts.get(matched.name) || 0) + 1);
     }
-    if (learnedNativeLabel) syncModelTriggerEffort(enabledModels);
+    if (learnedNativeLabel || learnedCatalogLabel) syncModelTriggerEffort(enabledModels);
     const result = new Map<HTMLElement, CustomModelEntry>();
     for (const [row, entry] of candidates) {
       if (rowCounts.get(entry.name) === 1 && supportsReasoningEffort(entry)) {
@@ -4869,10 +4942,15 @@ window.addEventListener('DOMContentLoaded', () => {
     for (const entry of enabledModels) {
       const baseLabel = String(entry.displayName || entry.name).trim();
       const disambig = `${baseLabel} (${String(entry.name).replace(/^models\//, '')})`;
-      if (disambigCounts.get(disambig) === 1 && !baseLabelCounts.has(disambig) && !knownNativeLabels.has(disambig)) {
+      const resolved = customCatalogLabels.get(entry.name);
+      if (
+        disambigCounts.get(disambig) === 1 &&
+        !baseLabelCounts.has(disambig) &&
+        !knownNativeLabels.has(disambig) &&
+        (!resolved || resolved === disambig)
+      ) {
         uniqueByLabel.set(disambig, entry);
       }
-      const resolved = customCatalogLabels.get(entry.name);
       if (resolved && resolved !== baseLabel && !knownNativeLabels.has(resolved) && !uniqueByLabel.has(resolved)) {
         uniqueByLabel.set(resolved, entry);
       }
@@ -4926,7 +5004,9 @@ window.addEventListener('DOMContentLoaded', () => {
       ) {
         matched =
           (attrLabel ? uniqueByLabel.get(attrLabel) : undefined) ||
-          (textLabel ? uniqueByLabel.get(textLabel) : undefined);
+          (textLabel ? uniqueByLabel.get(textLabel) : undefined) ||
+          (attrLabel ? matchUniqueNumberedDisambig(attrLabel, enabledModels) : undefined) ||
+          (textLabel ? matchUniqueNumberedDisambig(textLabel, enabledModels) : undefined);
       }
       if (!matched) {
         existingEffort?.remove();

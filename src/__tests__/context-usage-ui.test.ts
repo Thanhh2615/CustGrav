@@ -113,12 +113,19 @@ describe('reactive context ring', () => {
     f.requests.at(-1)!.resolve({ conversationId: '', source: 'unavailable' });
     await settle();
     f.ring().click();
+    expect(f.requests.length).toBeGreaterThanOrEqual(3);
     expect(f.requests.at(-1)!.payload).toMatchObject({ modelName: 'Exact model', discoverLimit: true });
-    expect(f.requests.every((request) => request.payload.conversationId === undefined)).toBe(true);
+    expect(
+      f.requests.every((request) => request.payload.conversationId === undefined && request.payload.title === undefined),
+    ).toBe(true);
   });
 
-  it('uses explicit DOM data attributes for conversation identity and title in multiple panes', async () => {
-    const f = await fixture(composer + composer, '/');
+  it('uses explicit DOM data attributes and conversation-title testid for identity and title in multiple panes', async () => {
+    const idC = 'cccccccc-1111-2222-3333-444444444444';
+    const viewWithHeading =
+      `<div data-testid="conversation-view" data-conversation-id="${idC}">` +
+      `<h2 data-testid="conversation-title">Pane C Heading</h2>${composer}</div>`;
+    const f = await fixture(composer + composer + viewWithHeading, '/');
     const boxes = [...f.dom.window.document.querySelectorAll<HTMLElement>('[data-testid="agent-input-box"]')];
     boxes[0].setAttribute('data-conversation-id', idA);
     boxes[0].setAttribute('data-conversation-title', 'Pane A');
@@ -127,9 +134,11 @@ describe('reactive context ring', () => {
     f.dom.window.dispatchEvent(new f.dom.window.Event('focus'));
     f.requests[0].resolve({ conversationId: '', source: 'unavailable' });
     f.requests[1].resolve({ conversationId: '', source: 'unavailable' });
+    f.requests[2].resolve({ conversationId: idC, source: 'unavailable' });
     await settle();
-    expect(f.requests.slice(2).map((request) => request.payload.conversationId)).toEqual([idA, idB]);
-    expect(f.requests.slice(2).map((request) => request.payload.title)).toEqual(['Pane A', 'Pane B']);
+    expect(f.requests[2].payload).toMatchObject({ conversationId: idC, title: 'Pane C Heading' });
+    expect(f.requests.slice(3).map((request) => request.payload.conversationId)).toEqual([idA, idB, idC]);
+    expect(f.requests.slice(3).map((request) => request.payload.title)).toEqual(['Pane A', 'Pane B', 'Pane C Heading']);
     f.dom.window.dispatchEvent(new f.dom.window.Event('pagehide'));
     expect(f.dom.window.document.querySelector('[data-agy-context-ring]')).toBeNull();
   });

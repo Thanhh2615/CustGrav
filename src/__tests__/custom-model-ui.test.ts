@@ -50,6 +50,11 @@ async function fixture(
   html = '<section id="settings"><h2>Models &amp; Usage</h2></section>',
   initialModels: Record<string, unknown>[] = [model],
   url = 'http://127.0.0.1:54321/settings',
+  beforeLoad?: (ctx: {
+    dom: JSDOM;
+    setHandler: (channel: string, fn: (...args: unknown[]) => unknown) => void;
+    getModels: () => Record<string, unknown>[];
+  }) => void,
 ) {
   const dom = new JSDOM(`<!doctype html><html><head></head><body>${html}</body></html>`, {
     url,
@@ -228,6 +233,13 @@ async function fixture(
     confirm: vi.fn(() => {
       throw new Error('Blocking native confirmation dialogs must not be used.');
     }),
+  });
+  beforeLoad?.({
+    dom,
+    setHandler: (channel, fn) => {
+      handlers[channel] = fn;
+    },
+    getModels: () => models,
   });
   runInContext(preload, context);
   dom.window.dispatchEvent(new dom.window.Event('DOMContentLoaded'));
@@ -2489,6 +2501,65 @@ describe('Google fleet and native picker search', () => {
     });
   });
 
+  it('handles numbered #N disambiguation collisions when native already uses base and base (shortName)', async () => {
+    const customOpus = {
+      ...model,
+      name: 'models/my-opus',
+      displayName: 'Claude Opus 4.5',
+      provider: 'anthropic',
+      apiFormat: 'anthropic',
+      externalModelName: 'claude-opus-4-5',
+      reasoningEffort: 'high',
+    };
+    const f = await fixture(
+      `<button type="button" data-testid="model-selector-trigger" data-model-label="Claude Opus 4.5 (my-opus)">
+         <span>Claude Opus 4.5 (my-opus)</span>
+       </button>
+       <section id="settings"><h2>Models &amp; Usage</h2></section>`,
+      [customOpus],
+    );
+    await settle();
+
+    const trigger = f.document.querySelector<HTMLElement>('[data-testid="model-selector-trigger"]')!;
+    const menu = f.document.createElement('div');
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('data-state', 'open');
+    menu.innerHTML = `
+      <div>Model</div>
+      <div role="menuitem" class="flex items-center"><span>Claude Opus 4.5</span></div>
+      <div role="menuitem" class="flex items-center"><span>Claude Opus 4.5 (my-opus)</span></div>
+      <div role="menuitem" class="flex items-center"><span>Claude Opus 4.5 (my-opus #2)</span></div>
+      <div role="menuitem">View Usage</div>
+    `;
+    f.document.body.append(menu);
+
+    await vi.waitFor(() => {
+      const rows = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+      const nativeBaseRow = rows.find((r) => r.querySelector('span')?.textContent?.trim() === 'Claude Opus 4.5')!;
+      const nativeDisambigRow = rows.find((r) => r.querySelector('span')?.textContent?.trim() === 'Claude Opus 4.5 (my-opus)')!;
+      const customNumberedRow = rows.find((r) => r.querySelector('span')?.textContent?.trim() === 'Claude Opus 4.5 (my-opus #2)')!;
+      expect(nativeBaseRow.querySelector('.agy-reasoning-control')).toBeNull();
+      expect(nativeDisambigRow.querySelector('.agy-reasoning-control')).toBeNull();
+      expect(customNumberedRow.querySelector('.agy-reasoning-value')?.textContent).toBe('High');
+      // Native base (my-opus) trigger MUST NOT display .agy-trigger-effort once #2 is detected
+      expect(trigger.querySelector('.agy-trigger-effort')).toBeNull();
+    });
+
+    // Numbered custom trigger DOES display .agy-trigger-effort
+    trigger.setAttribute('data-model-label', 'Claude Opus 4.5 (my-opus #2)');
+    trigger.querySelector('span')!.textContent = 'Claude Opus 4.5 (my-opus #2)';
+    await vi.waitFor(() => {
+      expect(trigger.querySelector('.agy-trigger-effort')?.textContent).toBe(' High');
+    });
+
+    // Switching back to native base or native base (shortName) removes .agy-trigger-effort
+    trigger.setAttribute('data-model-label', 'Claude Opus 4.5 (my-opus)');
+    trigger.querySelector('span')!.textContent = 'Claude Opus 4.5 (my-opus)';
+    await vi.waitFor(() => {
+      expect(trigger.querySelector('.agy-trigger-effort')).toBeNull();
+    });
+  });
+
   it('does not overwrite full customModelsCache with stripped pickerModels on cold save and refreshes on stale-target error', async () => {
     const richModel = {
       ...model,
@@ -2501,34 +2572,54 @@ describe('Google fleet and native picker search', () => {
       supportsThinking: true,
       reasoningEffort: 'low',
     };
-    const f = await fixture('<div>No settings here</div>', [richModel], 'http://127.0.0.1:54321/c/conv');
-    // Seed ONLY sessionStorage picker cache (customModelsCache remains cold/empty)
-    f.dom.window.sessionStorage.setItem(
-      'agy_custom_models_picker_cache_v1',
-      JSON.stringify([
-        {
-          name: richModel.name,
-          displayName: richModel.displayName,
-          provider: richModel.provider,
-          apiUrl: richModel.apiUrl,
-          externalModelName: richModel.externalModelName,
-          apiFormat: richModel.apiFormat,
-          enabled: true,
-          supportsThinking: true,
-          reasoningEffort: 'low',
-        },
-      ]),
+    const pendingLoads: Array<() => void> = [];
+    const f = await fixture(
+      '<div>No settings here</div>',
+      [richModel],
+      'http://127.0.0.1:54321/c/conv',
+      ({ dom, setHandler, getModels }) => {
+        // Seed ONLY sessionStorage picker cache BEFORE DOMContentLoaded and defer IPC so customModelsCache stays genuinely cold
+        dom.window.sessionStorage.setItem(
+          'agy_custom_models_picker_cache_v1',
+          JSON.stringify([
+            {
+              name: richModel.name,
+              displayName: richModel.displayName,
+              provider: richModel.provider,
+              apiUrl: richModel.apiUrl,
+              externalModelName: richModel.externalModelName,
+              apiFormat: richModel.apiFormat,
+              enabled: true,
+              supportsThinking: true,
+              reasoningEffort: 'low',
+            },
+          ]),
+        );
+        setHandler('storage:get-custom-models', () =>
+          new Promise((resolve) => {
+            pendingLoads.push(() => resolve(structuredClone(getModels())));
+          }),
+        );
+      },
     );
-    const menu = f.document.createElement('div');
-    menu.setAttribute('role', 'menu');
-    menu.setAttribute('data-state', 'open');
-    menu.innerHTML = `
-      <div>Model</div>
-      <div role="menuitem" data-model="models/cold-rich"><span>Cold Rich</span></div>
-      <div role="menuitem">View Usage</div>
-    `;
-    f.document.body.append(menu);
-    await vi.waitFor(() => expect(menu.querySelector('.agy-reasoning-value')).toBeTruthy());
+    // Initial warm-up IPC is still in flight -> customModelsCache is genuinely cold
+    expect(pendingLoads.length).toBeGreaterThanOrEqual(1);
+
+    const mountMenu = () => {
+      const m = f.document.createElement('div');
+      m.setAttribute('role', 'menu');
+      m.setAttribute('data-state', 'open');
+      m.innerHTML = `
+        <div>Model</div>
+        <div role="menuitem" data-model="models/cold-rich"><span>Cold Rich</span></div>
+        <div role="menuitem">View Usage</div>
+      `;
+      f.document.body.append(m);
+      return m;
+    };
+
+    const menu = mountMenu();
+    await vi.waitFor(() => expect(menu.querySelector('.agy-reasoning-value')?.textContent).toBe('Low'));
 
     const row = menu.querySelector<HTMLElement>('[data-model="models/cold-rich"]')!;
     row.dispatchEvent(new f.dom.window.MouseEvent('mouseenter', { bubbles: true }));
@@ -2538,12 +2629,35 @@ describe('Google fleet and native picker search', () => {
     highBtn.click();
     await vi.waitFor(() => expect(row.querySelector('.agy-reasoning-value')?.textContent).toBe('High'));
 
-    // Cold save must keep sessionStorage updated without monkey-patching window.fetch
+    // Cold save must update sessionStorage and backend without monkey-patching window.fetch or losing rich fields
     expect(f.dom.window.fetch).toBe(f.nativeFetch);
     const updatedPickerCache = JSON.parse(
       f.dom.window.sessionStorage.getItem('agy_custom_models_picker_cache_v1') || '[]',
     ) as Array<{ name: string; reasoningEffort?: string }>;
     expect(updatedPickerCache.find((entry) => entry.name === richModel.name)?.reasoningEffort).toBe('high');
+    expect(f.getModels()[0]).toMatchObject({
+      contextWindow: 128000,
+      maxOutputTokens: 16384,
+      supportsVision: true,
+      reasoningEffort: 'high',
+    });
+
+    // Prove cold save did NOT populate customModelsCache.ts with stripped pickerModels:
+    // closing and re-opening menu while initial IPC is still deferred must request storage:get-custom-models again
+    const callsAfterColdSave = f.invoke.mock.calls.filter(([ch]) => ch === 'storage:get-custom-models').length;
+    menu.remove();
+    const menu2 = mountMenu();
+    await vi.waitFor(() => {
+      expect(f.invoke.mock.calls.filter(([ch]) => ch === 'storage:get-custom-models').length).toBeGreaterThan(
+        callsAfterColdSave,
+      );
+      expect(menu2.querySelector('.agy-reasoning-value')?.textContent).toBe('High');
+    });
+
+    // Resolve deferred IPC loads so customModelsCache warms with full rich model, then restore live handler
+    f.handlers['storage:get-custom-models'] = () => structuredClone(f.getModels());
+    while (pendingLoads.length) pendingLoads.shift()!();
+    await settle();
 
     // Now simulate stale-target error from backend -> surfaces exact error and refreshes models
     const callsBeforeStale = f.invoke.mock.calls.filter(([ch]) => ch === 'storage:get-custom-models').length;
@@ -2551,7 +2665,8 @@ describe('Google fleet and native picker search', () => {
       success: false,
       error: 'The selected model changed or is unavailable',
     });
-    row.dispatchEvent(new f.dom.window.MouseEvent('mouseenter', { bubbles: true }));
+    const row2 = menu2.querySelector<HTMLElement>('[data-model="models/cold-rich"]')!;
+    row2.dispatchEvent(new f.dom.window.MouseEvent('mouseenter', { bubbles: true }));
     const medBtn = [...f.document.querySelectorAll<HTMLButtonElement>('.agy-reasoning-option')].find(
       (btn) => btn.dataset.effort === 'medium',
     )!;
