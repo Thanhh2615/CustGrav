@@ -4,10 +4,12 @@ import { randomUUID } from 'node:crypto';
 import type { CustomModel } from '../proxy';
 import * as shared from '../proxy/shared';
 import {
+  clearLeadingOutputItemIDs,
   mapGeminiToOpenAIResponses,
   mapOpenAIResponsesChunkToGemini,
   mapOpenAIResponsesToGemini,
   getOpenAIResponsesApiUrl,
+  trimTrailingReasoningItems,
 } from '../proxy/translators/openaiResponses';
 import { getProviderUrl, getTranslator } from '../proxy/registry';
 import { extractOpenAIResponsesUsageMetadata, createStreamTelemetry } from '../proxy/usageMetadata';
@@ -188,6 +190,306 @@ describe('mapGeminiToOpenAIResponses', () => {
       { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Look it up' }] },
       { type: 'function_call', call_id: 'call_abc', name: 'lookup_profile', arguments: '{"name":"Ada"}' },
       { type: 'function_call_output', call_id: 'call_abc', output: '{"found":true}' },
+    ]);
+  });
+
+  it('replays cached encrypted reasoning before plain assistant text turns in single-turn and multi-turn histories', () => {
+    const encTurn1 = [{ type: 'reasoning', id: 'rs_plain_1', encrypted_content: 'enc-plain-1' }];
+    const encTurn2 = [{ type: 'reasoning', id: 'rs_plain_2', encrypted_content: 'enc-plain-2' }];
+
+    const singleTurn = mapGeminiToOpenAIResponses(
+      {
+        contents: [
+          { role: 'user', parts: [{ text: 'Explain closures' }] },
+          {
+            role: 'model',
+            parts: [{ text: 'A closure captures lexical bindings.' }],
+            openaiResponsesEncryptedItems: encTurn1,
+          },
+          { role: 'user', parts: [{ text: 'Give a short example' }] },
+        ],
+      },
+      'gpt-5',
+    );
+
+    expect(singleTurn.input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Explain closures' }] },
+      { type: 'reasoning', id: 'rs_plain_1', encrypted_content: 'enc-plain-1' },
+      {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'A closure captures lexical bindings.' }],
+      },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Give a short example' }] },
+    ]);
+
+    const multiTurn = mapGeminiToOpenAIResponses(
+      {
+        contents: [
+          { role: 'user', parts: [{ text: 'Turn 1' }] },
+          {
+            role: 'model',
+            parts: [{ text: 'Answer 1' }],
+            openaiResponsesEncryptedItems: encTurn1,
+          },
+          { role: 'user', parts: [{ text: 'Turn 2' }] },
+          {
+            role: 'model',
+            parts: [{ text: 'Answer 2' }],
+            openaiResponsesEncryptedItems: encTurn2,
+          },
+          { role: 'user', parts: [{ text: 'Turn 3' }] },
+        ],
+      },
+      'gpt-5',
+    );
+
+    expect(multiTurn.input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Turn 1' }] },
+      { type: 'reasoning', id: 'rs_plain_1', encrypted_content: 'enc-plain-1' },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Answer 1' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Turn 2' }] },
+      { type: 'reasoning', id: 'rs_plain_2', encrypted_content: 'enc-plain-2' },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Answer 2' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Turn 3' }] },
+    ]);
+
+    // Top-level fallback on plain-text-only history attaches to the LAST plain assistant turn.
+    const topLevelPlain = mapGeminiToOpenAIResponses(
+      {
+        contents: [
+          { role: 'user', parts: [{ text: 'Turn 1' }] },
+          { role: 'model', parts: [{ text: 'Answer 1' }] },
+          { role: 'user', parts: [{ text: 'Turn 2' }] },
+          { role: 'model', parts: [{ text: 'Answer 2' }] },
+          { role: 'user', parts: [{ text: 'Turn 3' }] },
+        ],
+        openaiResponsesEncryptedItems: encTurn2,
+      },
+      'gpt-5',
+    );
+
+    expect(topLevelPlain.input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Turn 1' }] },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Answer 1' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Turn 2' }] },
+      { type: 'reasoning', id: 'rs_plain_2', encrypted_content: 'enc-plain-2' },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Answer 2' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Turn 3' }] },
+    ]);
+  });
+
+  it('inserts encrypted reasoning once before assistant text on mixed text + functionCall turns and skips orphan reasoning on empty/thought-only turns', () => {
+    const mixed = mapGeminiToOpenAIResponses(
+      {
+        contents: [
+          { role: 'user', parts: [{ text: 'Inspect file' }] },
+          {
+            role: 'model',
+            parts: [
+              { text: 'Checking that file now.' },
+              { functionCall: { id: 'call_mix', name: 'read_file', args: { path: 'index.ts' } } },
+            ],
+            openaiResponsesEncryptedItems: [{ type: 'reasoning', id: 'rs_mix', encrypted_content: 'enc-mix' }],
+          },
+          {
+            role: 'user',
+            parts: [{ functionResponse: { id: 'call_mix', name: 'read_file', response: { ok: true } } }],
+          },
+        ],
+      },
+      'gpt-5',
+    );
+
+    expect(mixed.input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Inspect file' }] },
+      { type: 'reasoning', id: 'rs_mix', encrypted_content: 'enc-mix' },
+      {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Checking that file now.' }],
+      },
+      { type: 'function_call', call_id: 'call_mix', name: 'read_file', arguments: '{"path":"index.ts"}' },
+      { type: 'function_call_output', call_id: 'call_mix', output: '{"ok":true}' },
+    ]);
+
+    const thoughtOnlyAndEmpty = mapGeminiToOpenAIResponses(
+      {
+        contents: [
+          { role: 'user', parts: [{ text: 'First prompt' }] },
+          {
+            role: 'model',
+            parts: [{ text: 'Internal thought only', thought: true }],
+            openaiResponsesEncryptedItems: [{ type: 'reasoning', id: 'rs_mid_orphan', encrypted_content: 'enc-mid' }],
+          },
+          { role: 'user', parts: [{ text: 'Second prompt' }] },
+          {
+            role: 'model',
+            parts: [{ text: '' }],
+            openaiResponsesEncryptedItems: [{ type: 'reasoning', id: 'rs_empty_orphan', encrypted_content: 'enc-empty' }],
+          },
+          {
+            role: 'model',
+            parts: [{ text: 'Trailing thought only', thought: true }],
+            openaiResponsesEncryptedItems: [{ type: 'reasoning', id: 'rs_tail_orphan', encrypted_content: 'enc-tail' }],
+          },
+        ],
+      },
+      'gpt-5',
+    );
+
+    expect(thoughtOnlyAndEmpty.input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'First prompt' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Second prompt' }] },
+    ]);
+  });
+
+  it('clears stale server-assigned item ids on leading output items in stateless replays while preserving call_id pairing and post-user ids', () => {
+    const leadingReasoning = { type: 'reasoning', id: 'rs_lead', encrypted_content: 'enc-lead' };
+    const leadingMessage = {
+      type: 'message',
+      id: 'msg_lead',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: 'Earlier reply' }],
+    };
+    const leadingCall = {
+      type: 'function_call',
+      id: 'fc_lead',
+      call_id: 'call_prev',
+      name: 'prev_tool',
+      arguments: '{"k":1}',
+    };
+    const postUserReasoning = { type: 'reasoning', id: 'rs_after', encrypted_content: 'enc-after' };
+
+    const mapped = mapGeminiToOpenAIResponses(
+      {
+        contents: [
+          {
+            role: 'model',
+            parts: [{ functionCall: { id: 'call_1', name: 'lookup_profile', args: { name: 'Ada' } } }],
+            openaiResponsesEncryptedItems: [leadingReasoning, leadingMessage, leadingCall],
+          },
+          {
+            role: 'user',
+            parts: [{ functionResponse: { id: 'call_1', name: 'lookup_profile', response: { found: true } } }],
+          },
+          { role: 'user', parts: [{ text: 'Summarize result' }] },
+          {
+            role: 'model',
+            parts: [{ text: 'Found Ada.' }],
+            openaiResponsesEncryptedItems: [postUserReasoning],
+          },
+        ],
+      },
+      'gpt-5',
+    );
+
+    expect(mapped.store).toBe(false);
+    expect(mapped.input).toEqual([
+      { type: 'reasoning', encrypted_content: 'enc-lead' },
+      {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Earlier reply' }],
+      },
+      {
+        type: 'function_call',
+        call_id: 'call_prev',
+        name: 'prev_tool',
+        arguments: '{"k":1}',
+      },
+      { type: 'function_call', call_id: 'call_1', name: 'lookup_profile', arguments: '{"name":"Ada"}' },
+      { type: 'function_call_output', call_id: 'call_1', output: '{"found":true}' },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Summarize result' }] },
+      { type: 'reasoning', id: 'rs_after', encrypted_content: 'enc-after' },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Found Ada.' }] },
+    ]);
+
+    // Caller fixture objects must not be mutated in place.
+    expect(leadingReasoning.id).toBe('rs_lead');
+    expect(leadingMessage.id).toBe('msg_lead');
+    expect(leadingCall.id).toBe('fc_lead');
+
+    // Direct helper check: store=true preserves leading output item IDs, store=false strips them without touching call_id.
+    const rawItems = [
+      { type: 'message', role: 'system', content: [{ type: 'input_text', text: 'Context' }] },
+      { type: 'reasoning', id: 'rs_0', encrypted_content: 'enc-0' },
+      { type: 'function_call', id: 'fc_0', call_id: 'call_0', name: 'tool_0', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'call_0', output: '{"ok":true}' },
+      { type: 'message', role: 'assistant', id: 'msg_0', content: [{ type: 'output_text', text: 'Step 0' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Next' }] },
+      { type: 'reasoning', id: 'rs_1', encrypted_content: 'enc-1' },
+      { type: 'message', role: 'assistant', id: 'msg_1', content: [{ type: 'output_text', text: 'Step 1' }] },
+    ];
+
+    expect(clearLeadingOutputItemIDs(rawItems, false)).toEqual([
+      { type: 'message', role: 'system', content: [{ type: 'input_text', text: 'Context' }] },
+      { type: 'reasoning', encrypted_content: 'enc-0' },
+      { type: 'function_call', call_id: 'call_0', name: 'tool_0', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'call_0', output: '{"ok":true}' },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Step 0' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Next' }] },
+      { type: 'reasoning', id: 'rs_1', encrypted_content: 'enc-1' },
+      { type: 'message', role: 'assistant', id: 'msg_1', content: [{ type: 'output_text', text: 'Step 1' }] },
+    ]);
+    expect(clearLeadingOutputItemIDs(rawItems, true)).toEqual(rawItems);
+  });
+
+  it('trims single and multiple dangling trailing reasoning items while preserving reasoning followed by assistant message or function_call', () => {
+    const userMsg = { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Hello' }] };
+    const assistantMsg = { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Hi' }] };
+    const toolCall = { type: 'function_call', call_id: 'call_1', name: 'lookup', arguments: '{}' };
+    const r1 = { type: 'reasoning', id: 'rs_1', encrypted_content: 'enc-1' };
+    const r2 = { type: 'reasoning', id: 'rs_2', encrypted_content: 'enc-2' };
+    const r3 = { type: 'reasoning', id: 'rs_3', encrypted_content: 'enc-3' };
+
+    const singleTrailing = [userMsg, r1];
+    expect(trimTrailingReasoningItems(singleTrailing)).toEqual([userMsg]);
+    expect(singleTrailing).toHaveLength(2);
+
+    expect(trimTrailingReasoningItems([userMsg, r1, assistantMsg, r2, r3])).toEqual([userMsg, r1, assistantMsg]);
+    expect(trimTrailingReasoningItems([r1, r2])).toEqual([]);
+    expect(trimTrailingReasoningItems([userMsg, r1, assistantMsg])).toEqual([userMsg, r1, assistantMsg]);
+    expect(trimTrailingReasoningItems([userMsg, r1, toolCall])).toEqual([userMsg, r1, toolCall]);
+
+    // End-to-end: valid reasoning before a trailing assistant message or function_call is kept intact.
+    const trailingPlainValid = mapGeminiToOpenAIResponses(
+      {
+        contents: [
+          { role: 'user', parts: [{ text: 'Hello' }] },
+          {
+            role: 'model',
+            parts: [{ text: 'Hi' }],
+            openaiResponsesEncryptedItems: [r1],
+          },
+        ],
+      },
+      'gpt-5',
+    );
+    expect(trailingPlainValid.input).toEqual([userMsg, r1, assistantMsg]);
+
+    const trailingToolValid = mapGeminiToOpenAIResponses(
+      {
+        contents: [
+          { role: 'user', parts: [{ text: 'Hello' }] },
+          {
+            role: 'model',
+            parts: [{ functionCall: { id: 'call_1', name: 'lookup', args: {} } }],
+            openaiResponsesEncryptedItems: [r1],
+          },
+        ],
+      },
+      'gpt-5',
+    );
+    expect(trailingToolValid.input).toEqual([
+      userMsg,
+      r1,
+      toolCall,
+      {
+        type: 'function_call_output',
+        call_id: 'call_1',
+        output: '{"error":"Tool execution cancelled or missing result."}',
+      },
     ]);
   });
 });
