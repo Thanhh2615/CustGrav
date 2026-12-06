@@ -714,4 +714,29 @@ describe('running-process guard and non-fatal staging cleanup', () => {
     expect(fingerprint(f.resources)).toEqual(original);
     expectNoRestoreData(f.resources);
   });
+
+  it('reclaims a stale deploy.lock left by a dead PID and refuses when held by a live PID', async () => {
+    const f = await fixture();
+    const original = fingerprint(f.resources);
+    const meta = stateDirectory(f.resources);
+    const lockPath = path.join(meta, 'deploy.lock');
+    put(lockPath, 'pid=99999999\n');
+
+    const result = await deploy(f, noRunningProcesses);
+    expect(result.action).toBe('apply');
+    expect(fs.existsSync(lockPath)).toBe(false);
+
+    put(lockPath, `pid=${process.pid}\n`);
+    await expect(deploy({ resources: f.resources, restore: true }, noRunningProcesses)).rejects.toThrow('DEPLOY_LOCKED');
+    fs.unlinkSync(lockPath);
+
+    put(lockPath, 'corrupt-lock-content');
+    await expect(deploy({ resources: f.resources, restore: true }, noRunningProcesses)).rejects.toThrow('DEPLOY_LOCKED');
+    const staleDate = new Date(Date.now() - 6000);
+    fs.utimesSync(lockPath, staleDate, staleDate);
+
+    await deploy({ resources: f.resources, restore: true }, noRunningProcesses);
+    expect(fingerprint(f.resources)).toEqual(original);
+    expectNoRestoreData(f.resources);
+  });
 });

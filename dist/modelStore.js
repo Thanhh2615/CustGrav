@@ -48,6 +48,7 @@ const node_crypto_1 = require("node:crypto");
 const schemaValidator_1 = require("./schemaValidator");
 const providers_1 = require("./providers");
 const modelIdentity_1 = require("./modelIdentity");
+const fileLock_1 = require("./fileLock");
 const modelCatalogManifest_1 = require("./modelCatalogManifest");
 Object.defineProperty(exports, "writeCustomModelCatalog", { enumerable: true, get: function () { return modelCatalogManifest_1.writeCustomModelCatalog; } });
 /**
@@ -145,159 +146,6 @@ function readModelConfig(filename) {
         throw error;
     }
 }
-const TRANSIENT_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
-function sleepSync(milliseconds) {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
-}
-function isTransientFsError(error) {
-    const code = error?.code;
-    return typeof code === 'string' && TRANSIENT_FS_CODES.has(code);
-}
-function renameWithRetry(source, target) {
-    for (let attempt = 0;; attempt++) {
-        try {
-            fs.renameSync(source, target);
-            return;
-        }
-        catch (error) {
-            if (!isTransientFsError(error) || attempt >= 11)
-                throw error;
-            sleepSync(Math.min(5 + attempt * 5, 60));
-        }
-    }
-}
-function unlinkWithRetry(target) {
-    for (let attempt = 0;; attempt++) {
-        try {
-            fs.unlinkSync(target);
-            return;
-        }
-        catch (error) {
-            if (error.code === 'ENOENT')
-                return;
-            if (!isTransientFsError(error) || attempt >= 11)
-                throw error;
-            sleepSync(Math.min(5 + attempt * 5, 60));
-        }
-    }
-}
-function readLockRecord(lockPath) {
-    try {
-        const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-        if (parsed && typeof parsed.pid === 'number' && typeof parsed.token === 'string') {
-            return { pid: parsed.pid, token: parsed.token, createdAt: Number(parsed.createdAt) || 0 };
-        }
-    }
-    catch {
-        // A lock being written can be observed mid-flight; treat it as held, not stolen.
-    }
-    return undefined;
-}
-function processIsAlive(pid) {
-    if (!Number.isInteger(pid) || pid <= 0)
-        return false;
-    try {
-        process.kill(pid, 0);
-        return true;
-    }
-    catch (error) {
-        return error.code !== 'ESRCH';
-    }
-}
-const CORRUPT_LOCK_GRACE_MS = 1000;
-function reclaimLockFileAtomically(lockPath) {
-    const claimed = `${lockPath}.${(0, node_crypto_1.randomUUID)()}.reclaim`;
-    try {
-        fs.renameSync(lockPath, claimed);
-        unlinkWithRetry(claimed);
-        return true;
-    }
-    catch (error) {
-        if (error.code === 'ENOENT')
-            return true;
-        try {
-            unlinkWithRetry(lockPath);
-            return true;
-        }
-        catch {
-            return false;
-        }
-    }
-}
-function reclaimDeadLock(lockPath) {
-    const observed = readLockRecord(lockPath);
-    if (!observed) {
-        try {
-            const firstStat = fs.statSync(lockPath);
-            if (Date.now() - firstStat.mtimeMs < CORRUPT_LOCK_GRACE_MS)
-                return false;
-            if (readLockRecord(lockPath))
-                return false;
-            const secondStat = fs.statSync(lockPath);
-            if (secondStat.mtimeMs !== firstStat.mtimeMs)
-                return false;
-            return reclaimLockFileAtomically(lockPath);
-        }
-        catch (error) {
-            return error.code === 'ENOENT';
-        }
-    }
-    if (processIsAlive(observed.pid))
-        return false;
-    const confirmed = readLockRecord(lockPath);
-    if (!confirmed || confirmed.token !== observed.token || processIsAlive(confirmed.pid))
-        return false;
-    return reclaimLockFileAtomically(lockPath);
-}
-function acquireCrossProcessLock(lockPath, token) {
-    fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
-    const deadline = Date.now() + 3000;
-    let delay = 10;
-    for (;;) {
-        try {
-            const fd = fs.openSync(lockPath, 'wx', 0o600);
-            let initialized = false;
-            try {
-                fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }));
-                fs.fsyncSync(fd);
-                initialized = true;
-            }
-            finally {
-                fs.closeSync(fd);
-                if (!initialized) {
-                    try {
-                        unlinkWithRetry(lockPath);
-                    }
-                    catch {
-                        // Best-effort cleanup of half-initialized lockfile.
-                    }
-                }
-            }
-            return;
-        }
-        catch (error) {
-            if (error.code !== 'EEXIST')
-                throw error;
-            if (reclaimDeadLock(lockPath))
-                continue;
-            if (Date.now() >= deadline)
-                throw new Error('Timed out waiting for the model store lock');
-            sleepSync(delay);
-            delay = Math.min(delay + 10, 100);
-        }
-    }
-}
-function releaseCrossProcessLock(lockPath, token) {
-    const record = readLockRecord(lockPath);
-    if (!record || record.token !== token)
-        return;
-    try {
-        unlinkWithRetry(lockPath);
-    }
-    catch {
-        // Unlock is best-effort; a dead owner is reclaimed by the next writer.
-    }
-}
 function writeJsonAtomic(filename, value) {
     fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
     const temporary = `${filename}.${(0, node_crypto_1.randomUUID)()}.tmp`;
@@ -310,11 +158,11 @@ function writeJsonAtomic(filename, value) {
         finally {
             fs.closeSync(fd);
         }
-        renameWithRetry(temporary, filename);
+        (0, fileLock_1.renameWithRetrySync)(temporary, filename);
     }
     finally {
         if (fs.existsSync(temporary))
-            unlinkWithRetry(temporary);
+            (0, fileLock_1.unlinkWithRetrySync)(temporary);
     }
 }
 function isMaskedSecret(value) {
@@ -365,13 +213,13 @@ class ModelStore {
         const token = (0, node_crypto_1.randomUUID)();
         let acquired = false;
         try {
-            acquireCrossProcessLock(lockPath, token);
+            (0, fileLock_1.acquireFileLockSync)(lockPath, token, { label: 'model store' });
             acquired = true;
             return operation();
         }
         finally {
             if (acquired)
-                releaseCrossProcessLock(lockPath, token);
+                (0, fileLock_1.releaseFileLock)(lockPath, token);
             ModelStore.activeWrites.delete(key);
         }
     }

@@ -85,15 +85,33 @@ describe('persistent native model identities', () => {
     expect(allocateModelIdentities(dir, [original])[0]).toEqual(updated);
   });
 
-  it('reports exhaustion without inventing an enum or reusing a tombstoned selection', () => {
+  it('reclaims oldest tombstoned slots only when all 651 slots are full while keeping active assignments unchanged', () => {
     const dir = directory();
-    const models = Array.from({ length: NATIVE_MODEL_CAPACITY }, (_, index) => model(`item-${index}`));
-    const full = allocateModelIdentities(dir, models);
-    expect(full.every((item) => item.placeholderId)).toBe(true);
-    const overflow = allocateModelIdentities(dir, [model('overflow')])[0];
-    expect(overflow.placeholderId).toBeUndefined();
-    expect(overflow.placeholderValue).toBeUndefined();
-    expect(overflow.catalogId).toBeTruthy();
+    const initial = Array.from({ length: NATIVE_MODEL_CAPACITY }, (_, index) => model(`old-${index}`, `Old ${index}`));
+    const first = allocateModelIdentities(dir, initial);
+    expect(first.every((item) => item.placeholderId)).toBe(true);
+    const activeExpected = first.find((item) => item.name === 'models/old-0')?.placeholderId;
+
+    const next = allocateModelIdentities(dir, [model('old-0', 'Old 0'), model('fresh-model', 'Fresh')]);
+    expect(next.find((item) => item.name === 'models/old-0')?.placeholderId).toBe(activeExpected);
+    const fresh = next.find((item) => item.name === 'models/fresh-model');
+    expect(fresh?.placeholderId).toMatch(/^MODEL_PLACEHOLDER_M\d+$/);
+    expect(fresh?.placeholderId).not.toBe(activeExpected);
+    expect(fresh?.catalogId).toBeTruthy();
+  });
+
+  it('leaves overflow model unallocated when all 651 slots are occupied by active models', () => {
+    const dir = directory();
+    const active652 = Array.from({ length: NATIVE_MODEL_CAPACITY + 1 }, (_, index) =>
+      model(`active-${index}`, `Active ${index}`),
+    );
+    const allocated = allocateModelIdentities(dir, active652);
+    const assigned = allocated.filter((item) => item.placeholderId !== undefined);
+    const unallocated = allocated.filter((item) => item.placeholderId === undefined);
+    expect(assigned).toHaveLength(NATIVE_MODEL_CAPACITY);
+    expect(unallocated).toHaveLength(1);
+    expect(unallocated[0]?.placeholderValue).toBeUndefined();
+    expect(unallocated[0]?.catalogId).toBeTruthy();
   });
 
   it('never persists keys, endpoints or other model properties in identity metadata', () => {
@@ -134,21 +152,13 @@ describe('persistent native model identities', () => {
     expect(new Set(models.map((entry) => catalogModelSlug(entry, models))).size).toBe(3);
   });
 
-  it('explains a dead-process lock without deleting it or losing enum ownership', () => {
+  it('reclaims a stale custom_model_identities.lock left by a dead PID instead of throwing', () => {
     const dir = directory();
-    allocateModelIdentities(dir, [model('original')]);
-    const metadata = fs.readFileSync(path.join(dir, 'custom_model_identities.json'), 'utf8');
     const lockfile = path.join(dir, 'custom_model_identities.lock');
-    const owner = JSON.stringify({ pid: 999999, token: 'abandoned' });
-    fs.writeFileSync(lockfile, owner);
-    vi.spyOn(process, 'kill').mockImplementation(() => {
-      throw Object.assign(new Error('No process'), { code: 'ESRCH' });
-    });
-    expect(() => allocateModelIdentities(dir, [model('replacement')])).toThrow(
-      'lock remains from stopped process 999999',
-    );
-    expect(fs.readFileSync(lockfile, 'utf8')).toBe(owner);
-    expect(fs.readFileSync(path.join(dir, 'custom_model_identities.json'), 'utf8')).toBe(metadata);
+    fs.writeFileSync(lockfile, JSON.stringify({ pid: 99999999, token: 'dead', createdAt: 0 }));
+    const allocated = allocateModelIdentities(dir, [model('alpha', 'Alpha')]);
+    expect(allocated[0]?.placeholderId).toBe(legacyPlaceholderId(model('alpha', 'Alpha')));
+    expect(fs.existsSync(lockfile)).toBe(false);
   });
 
   it('accepts only verified enum values', () => {

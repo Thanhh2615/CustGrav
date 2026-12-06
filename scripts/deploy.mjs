@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -22,6 +22,7 @@ export const REQUIRED_BUILD_FILES = [
   'customPreload.js',
   'contextUsagePreload.js',
   'customIpc.js',
+  'fileLock.js',
   'modelStore.js',
   'modelManagement.js',
   'modelActions.js',
@@ -537,9 +538,107 @@ async function listInstallProcesses(resources) {
     const parsed = JSON.parse(trimmed);
     const list = Array.isArray(parsed) ? parsed : [parsed];
     return list.filter((proc) => proc && typeof proc.pid === 'number' && proc.pid !== process.pid);
-  } catch {
+  } catch (error) {
+    console.warn(`WARNING: Could not inspect running install processes: ${error?.message || String(error)}`);
     return [];
   }
+}
+
+const DEPLOY_CORRUPT_LOCK_GRACE_MS = 5000;
+
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code !== 'ESRCH';
+  }
+}
+
+function parseDeployLockPid(contents) {
+  const match = /^pid=(\d+)\r?\n?$/.exec(contents);
+  if (!match) return undefined;
+  const pid = Number(match[1]);
+  return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+}
+
+function reclaimDeployLockAtomically(home, lock) {
+  const claimed = `${lock}.${randomUUID()}.reclaim`;
+  try {
+    fs.renameSync(lock, claimed);
+    removeOwned(home, claimed);
+    return true;
+  } catch (error) {
+    if (error?.code === 'ENOENT') return true;
+    try {
+      removeOwned(home, lock);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function tryReclaimDeployLock(home, lock) {
+  let raw;
+  try {
+    raw = fs.readFileSync(lock, 'utf8');
+  } catch (error) {
+    return error?.code === 'ENOENT';
+  }
+  const pid = parseDeployLockPid(raw);
+  if (pid !== undefined) {
+    if (isProcessAlive(pid)) return false;
+    try {
+      if (fs.readFileSync(lock, 'utf8') !== raw) return false;
+    } catch (error) {
+      return error?.code === 'ENOENT';
+    }
+    return reclaimDeployLockAtomically(home, lock);
+  }
+  try {
+    const firstStat = fs.statSync(lock);
+    if (Date.now() - firstStat.mtimeMs < DEPLOY_CORRUPT_LOCK_GRACE_MS) return false;
+    const secondRaw = fs.readFileSync(lock, 'utf8');
+    if (parseDeployLockPid(secondRaw) !== undefined) return false;
+    const secondStat = fs.statSync(lock);
+    if (secondStat.mtimeMs !== firstStat.mtimeMs) return false;
+    return reclaimDeployLockAtomically(home, lock);
+  } catch (error) {
+    return error?.code === 'ENOENT';
+  }
+}
+
+function acquireDeployLock(home, lock) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const fd = fs.openSync(lock, 'wx');
+      let initialized = false;
+      try {
+        fs.writeFileSync(fd, `pid=${process.pid}\n`);
+        initialized = true;
+      } finally {
+        if (!initialized) {
+          try {
+            fs.closeSync(fd);
+          } catch {
+            // Preserve write error.
+          }
+          try {
+            removeOwned(home, lock);
+          } catch {
+            // Best-effort cleanup of half-initialized lock.
+          }
+        }
+      }
+      return fd;
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error;
+      if (!tryReclaimDeployLock(home, lock)) break;
+    }
+  }
+  fail('DEPLOY_LOCKED', `Another deployment or an interrupted run owns ${lock}. Inspect it before retrying.`);
 }
 
 export async function deploy(options = {}, operations = {}) {
@@ -567,13 +666,7 @@ export async function deploy(options = {}, operations = {}) {
   assertNoLinks(home, meta);
   fs.mkdirSync(meta, { recursive: true });
   const lock = path.join(meta, 'deploy.lock');
-  let lockFd;
-  try {
-    lockFd = fs.openSync(lock, 'wx');
-  } catch {
-    fail('DEPLOY_LOCKED', `Another deployment or an interrupted run owns ${lock}. Inspect it before retrying.`);
-  }
-  fs.writeFileSync(lockFd, `pid=${process.pid}\n`);
+  const lockFd = acquireDeployLock(home, lock);
   let staging;
   let keepStaging = false;
   let originalBackup;

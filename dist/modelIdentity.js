@@ -43,6 +43,7 @@ exports.allocateModelIdentities = allocateModelIdentities;
 const fs = __importStar(require("node:fs"));
 const path = __importStar(require("node:path"));
 const node_crypto_1 = require("node:crypto");
+const fileLock_1 = require("./fileLock");
 const modelCatalog_1 = require("./proxy/modelCatalog");
 /** Verified against the Antigravity IDE 2.5.5 Model enum: M0..M650 = 1000..1650. */
 exports.NATIVE_MODEL_CAPACITY = 651;
@@ -160,55 +161,6 @@ function loadState(filename) {
         throw error;
     }
 }
-function pauseSync(ms) {
-    try {
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-    }
-    catch {
-        const until = Date.now() + ms;
-        while (Date.now() < until) {
-            /* Fallback busy wait if SharedArrayBuffer is unavailable. */
-        }
-    }
-}
-const TRANSIENT_UNLINK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
-function releaseLockfile(lockfile, owner, wroteOwner) {
-    const retryDelaysMs = [10, 25, 50, 100];
-    for (let attempt = 0;; attempt++) {
-        try {
-            if (wroteOwner && fs.readFileSync(lockfile, 'utf8') !== owner)
-                return;
-            fs.unlinkSync(lockfile);
-            return;
-        }
-        catch (error) {
-            const code = error.code;
-            if (code === 'ENOENT')
-                return;
-            if (!TRANSIENT_UNLINK_CODES.has(code || '') || attempt >= retryDelaysMs.length)
-                return;
-            pauseSync(retryDelaysMs[attempt]);
-        }
-    }
-}
-function inspectStoppedLockPid(lockfile) {
-    try {
-        const { pid } = JSON.parse(fs.readFileSync(lockfile, 'utf8'));
-        if (Number.isInteger(pid) && pid > 0) {
-            try {
-                process.kill(pid, 0);
-            }
-            catch (failure) {
-                if (failure.code === 'ESRCH')
-                    return pid;
-            }
-        }
-    }
-    catch {
-        /* A live owner may not have written its PID yet; never steal its lock. */
-    }
-    return undefined;
-}
 /** Check whether a raw placeholder selector was allocated to a custom model (even if disabled/removed). */
 function isOwnedCustomPlaceholder(dataDirectory, selector) {
     const normalized = typeof selector === 'string' && selector.startsWith('models/') ? selector.slice('models/'.length) : selector;
@@ -247,32 +199,14 @@ function allocateModelIdentities(dataDirectory, models, upstream) {
         }
     }
     identityMemoStats.misses += 1;
-    fs.mkdirSync(resolvedDir, { recursive: true, mode: 0o700 });
-    const owner = JSON.stringify({ pid: process.pid, token: (0, node_crypto_1.randomUUID)() });
-    const backoffMs = [15, 25, 45, 75];
-    let lock;
-    for (let attempt = 0;; attempt++) {
-        try {
-            lock = fs.openSync(lockfile, 'wx', 0o600);
-            break;
-        }
-        catch (error) {
-            if (error.code !== 'EEXIST')
-                throw error;
-            const stoppedPid = inspectStoppedLockPid(lockfile);
-            if (stoppedPid !== undefined) {
-                throw new Error(`Native model identity lock remains from stopped process ${stoppedPid}. Close Antigravity and proxy processes, remove only ${lockfile}, then retry. Preserve custom_model_identities.json.`);
-            }
-            if (attempt >= backoffMs.length) {
-                throw new Error('Native model identities are being updated by another process; retry after it finishes');
-            }
-            pauseSync(backoffMs[attempt]);
-        }
-    }
-    let wroteOwner = false;
+    const token = (0, node_crypto_1.randomUUID)();
+    (0, fileLock_1.acquireFileLockSync)(lockfile, token, {
+        timeoutMs: 250,
+        initialDelayMs: 15,
+        maxDelayMs: 75,
+        label: 'model identity',
+    });
     try {
-        fs.writeFileSync(lock, owner);
-        wroteOwner = true;
         const result = allocateLocked(resolvedDir, models, upstream);
         const postStamp = readFileStamp(filename);
         if (postStamp) {
@@ -288,13 +222,7 @@ function allocateModelIdentities(dataDirectory, models, upstream) {
         return result;
     }
     finally {
-        try {
-            fs.closeSync(lock);
-        }
-        catch {
-            /* Preserve primary error on close failure. */
-        }
-        releaseLockfile(lockfile, owner, wroteOwner);
+        (0, fileLock_1.releaseFileLock)(lockfile, token);
     }
 }
 function allocateLocked(dataDirectory, models, upstream) {
@@ -328,17 +256,29 @@ function allocateLocked(dataDirectory, models, upstream) {
             used.add(legacy);
         }
     }
+    const activeNames = new Set(ordered.map((model) => model.name));
+    const tombstones = [...assignments.entries()].filter(([name]) => !activeNames.has(name));
     for (const model of ordered) {
         if (assignments.has(model.name))
             continue;
         const start = hash(model.name) % exports.NATIVE_MODEL_CAPACITY;
+        let assigned = false;
         for (let offset = 0; offset < exports.NATIVE_MODEL_CAPACITY; offset++) {
             const index = (start + offset) % exports.NATIVE_MODEL_CAPACITY;
             if (used.has(index))
                 continue;
             assignments.set(model.name, index);
             used.add(index);
+            assigned = true;
             break;
+        }
+        if (!assigned) {
+            const nextTombstone = tombstones.shift();
+            if (nextTombstone) {
+                const [tombstoneName, reclaimedIndex] = nextTombstone;
+                assignments.delete(tombstoneName);
+                assignments.set(model.name, reclaimedIndex);
+            }
         }
     }
     state.assignments = Object.fromEntries(assignments);
