@@ -617,5 +617,84 @@ describe('verified IDE endpoint adapter', () => {
     expect(() => configureIde({ ...fAmbig, action: 'apply', allowUnverifiedCommit: true })).toThrow('UNSUPPORTED_IDE');
     expect(fs.readFileSync(fAmbig.settings, 'utf8')).toBe('{}\n');
     expect(fs.existsSync(`${fAmbig.settings}.antigravity-model-patch`)).toBe(false);
+
+    // Ambiguous anchor (2.6.0 anchor twice + 2.9.0 anchor once)
+    const fDupPlusOther = hubEndpointFixture();
+    const productDup = path.join(fDupPlusOther.app, 'product.json');
+    put(
+      productDup,
+      fs
+        .readFileSync(productDup, 'utf8')
+        .replace('9e3a5da5d6731effd57d47d88bbe5df14ac6ccdd', 'd'.repeat(40))
+        .replace('"ideVersion":"2.6.0"', '"ideVersion":"2.10.0"'),
+    );
+    const launcherDup = path.join(fDupPlusOther.app, 'extensions/agy/vscode/extension.js');
+    fs.appendFileSync(
+      launcherDup,
+      ',AGY_ENABLE_HUB:"1",ANTIGRAVITY_VSCODE_HOST:"1",ANTIGRAVITY_AUTH_SUCCESS_APP:n.env.uriScheme||"vscode"};' +
+        ',ANTIGRAVITY_AUTH_SUCCESS_APP:l.env.uriScheme||"vscode"};',
+    );
+    expect(() => configureIde({ ...fDupPlusOther, action: 'apply', allowUnverifiedCommit: true })).toThrow(
+      'UNSUPPORTED_IDE',
+    );
+    expect(fs.readFileSync(fDupPlusOther.settings, 'utf8')).toBe('{}\n');
+  });
+  it('rejects missing/malformed commit or ideVersion metadata and known 2.5.5 commit on hub layout', () => {
+    const fMissing = hubEndpointFixture();
+    put(
+      path.join(fMissing.app, 'product.json'),
+      JSON.stringify({ nameShort: 'Antigravity IDE', applicationName: 'antigravity-ide', commit: 'e'.repeat(40) }),
+    );
+    // Missing ideVersion MUST fail closed both without and with allowUnverifiedCommit
+    expect(() => inspectIde(fMissing)).toThrow('UNSUPPORTED_IDE');
+    expect(() => inspectIde({ ...fMissing, allowUnverifiedCommit: true })).toThrow('UNSUPPORTED_IDE');
+
+    // Malformed commit SHA MUST fail closed even with allowUnverifiedCommit
+    put(
+      path.join(fMissing.app, 'product.json'),
+      JSON.stringify({
+        nameShort: 'Antigravity IDE',
+        applicationName: 'antigravity-ide',
+        ideVersion: '2.10.0',
+        commit: 'not-a-sha',
+      }),
+    );
+    expect(() => inspectIde({ ...fMissing, allowUnverifiedCommit: true })).toThrow('UNSUPPORTED_IDE');
+
+    // Known 2.5.5 commit SHA MUST NOT be accepted as an unverified hub commit
+    put(
+      path.join(fMissing.app, 'product.json'),
+      JSON.stringify({
+        nameShort: 'Antigravity IDE',
+        applicationName: 'antigravity-ide',
+        ideVersion: '2.10.0',
+        commit: 'ecfbad74d93962fc8ca485d93ab9b4f3d4cb6cf8',
+      }),
+    );
+    expect(() => inspectIde({ ...fMissing, allowUnverifiedCommit: true })).toThrow('UNSUPPORTED_IDE');
+  });
+  it('preserves a prepared launcher backup record when resuming with --settings-only so restore still recovers extension.js', () => {
+    const f = hubEndpointFixture();
+    const launcher = path.join(f.app, 'extensions/agy/vscode/extension.js');
+    const originalLauncher = fs.readFileSync(launcher);
+    // Simulate full apply interrupted after patching launcher + saving state=prepared, before settings write
+    configureIde({ ...f, action: 'apply' });
+    const manifestFile = path.join(`${f.settings}.antigravity-model-patch`, 'state.json');
+    const state = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    state.status = 'prepared';
+    fs.writeFileSync(manifestFile, JSON.stringify(state));
+    fs.writeFileSync(f.settings, '{}\n');
+
+    const resumed = configureIde({ ...f, action: 'apply', settingsOnly: true });
+    expect(resumed).toMatchObject({ applied: true, status: 'configured', settingsChanged: true, settingsOnly: true });
+
+    const restored = configureIde({ ...f, action: 'restore' });
+    expect(restored).toMatchObject({ status: 'restored', launcherRestored: true });
+    expect(fs.readFileSync(launcher)).toEqual(originalLauncher);
+    expect(fs.readFileSync(f.settings, 'utf8')).toBe('{}\n');
+  });
+  it('rejects Object.prototype property names passed as CLI flags', () => {
+    expect(() => parseIdeArgs(['apply', 'toString'])).toThrow('INVALID_ARGUMENT');
+    expect(() => parseIdeArgs(['apply', 'constructor'])).toThrow('INVALID_ARGUMENT');
   });
 });

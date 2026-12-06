@@ -11,6 +11,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const SETTING = 'jetski.cloudCodeUrl';
 const SERVICE = fileURLToPath(new URL('./desktop-service.mjs', import.meta.url));
 const HASH = /^[a-f0-9]{64}$/;
+const COMMIT_SHA = /^[a-f0-9]{40}$/i;
+const IDE_VERSION = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/;
 const MAX_SETTINGS = 4 * 1024 * 1024;
 // IDE 2.5.5 consumes this hidden setting in its core and language-server
 // launcher, although the bundled extension does not contribute it as a setting.
@@ -44,10 +46,16 @@ const HUB_LAYOUTS = [
   { anchor: HUB_ENV_ANCHOR, injection: HUB_ENV_INJECTION },
   { anchor: HUB_ENV_ANCHOR_290, injection: HUB_ENV_INJECTION_290 },
 ];
-/** Return the one hub environment layout whose anchor occurs exactly once, else null. */
+/** Return the one hub environment layout whose anchor occurs once across all layouts, else null. */
 function hubLayout(text) {
-  const matches = HUB_LAYOUTS.filter(layout => text.split(layout.anchor).length === 2);
-  return matches.length === 1 ? matches[0] : null;
+  let matched = null;
+  let totalHits = 0;
+  for (const layout of HUB_LAYOUTS) {
+    const hits = text.split(layout.anchor).length - 1;
+    totalHits += hits;
+    if (hits === 1) matched = layout;
+  }
+  return totalHits === 1 ? matched : null;
 }
 // Earlier releases injected AGY_LLM_GATEWAY_URL. That puts the hub in LLM-gateway
 // mode, whose model list replaces the native Google models (#46). Apply upgrades
@@ -221,8 +229,13 @@ function hubLauncherPath(app) {
   return path.join(app, 'extensions/agy/vscode/extension.js');
 }
 function hubEndpointSupport(app, pkg, product, options = {}) {
-  const commitVerified = HUB_ENDPOINT_RELEASES.get(product.commit) === product.ideVersion;
-  const allowUnverified = Boolean(options.allowUnverifiedCommit) && !HUB_ENDPOINT_RELEASES.has(product.commit);
+  const commit = typeof product.commit === 'string' ? product.commit : '';
+  const ideVersion = typeof product.ideVersion === 'string' ? product.ideVersion : '';
+  if (!COMMIT_SHA.test(commit) || !IDE_VERSION.test(ideVersion)) return false;
+  const knownHubCommit = HUB_ENDPOINT_RELEASES.has(commit);
+  const commitVerified = knownHubCommit && HUB_ENDPOINT_RELEASES.get(commit) === ideVersion;
+  const knownReleaseCommit = knownHubCommit || commit === CORE_ENDPOINT_RELEASE;
+  const allowUnverified = Boolean(options.allowUnverifiedCommit) && !knownReleaseCommit;
   if ((!commitVerified && !allowUnverified) || (commitVerified && pkg.version !== '1.107.0') ||
       product.nameShort !== 'Antigravity IDE' || product.applicationName !== 'antigravity-ide') return false;
   const manifest = path.join(app, 'extensions/agy/package.json');
@@ -480,7 +493,9 @@ export function configureIde(options = {}) {
       originalExists: now.bytes !== null, originalHash: hash(original), patchedHash: hash(patched),
       endpoint, port: Number(new URL(endpoint).port), version: info.version };
     checkUnchanged(info, now.bytes);
-    const launcher = options.settingsOnly ? {} : syncHubLauncher(info, names);
+    const launcher = options.settingsOnly
+      ? (state && state.status === 'prepared' && state.launcher ? { launcher: state.launcher } : {})
+      : syncHubLauncher(info, names);
     const { launcherChanged, ...savedLauncher } = launcher;
     Object.assign(manifest, savedLauncher);
     try {
@@ -498,7 +513,7 @@ export function configureIde(options = {}) {
       applied: true,
       status: 'configured',
       settingsChanged,
-      launcherPatched: Boolean(launcher.launcher),
+      launcherPatched: options.settingsOnly ? false : Boolean(launcher.launcher),
       ...(options.settingsOnly ? { settingsOnly: true } : {}),
     };
   } finally { fs.closeSync(lock); fs.unlinkSync(names.lock); }
@@ -555,12 +570,13 @@ export function parseIdeArgs(args) {
   const boolFlags = { '--settings-only': 'settingsOnly', '--allow-unverified-commit': 'allowUnverifiedCommit' };
   if (!['check', 'apply', 'restore', 'status', 'launch'].includes(options.action)) fail('INVALID_ARGUMENT', 'Use ide check|apply|restore|status|launch.');
   for (let i = 0; i < input.length; i++) {
-    if (boolFlags[input[i]]) {
-      options[boolFlags[input[i]]] = true;
+    const arg = input[i];
+    if (Object.hasOwn(boolFlags, arg)) {
+      options[boolFlags[arg]] = true;
       continue;
     }
-    if (!flags[input[i]] || !input[i + 1] || input[i + 1].startsWith('--')) fail('INVALID_ARGUMENT', `Unknown or missing argument: ${input[i]}`);
-    options[flags[input[i]]] = input[++i];
+    if (!Object.hasOwn(flags, arg) || !input[i + 1] || input[i + 1].startsWith('--')) fail('INVALID_ARGUMENT', `Unknown or missing argument: ${arg}`);
+    options[flags[arg]] = input[++i];
   }
   return options;
 }
