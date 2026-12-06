@@ -170,6 +170,7 @@ import { resolveConfiguredSubagentModel } from './proxy/subagentModels';
 import {
   authenticatedGoogleFileUrl,
   guardLoopbackRequest,
+  guardMetricsRequest,
   languageServerModelsUrl,
   localFilePath,
 } from './proxy/loopbackSecurity';
@@ -2091,6 +2092,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
   }
 
   if (req.method === 'GET' && requestUrl.pathname === '/metrics') {
+    if (typeof guardMetricsRequest === 'function' && !guardMetricsRequest(req, res)) return;
     let modelsFile: string | undefined;
     try {
       modelsFile = getCustomModelsPath();

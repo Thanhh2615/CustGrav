@@ -19,7 +19,7 @@ interface CloudflareEnvelope {
 export type CloudflareTransport = (
   route: string,
   token: string,
-  method?: 'GET' | 'POST',
+  method?: 'GET' | 'POST' | 'DELETE',
   body?: unknown,
 ) => Promise<CloudflareEnvelope>;
 
@@ -358,7 +358,9 @@ export async function setupWorkersAi(options: WorkersAiSetupOptions, dependencie
       if (typeof result.id === 'string' && ID.test(result.id)) createdId = result.id;
       if (!createdId || result.status !== 'active') throw fail('Cloudflare did not return a usable active token.');
       token = checkedToken(result.value as string);
-      if (typeof result.expires_on !== 'string' || Date.parse(result.expires_on) !== Date.parse(expiry!))
+      const returnedExpiryMs = typeof result.expires_on === 'string' ? Date.parse(result.expires_on) : Number.NaN;
+      const expectedExpiryMs = Date.parse(expiry!);
+      if (!Number.isFinite(returnedExpiryMs) || Math.abs(returnedExpiryMs - expectedExpiryMs) > 60_000)
         throw fail('Cloudflare did not confirm the requested token expiry.');
     }
     // Catalog access verifies this token against the selected account without
@@ -401,10 +403,20 @@ export async function setupWorkersAi(options: WorkersAiSetupOptions, dependencie
   } catch (error) {
     const safe =
       error instanceof WorkersAiSetupError ? error.message : 'Workers AI setup failed; no secret was printed.';
-    if (createdId)
+    if (createdId) {
+      let revoked = false;
+      try {
+        await request(`/accounts/${account}/tokens/${createdId}`, inputToken, 'DELETE');
+        revoked = true;
+      } catch {
+        revoked = false;
+      }
       throw fail(
-        `${safe} Token ${createdId} was created but was not saved. Revoke that token in the Cloudflare account dashboard before retrying. Existing tokens were not revoked.`,
+        revoked
+          ? `${safe} Token ${createdId} was created but was not saved and was automatically revoked.`
+          : `${safe} Token ${createdId} was created but was not saved. Automatic revocation failed; revoke that token in the Cloudflare account dashboard before retrying. Existing tokens were not revoked.`,
       );
+    }
     if (creationAttempted)
       throw fail(
         `${safe} Token creation may have succeeded remotely; no automatic retry was made. Inspect account tokens in Cloudflare before retrying.`,

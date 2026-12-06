@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 function validPort(port: unknown): port is number {
@@ -9,13 +10,22 @@ function loopbackOrigins(port: number, protocols: string[]): string[] {
   return protocols.flatMap((protocol) => [`${protocol}//127.0.0.1:${port}`, `${protocol}//localhost:${port}`]);
 }
 
+function hasDuplicateHeader(req: IncomingMessage, name: string): boolean {
+  return (
+    req.rawHeaders.filter((_, index) => index % 2 === 0 && req.rawHeaders[index].toLowerCase() === name).length > 1
+  );
+}
+
+function constantTimeTokenMatch(candidate: string, expected: string): boolean {
+  const candidateHash = createHash('sha256').update(candidate, 'utf8').digest();
+  const expectedHash = createHash('sha256').update(expected, 'utf8').digest();
+  return timingSafeEqual(candidateHash, expectedHash);
+}
+
 /** Native language-server callers omit Origin; browser callers must use an owned origin. */
 export function guardLoopbackRequest(req: IncomingMessage, res: ServerResponse, languageServerPort?: number): boolean {
   const port = req.socket.localPort;
-  const duplicate = ['host', 'origin', 'sec-fetch-site'].some(
-    (name) =>
-      req.rawHeaders.filter((_, index) => index % 2 === 0 && req.rawHeaders[index].toLowerCase() === name).length > 1,
-  );
+  const duplicate = ['host', 'origin', 'sec-fetch-site'].some((name) => hasDuplicateHeader(req, name));
   const allowedOrigins = validPort(port) ? loopbackOrigins(port, ['http:']) : [];
   if (validPort(languageServerPort)) allowedOrigins.push(...loopbackOrigins(languageServerPort, ['http:', 'https:']));
   const rawSite = req.headers['sec-fetch-site'];
@@ -32,6 +42,33 @@ export function guardLoopbackRequest(req: IncomingMessage, res: ServerResponse, 
   ) {
     res.writeHead(403, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify({ error: 'Service is available only at its loopback origin' }));
+    return false;
+  }
+  return true;
+}
+
+/** /metrics never inherits the languageServerPort origin allowlist and honors optional CUSTGRAV_PROXY_TOKEN. */
+export function guardMetricsRequest(req: IncomingMessage, res: ServerResponse): boolean {
+  if (!guardLoopbackRequest(req, res)) return false;
+  const requiredToken =
+    typeof process !== 'undefined' && process.env && typeof process.env.CUSTGRAV_PROXY_TOKEN === 'string'
+      ? process.env.CUSTGRAV_PROXY_TOKEN.trim()
+      : '';
+  if (!requiredToken) return true;
+  if (hasDuplicateHeader(req, 'authorization') || hasDuplicateHeader(req, 'x-custgrav-token')) {
+    res.writeHead(401, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ error: 'Proxy authentication token required' }));
+    return false;
+  }
+  const headerToken =
+    typeof req.headers['x-custgrav-token'] === 'string' ? req.headers['x-custgrav-token'].trim() : '';
+  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+  const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader);
+  const bearerToken = bearerMatch ? bearerMatch[1].trim() : '';
+  const provided = [headerToken, bearerToken].filter(Boolean);
+  if (provided.length === 0 || !provided.every((candidate) => constantTimeTokenMatch(candidate, requiredToken))) {
+    res.writeHead(401, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ error: 'Proxy authentication token required' }));
     return false;
   }
   return true;

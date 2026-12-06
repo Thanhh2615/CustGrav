@@ -237,7 +237,7 @@ export async function loginGoogleAccount(
     options.authMode === 'antigravity' ? (dependencies.resolveNativeClient || resolveGoogleNativeClient)() : undefined;
   const clientId = (native?.clientId ?? options.clientId)?.trim();
   const clientSecret = (native?.clientSecret ?? options.clientSecret)?.trim();
-  // Match the recognized vendor client's registered callback while listening only on IPv4 loopback.
+  // Match the recognized vendor client's registered callback; bind IPv4 and companion IPv6 loopback for localhost.
   const callbackHost = native ? 'localhost' : '127.0.0.1';
   const callbackPath = native ? '/oauth-callback' : '/oauth2callback';
   if (!clientId || !/^[A-Za-z0-9_.-]+\.apps\.googleusercontent\.com$/.test(clientId) || clientId.length > 512) {
@@ -259,12 +259,23 @@ export async function loginGoogleAccount(
       exchanging = false;
     let redirectUri = '';
     let timer: ReturnType<typeof setTimeout>;
+    let ipv6Server: http.Server | undefined;
+    const closeServer = (target: http.Server | undefined) => {
+      if (!target) return;
+      try {
+        target.close();
+        target.closeIdleConnections();
+      } catch {
+        // Ignore already-closed servers during cleanup.
+      }
+    };
     const cleanup = () => {
       clearTimeout(timer);
       options.signal?.removeEventListener('abort', onAbort);
       tokenController.abort();
-      server.close();
-      server.closeIdleConnections();
+      closeServer(server);
+      closeServer(ipv6Server);
+      ipv6Server = undefined;
     };
     const finish = (error?: Error, account?: GoogleLoginAccount) => {
       if (finished) return;
@@ -274,7 +285,7 @@ export async function loginGoogleAccount(
       else resolve(account!);
     };
     const onAbort = () => finish(cancellation());
-    const server = http.createServer((req, res) => {
+    const handleCallback: http.RequestListener = (req, res) => {
       const reply = (status: number, text: string) => {
         res.writeHead(status, {
           'Content-Type': 'text/plain; charset=utf-8',
@@ -394,18 +405,22 @@ export async function loginGoogleAccount(
           reply(502, 'Login could not be completed. Return to the application for details.');
           finish(error instanceof Error ? error : new Error('Google login failed'));
         });
-    });
-    server.headersTimeout = 10000;
-    server.requestTimeout = 10000;
-    server.keepAliveTimeout = 1000;
-    server.maxConnections = 8;
-    server.on('connection', (socket) => socket.setTimeout(10000, () => socket.destroy()));
+    };
+    const configureCallbackServer = (target: http.Server) => {
+      target.headersTimeout = 10000;
+      target.requestTimeout = 10000;
+      target.keepAliveTimeout = 1000;
+      target.maxConnections = 8;
+      target.on('connection', (socket) => socket.setTimeout(10000, () => socket.destroy()));
+    };
+    const server = http.createServer(handleCallback);
+    configureCallbackServer(server);
     server.on('error', () => finish(new Error('Could not open the local Google login callback')));
     options.signal?.addEventListener('abort', onAbort, { once: true });
     timer = setTimeout(() => finish(cancellation('Google login timed out. Start login again.')), timeoutMs);
     server.listen(0, '127.0.0.1', () => {
       if (finished) {
-        server.close();
+        closeServer(server);
         return;
       }
       const address = server.address();
@@ -426,9 +441,47 @@ export async function loginGoogleAccount(
         code_challenge: challenge,
         code_challenge_method: 'S256',
       }).toString();
-      void Promise.resolve()
-        .then(() => openExternal(authorization.toString()))
-        .catch(() => finish(new Error('Could not open the browser for Google login')));
+      const launchBrowser = () => {
+        if (finished) return;
+        void Promise.resolve()
+          .then(() => openExternal(authorization.toString()))
+          .catch(() => finish(new Error('Could not open the browser for Google login')));
+      };
+      if (callbackHost === 'localhost') {
+        const companion = http.createServer(handleCallback);
+        configureCallbackServer(companion);
+        ipv6Server = companion;
+        let companionSettled = false;
+        const proceed = () => {
+          if (companionSettled) return;
+          companionSettled = true;
+          launchBrowser();
+        };
+        companion.once('error', () => {
+          if (ipv6Server === companion) ipv6Server = undefined;
+          closeServer(companion);
+          proceed();
+        });
+        companion.once('listening', () => {
+          if (finished) {
+            closeServer(companion);
+            return;
+          }
+          companion.on('error', () => {
+            // Post-listen IPv6 socket errors should not abort an active IPv4 login attempt.
+          });
+          proceed();
+        });
+        try {
+          companion.listen({ host: '::1', port: address.port, ipv6Only: true });
+        } catch {
+          if (ipv6Server === companion) ipv6Server = undefined;
+          closeServer(companion);
+          proceed();
+        }
+        return;
+      }
+      launchBrowser();
     });
   });
 }

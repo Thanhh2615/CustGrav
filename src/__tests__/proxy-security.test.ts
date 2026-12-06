@@ -243,6 +243,68 @@ describe('desktop proxy HTTP boundaries', () => {
     expect((await request(app.port, generationRoute, {}, prompt)).status).toBe(200);
   });
 
+  it('rejects languageServerPort origins on /metrics and enforces optional CUSTGRAV_PROXY_TOKEN', async () => {
+    const app = await fixture();
+    app.setLanguageServerPortResolver(() => app.lsPort);
+
+    // Registered LS origin is allowed on generation routes, but rejected on /metrics.
+    expect(
+      (await request(app.port, generationRoute, { Origin: `https://127.0.0.1:${app.lsPort}` }, prompt)).status,
+    ).toBe(200);
+    expect(
+      (await request(app.port, '/metrics', { Origin: `https://127.0.0.1:${app.lsPort}` }, undefined, 'GET')).status,
+    ).toBe(403);
+    expect(
+      (await request(app.port, '/metrics', { Origin: `http://127.0.0.1:${app.lsPort}` }, undefined, 'GET')).status,
+    ).toBe(403);
+
+    // Direct loopback (no Origin) and proxy's own origin still succeed when no token is configured.
+    expect((await request(app.port, '/metrics', {}, undefined, 'GET')).status).toBe(200);
+    expect(
+      (await request(app.port, '/metrics', { Origin: `http://127.0.0.1:${app.port}` }, undefined, 'GET')).status,
+    ).toBe(200);
+
+    // When CUSTGRAV_PROXY_TOKEN is set, /metrics requires a matching Bearer or X-Custgrav-Token header.
+    const previousToken = process.env.CUSTGRAV_PROXY_TOKEN;
+    process.env.CUSTGRAV_PROXY_TOKEN = 'unit-test-metrics-secret-token';
+    try {
+      expect((await request(app.port, '/metrics', {}, undefined, 'GET')).status).toBe(401);
+      expect(
+        (await request(app.port, '/metrics', { Authorization: 'Bearer wrong-token' }, undefined, 'GET')).status,
+      ).toBe(401);
+      expect(
+        (await request(app.port, '/metrics', { 'X-Custgrav-Token': 'wrong-token' }, undefined, 'GET')).status,
+      ).toBe(401);
+      expect(
+        (
+          await request(
+            app.port,
+            '/metrics',
+            { Authorization: 'Bearer unit-test-metrics-secret-token' },
+            undefined,
+            'GET',
+          )
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await request(
+            app.port,
+            '/metrics',
+            { 'X-Custgrav-Token': 'unit-test-metrics-secret-token' },
+            undefined,
+            'GET',
+          )
+        ).status,
+      ).toBe(200);
+      // Native generation calls must remain unaffected when CUSTGRAV_PROXY_TOKEN is enabled.
+      expect((await request(app.port, generationRoute, {}, prompt)).status).toBe(200);
+    } finally {
+      if (previousToken === undefined) delete process.env.CUSTGRAV_PROXY_TOKEN;
+      else process.env.CUSTGRAV_PROXY_TOKEN = previousToken;
+    }
+  });
+
   it('keeps IDE service mode isolated from a registered desktop LS resolver', async () => {
     const app = await fixture({ allowLanguageServerRouting: false });
     app.setLanguageServerPortResolver(() => app.lsPort);

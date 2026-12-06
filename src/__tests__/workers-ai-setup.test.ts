@@ -39,7 +39,7 @@ function fixture() {
           { id: permission, name: 'Workers AI Write', scopes: ['com.cloudflare.api.account'], is_selectable: true },
         ],
       };
-    if (route === `/accounts/${account}/tokens`)
+    if (route === `/accounts/${account}/tokens` && _method === 'POST')
       return {
         success: true,
         result: {
@@ -48,6 +48,11 @@ function fixture() {
           value: token,
           expires_on: (body as Record<string, unknown>).expires_on,
         },
+      };
+    if (route === `/accounts/${account}/tokens/${createdId}` && _method === 'DELETE')
+      return {
+        success: true,
+        result: { id: createdId },
       };
     throw new Error('Unexpected fixture request');
   });
@@ -163,7 +168,7 @@ describe('safe optional Workers AI onboarding', () => {
     expect(fs.readdirSync(f.dataDirectory)).toEqual([]);
   });
 
-  it('reports an orphan token ID after discovery failure and leaves prior configuration intact', async () => {
+  it('attempts best-effort DELETE rollback after discovery failure and leaves prior configuration intact', async () => {
     const f = fixture();
     fs.writeFileSync(f.store.filename, '[]');
     f.manager.discoverModels.mockRejectedValue(new Error(`provider leak ${token}`));
@@ -171,8 +176,61 @@ describe('safe optional Workers AI onboarding', () => {
       (value) => value,
     );
     expect(error.message).toContain(`Token ${createdId} was created but was not saved`);
+    expect(error.message).toMatch(/automatically revoked/i);
     expect(error.message).not.toContain(token);
+    expect(error.message).not.toContain(bootstrap);
+    expect(
+      f.request.mock.calls.some(
+        (call) => call[0] === `/accounts/${account}/tokens/${createdId}` && call[1] === bootstrap && call[2] === 'DELETE',
+      ),
+    ).toBe(true);
     expect(fs.readFileSync(f.store.filename, 'utf8')).toBe('[]');
+  });
+
+  it('reports manual revocation guidance when best-effort DELETE rollback fails', async () => {
+    const f = fixture();
+    const original = f.request.getMockImplementation()!;
+    f.request.mockImplementation(async (...args) => {
+      if (args[2] === 'DELETE') throw new Error(`revoke failed ${bootstrap}`);
+      return original(...args);
+    });
+    f.manager.discoverModels.mockRejectedValue(new Error(`provider leak ${token}`));
+    const error = await setupWorkersAi({ ...f.options, mode: 'create', token: bootstrap }, f.deps).catch(
+      (value) => value,
+    );
+    expect(error.message).toContain(`Token ${createdId} was created but was not saved`);
+    expect(error.message).toMatch(/Revoke that token/i);
+    expect(error.message).not.toContain(token);
+    expect(error.message).not.toContain(bootstrap);
+  });
+
+  it('accepts Cloudflare expires_on within 60 seconds clock skew and rejects larger drift', async () => {
+    const f = fixture();
+    const original = f.request.getMockImplementation()!;
+    f.request.mockImplementation(async (...args) => {
+      const result = await original(...args);
+      if (args[2] === 'POST') {
+        const requested = Date.parse(String((args[3] as Record<string, unknown>).expires_on));
+        (result.result as Record<string, unknown>).expires_on = new Date(requested + 2000).toISOString();
+      }
+      return result;
+    });
+    const ok = await setupWorkersAi({ ...f.options, mode: 'create', token: bootstrap, expiresInDays: 30 }, f.deps);
+    expect(ok.tokenId).toBe(createdId);
+
+    const f2 = fixture();
+    const original2 = f2.request.getMockImplementation()!;
+    f2.request.mockImplementation(async (...args) => {
+      const result = await original2(...args);
+      if (args[2] === 'POST') {
+        const requested = Date.parse(String((args[3] as Record<string, unknown>).expires_on));
+        (result.result as Record<string, unknown>).expires_on = new Date(requested + 61_000).toISOString();
+      }
+      return result;
+    });
+    await expect(
+      setupWorkersAi({ ...f2.options, mode: 'create', token: bootstrap, expiresInDays: 30 }, f2.deps),
+    ).rejects.toThrow('did not confirm');
   });
 
   it('paginates accounts before asking for a selection', async () => {

@@ -17,14 +17,29 @@ afterEach(async () => {
   );
 });
 
-function request(url: string, method = 'GET'): Promise<{ status: number; body: string }> {
+function request(
+  url: string,
+  method = 'GET',
+  options: { hostOverride?: string; headers?: http.OutgoingHttpHeaders } = {},
+): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
-    const req = http.request(url, { method, agent: false }, (res) => {
-      let body = '';
-      res.setEncoding('utf8');
-      res.on('data', (chunk) => (body += chunk));
-      res.on('end', () => resolve({ status: res.statusCode || 0, body }));
-    });
+    const parsed = new URL(url);
+    const req = http.request(
+      {
+        hostname: options.hostOverride ?? parsed.hostname,
+        port: parsed.port,
+        path: `${parsed.pathname}${parsed.search}`,
+        method,
+        agent: false,
+        headers: options.headers,
+      },
+      (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => (body += chunk));
+        res.on('end', () => resolve({ status: res.statusCode || 0, body }));
+      },
+    );
     req.on('error', reject);
     req.setTimeout(1000, () => req.destroy(new Error('Test callback timeout')));
     req.end();
@@ -108,6 +123,52 @@ describe('explicit Google desktop OAuth', () => {
       accessToken: 'test-access',
       refreshToken: 'test-refresh',
     });
+  });
+
+  it('listens on both IPv4 127.0.0.1 and IPv6 ::1 for localhost native callbacks and closes both listeners cleanly', async () => {
+    const probe = http.createServer();
+    const ipv6Supported = await new Promise<boolean>((resolve) => {
+      probe.once('error', () => resolve(false));
+      probe.listen({ host: '::1', port: 0, ipv6Only: true }, () => {
+        probe.close(() => resolve(true));
+      });
+    });
+
+    const attempt = makeAttempt(
+      { authMode: 'antigravity' },
+      vi.fn(async () => tokenResponse),
+      () => nativeClient,
+    );
+    const auth = await attempt.authorization;
+    const redirect = new URL(auth.searchParams.get('redirect_uri')!);
+    expect(redirect.hostname).toBe('localhost');
+
+    if (ipv6Supported) {
+      // Simulate a browser resolving localhost -> ::1 while sending Host: localhost:<port>.
+      const ipv6Response = await request(callback(auth), 'GET', {
+        hostOverride: '::1',
+        headers: { Host: redirect.host },
+      });
+      expect(ipv6Response.status).toBe(200);
+      await expect(attempt.result).resolves.toMatchObject({
+        authMode: 'antigravity',
+        accessToken: 'test-access',
+      });
+      // Both IPv4 and IPv6 listeners must be closed after completion.
+      await expect(
+        request(callback(auth), 'GET', { hostOverride: '127.0.0.1', headers: { Host: redirect.host } }),
+      ).rejects.toThrow();
+      await expect(
+        request(callback(auth), 'GET', { hostOverride: '::1', headers: { Host: redirect.host } }),
+      ).rejects.toThrow();
+    } else {
+      const ipv4Response = await request(callback(auth), 'GET', {
+        hostOverride: '127.0.0.1',
+        headers: { Host: redirect.host },
+      });
+      expect(ipv4Response.status).toBe(200);
+      await attempt.result;
+    }
   });
 
   it('never opens a browser or silently falls back when the native profile is unavailable', async () => {

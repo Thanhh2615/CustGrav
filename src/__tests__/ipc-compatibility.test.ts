@@ -78,7 +78,7 @@ function createFixture(customOnly = false) {
       invoke: async (channel: string, ...args: unknown[]) => {
         const handler = handlers.get(channel);
         if (!handler) throw new Error(`No handler registered for ${channel}`);
-        return handler({}, ...args);
+        return handler({ senderFrame: { url: 'https://127.0.0.1:50999/' } }, ...args);
       },
       on: (channel: string, callback: Handler) => {
         if (!listeners.has(channel)) listeners.set(channel, new Set());
@@ -128,6 +128,11 @@ function createFixture(customOnly = false) {
   return {
     handlers,
     invoke: electron.ipcRenderer.invoke,
+    invokeWithEvent: async (event: unknown, channel: string, ...args: unknown[]) => {
+      const handler = handlers.get(channel);
+      if (!handler) throw new Error(`No handler registered for ${channel}`);
+      return handler(event, ...args);
+    },
     readFile,
     writeFile,
     mkdir,
@@ -418,6 +423,41 @@ describe('standalone custom model addon', () => {
       ).resolves.toEqual({ success: true });
       const all = (await fixture.invoke('storage:get-custom-models')) as Array<typeof model>;
       expect(all.find((m) => m.name === name)?.reasoningEffort).toBe('high');
+    }
+  });
+
+  it('enforces WINDOW_ORIGIN-aware IPC senderFrame validation across all custom model channels', async () => {
+    const fixture = createFixture(true);
+    for (const allowedUrl of [
+      'https://127.0.0.1:50999/',
+      'https://localhost:50999/index.html',
+      'http://127.0.0.1:50999/',
+      'file:///app/index.html',
+      'app://antigravity/index.html',
+      'vscode-file://vscode-app/index.html',
+    ]) {
+      await expect(
+        fixture.invokeWithEvent({ senderFrame: { url: allowedUrl } }, 'storage:get-custom-models'),
+      ).resolves.toEqual([]);
+    }
+
+    for (const deniedEvent of [
+      {},
+      { senderFrame: null },
+      { senderFrame: { url: '' } },
+      { senderFrame: { url: 'https://evil.example/' } },
+      { senderFrame: { url: 'http://192.168.1.5:50999/' } },
+      { senderFrame: { url: 'https://127.0.0.1.evil.example/' } },
+      { senderFrame: { url: 'data:text/html,<h1>x</h1>' } },
+      { senderFrame: { url: 'javascript:alert(1)' } },
+      { senderFrame: { url: 'file://evil.host/share/index.html' } },
+    ]) {
+      await expect(fixture.invokeWithEvent(deniedEvent, 'storage:get-custom-models')).rejects.toThrow(
+        'IPC_ORIGIN_DENIED',
+      );
+      await expect(fixture.invokeWithEvent(deniedEvent, 'storage:save-custom-model', {})).rejects.toThrow(
+        'IPC_ORIGIN_DENIED',
+      );
     }
   });
 });

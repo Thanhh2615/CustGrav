@@ -1847,6 +1847,8 @@ function handleRequest(req, res) {
         return;
     }
     if (req.method === 'GET' && requestUrl.pathname === '/metrics') {
+        if (typeof loopbackSecurity_1.guardMetricsRequest === 'function' && !(0, loopbackSecurity_1.guardMetricsRequest)(req, res))
+            return;
         let modelsFile;
         try {
             modelsFile = getCustomModelsPath();

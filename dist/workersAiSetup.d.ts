@@ -7,7 +7,7 @@ interface CloudflareEnvelope {
     result?: unknown;
     result_info?: Record<string, number>;
 }
-export type CloudflareTransport = (route: string, token: string, method?: 'GET' | 'POST', body?: unknown) => Promise<CloudflareEnvelope>;
+export type CloudflareTransport = (route: string, token: string, method?: 'GET' | 'POST' | 'DELETE', body?: unknown) => Promise<CloudflareEnvelope>;
 export declare function checkedAccount(value: string): string;
 export declare function checkedToken(value: string): string;
 export declare function expiresOn(value: string | undefined, days?: number, now?: number): string;

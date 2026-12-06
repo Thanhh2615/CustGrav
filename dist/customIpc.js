@@ -33,6 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.isAllowedIpcSender = isAllowedIpcSender;
 exports.registerCustomModelHandlers = registerCustomModelHandlers;
 /** Addon-owned channels only; vendor desktop APIs are left intact. */
 const electron_1 = require("electron");
@@ -40,11 +41,40 @@ const path = __importStar(require("node:path"));
 const cryptoStore = __importStar(require("./cryptoStore"));
 const modelManagement_1 = require("./modelManagement");
 const modelActions_1 = require("./modelActions");
+function isAllowedIpcSender(event) {
+    const rawUrl = event?.senderFrame?.url;
+    if (typeof rawUrl !== 'string' || !rawUrl.trim())
+        return false;
+    let parsed;
+    try {
+        parsed = new URL(rawUrl);
+    }
+    catch {
+        return false;
+    }
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        if (parsed.username || parsed.password)
+            return false;
+        const host = parsed.hostname.toLowerCase();
+        return host === '127.0.0.1' || host === 'localhost';
+    }
+    if (parsed.protocol === 'file:') {
+        if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost')
+            return false;
+        return !/^[\\/]{2}/.test(parsed.pathname);
+    }
+    if (parsed.protocol === 'app:' || parsed.protocol === 'vscode-file:') {
+        return !parsed.username && !parsed.password;
+    }
+    return false;
+}
 function registerCustomModelHandlers() {
     const manager = (0, modelManagement_1.createModelManager)(path.join(electron_1.app.getPath('home'), '.gemini', 'antigravity'), cryptoStore, (url) => electron_1.shell.openExternal(url));
     manager.syncCatalog();
     const handle = (channel, action) => {
-        electron_1.ipcMain.handle(channel, async (_event, ...args) => {
+        electron_1.ipcMain.handle(channel, async (event, ...args) => {
+            if (!isAllowedIpcSender(event))
+                throw new Error('IPC_ORIGIN_DENIED');
             try {
                 return await action(...args);
             }
