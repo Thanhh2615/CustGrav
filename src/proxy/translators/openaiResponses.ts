@@ -142,8 +142,8 @@ interface GeminiResponse {
 }
 
 interface ResponsesStreamCursor {
-  /** output_index values whose function_call item was already emitted. */
-  emittedToolIndexes: Set<number>;
+  /** output_index -> emitted identity so shifted distinct calls are not dropped. */
+  emittedToolsByIndex: Map<number, { itemId: string; callId: string }>;
   /** item ids whose function_call item was already emitted. */
   emittedItemIds: Set<string>;
   /** call_id values whose function_call item was already emitted. */
@@ -545,7 +545,7 @@ function getCursor(context: StreamContext): ResponsesStreamCursor {
   let cursor = streamCursors.get(context);
   if (!cursor) {
     cursor = {
-      emittedToolIndexes: new Set(),
+      emittedToolsByIndex: new Map(),
       emittedItemIds: new Set(),
       emittedCallIds: new Set(),
       sawText: false,
@@ -592,18 +592,44 @@ function itemIdFor(chunk: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
-function findToolKey(context: StreamContext, chunk: Record<string, unknown>): number {
+function candidateToolIdsFor(chunk: Record<string, unknown>): string[] {
+  const ids: string[] = [];
+  if (typeof chunk.item_id === 'string' && chunk.item_id) ids.push(chunk.item_id);
+  const item = isRecord(chunk.item) ? chunk.item : undefined;
+  if (typeof item?.call_id === 'string' && item.call_id && !ids.includes(item.call_id)) ids.push(item.call_id);
+  if (typeof item?.id === 'string' && item.id && !ids.includes(item.id)) ids.push(item.id);
+  return ids;
+}
+
+export function resolveResponsesToolKey(
+  toolCalls: StreamContext['toolCalls'],
+  chunk: Record<string, unknown>,
+): number {
   const explicit = outputIndexFor(chunk);
   if (explicit !== undefined) return explicit;
-  const itemId = itemIdFor(chunk);
-  if (itemId) {
-    const found = Object.keys(context.toolCalls).find(
-      (key) => context.toolCalls[Number(key)]?.id === itemId,
-    );
+  const candidateIds = candidateToolIdsFor(chunk);
+  for (const candidateId of candidateIds) {
+    const found = Object.keys(toolCalls).find((key) => toolCalls[Number(key)]?.id === candidateId);
     if (found !== undefined) return Number(found);
   }
-  const keys = Object.keys(context.toolCalls).map(Number).filter(Number.isFinite);
+  const keys = Object.keys(toolCalls).map(Number).filter(Number.isFinite);
   return keys.length > 0 ? Math.max(...keys) : 0;
+}
+
+export function resolveResponsesItemDoneArguments(
+  toolCalls: StreamContext['toolCalls'],
+  chunk: Record<string, unknown>,
+): unknown {
+  const item = isRecord(chunk.item) ? chunk.item : undefined;
+  if (item && item.arguments !== undefined && item.arguments !== '') {
+    return item.arguments;
+  }
+  const key = resolveResponsesToolKey(toolCalls, chunk);
+  return toolCalls[key]?.arguments ?? '';
+}
+
+function findToolKey(context: StreamContext, chunk: Record<string, unknown>): number {
+  return resolveResponsesToolKey(context.toolCalls, chunk);
 }
 
 export function mapOpenAIResponsesChunkToGemini(
@@ -675,7 +701,7 @@ export function mapOpenAIResponsesChunkToGemini(
     if (item?.type !== 'function_call') return null;
     const context = ensureContext(streamId);
     const cursor = getCursor(context);
-    const key = outputIndexFor(chunk) ?? findToolKey(context, chunk);
+    const key = resolveResponsesToolKey(context.toolCalls, chunk);
     const existing = context.toolCalls[key];
     const itemId = typeof item.id === 'string' ? item.id : '';
     const explicitCallId =
@@ -683,11 +709,8 @@ export function mapOpenAIResponsesChunkToGemini(
       (existing?.id && existing.id !== itemId ? existing.id : '');
     const callId = explicitCallId || existing?.id || itemId;
     const name = (typeof item.name === 'string' && item.name) || existing?.name || '';
-    const args =
-      typeof item.arguments === 'string' && item.arguments
-        ? item.arguments
-        : existing?.arguments || '';
-    cursor.emittedToolIndexes.add(key);
+    const args = resolveResponsesItemDoneArguments(context.toolCalls, chunk);
+    cursor.emittedToolsByIndex.set(key, { itemId, callId: explicitCallId });
     if (itemId) cursor.emittedItemIds.add(itemId);
     if (explicitCallId) cursor.emittedCallIds.add(explicitCallId);
     if (!name) return null;
@@ -712,12 +735,14 @@ export function mapOpenAIResponsesChunkToGemini(
         const itemId = item.id || '';
         const explicitCallId = item.call_id || '';
         const callId = explicitCallId || itemId;
-        if (
-          cursor.emittedToolIndexes.has(key) ||
-          (itemId && cursor.emittedItemIds.has(itemId)) ||
-          (explicitCallId && cursor.emittedCallIds.has(explicitCallId))
-        )
-          continue;
+        const alreadyById =
+          Boolean(itemId && cursor.emittedItemIds.has(itemId)) ||
+          Boolean(explicitCallId && cursor.emittedCallIds.has(explicitCallId));
+        const priorAtIndex = cursor.emittedToolsByIndex.get(key);
+        const alreadyByIndex =
+          priorAtIndex !== undefined &&
+          ((!itemId && !explicitCallId) || (!priorAtIndex.itemId && !priorAtIndex.callId));
+        if (alreadyById || alreadyByIndex) continue;
         const pending = context.toolCalls[key];
         const name = item.name || pending?.name || '';
         if (!name) continue;

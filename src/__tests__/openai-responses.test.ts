@@ -831,6 +831,7 @@ describe('runCustomModelRequest with openai-responses', () => {
               { functionResponse: { id: 'call_img', name: 'capture_screen', response: { ok: true } } },
               { text: 'Inspect this screenshot' },
               { inlineData: { mimeType: 'image/png', data: tinyPngBase64 } },
+              { fileData: { mimeType: 'text/plain', fileUri: 'file:///tmp/notes.txt' } },
             ],
           },
         ],
@@ -848,6 +849,7 @@ describe('runCustomModelRequest with openai-responses', () => {
         content: [
           { type: 'input_text', text: 'Inspect this screenshot' },
           { type: 'input_image', image_url: `data:image/png;base64,${tinyPngBase64}`, detail: 'auto' },
+          { type: 'input_text', text: '[File reference: file:///tmp/notes.txt (text/plain)]' },
         ],
       },
     ]);
@@ -1036,5 +1038,118 @@ describe('runCustomModelRequest with openai-responses', () => {
     expect(bodyText).toContain('event: error');
     expect(bodyText).not.toContain('lookup_profile');
     expect(bodyText).not.toContain('"functionCall"');
+  });
+
+  it('does not drop a different tool call shifted into a previously emitted output_index on response.completed', () => {
+    const streamId = randomUUID();
+    const first = mapOpenAIResponsesChunkToGemini(
+      {
+        type: 'response.output_item.done',
+        output_index: 0,
+        item: { type: 'function_call', call_id: 'call_A', name: 'tool_a', arguments: '{"a":1}' },
+      },
+      'gpt-5',
+      streamId,
+    );
+    expect(first?.content.parts[0].functionCall?.id).toBe('call_A');
+
+    const completed = mapOpenAIResponsesChunkToGemini(
+      {
+        type: 'response.completed',
+        response: {
+          status: 'completed',
+          output: [
+            { type: 'function_call', call_id: 'call_B', name: 'tool_b', arguments: '{"b":2}' },
+            { type: 'function_call', call_id: 'call_A', name: 'tool_a', arguments: '{"a":1}' },
+          ],
+        },
+      },
+      'gpt-5',
+      streamId,
+    );
+    const completedCalls = (completed?.content.parts || []).filter((part) => part.functionCall);
+    expect(completedCalls).toHaveLength(1);
+    expect(completedCalls[0].functionCall?.id).toBe('call_B');
+    expect(completedCalls[0].functionCall?.name).toBe('tool_b');
+  });
+
+  it('rejects non-string malformed arguments like [] or 42 on response.output_item.done with HTTP 502', async () => {
+    for (const badArgs of [[], 42]) {
+      const upstream = await serve((_req, res) => {
+        res.setHeader('Content-Type', 'text/event-stream');
+        sse(res, {
+          type: 'response.output_item.done',
+          output_index: 0,
+          item: { type: 'function_call', call_id: 'call_non_str', name: 'lookup_profile', arguments: badArgs },
+        });
+        sse(res, { type: 'response.completed', response: { status: 'completed', output: [] } });
+        res.end();
+      });
+
+      const responsesModel = model(`${upstream}/v1/responses`);
+      const proxyUrl = await serve((_req, res) =>
+        void runCustomModelRequest(
+          res,
+          responsesModel,
+          { contents: [{ role: 'user', parts: [{ text: 'call tool' }] }] },
+          true,
+          [responsesModel],
+          false,
+        ),
+      );
+
+      const response = await fetch(proxyUrl);
+      expect(response.status).toBe(502);
+      const bodyText = await response.text();
+      expect(bodyText).not.toContain('"functionCall"');
+    }
+  });
+
+  it('resolves output_item.done by call_id consistently across validator and translator when output_index is omitted', async () => {
+    const upstream = await serve((_req, res) => {
+      res.setHeader('Content-Type', 'text/event-stream');
+      sse(res, {
+        type: 'response.output_item.added',
+        output_index: 0,
+        item: { type: 'function_call', call_id: 'call_A', name: 'tool_a', arguments: '{"ok":true}' },
+      });
+      sse(res, {
+        type: 'response.output_item.added',
+        output_index: 1,
+        item: { type: 'function_call', call_id: 'call_B', name: 'tool_b', arguments: '{broken' },
+      });
+      sse(res, {
+        type: 'response.output_item.done',
+        item: { type: 'function_call', call_id: 'call_A', name: 'tool_a' },
+      });
+      sse(res, {
+        type: 'response.completed',
+        response: {
+          status: 'completed',
+          output: [
+            { type: 'function_call', call_id: 'call_A', name: 'tool_a', arguments: '{"ok":true}' },
+            { type: 'function_call', call_id: 'call_B', name: 'tool_b', arguments: '{"b":2}' },
+          ],
+        },
+      });
+      res.end();
+    });
+
+    const responsesModel = model(`${upstream}/v1/responses`);
+    const proxyUrl = await serve((_req, res) =>
+      void runCustomModelRequest(
+        res,
+        responsesModel,
+        { contents: [{ role: 'user', parts: [{ text: 'call two tools' }] }] },
+        true,
+        [responsesModel],
+        false,
+      ),
+    );
+
+    const response = await fetch(proxyUrl);
+    const bodyText = await response.text();
+    // call_A must be emitted with its own valid args {"ok":true}, NOT empty {} from slot 1's broken buffer!
+    expect(bodyText).toContain('"name":"tool_a","args":{"ok":true}');
   });
 });

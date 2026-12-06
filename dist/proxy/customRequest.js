@@ -60,6 +60,7 @@ const circuitBreaker_1 = require("./circuitBreaker");
 const requestOptions_1 = require("./requestOptions");
 const shared_1 = require("./shared");
 const utils_1 = require("./translators/utils");
+const openaiResponses_1 = require("./translators/openaiResponses");
 const artifactMetadata_1 = require("./artifactMetadata");
 const images_1 = require("./translators/images");
 const modelUtils_1 = require("./modelUtils");
@@ -1428,29 +1429,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                     const isResponsesTerminal = format === 'openai-responses' &&
                                         (chunk.type === 'response.completed' || chunk.type === 'response.incomplete');
                                     if (isResponsesItemDone) {
-                                        const item = chunk.item;
-                                        let key = typeof chunk.output_index === 'number' && Number.isFinite(chunk.output_index)
-                                            ? chunk.output_index
-                                            : undefined;
-                                        if (key === undefined) {
-                                            const candidateId = (typeof chunk.item_id === 'string' && chunk.item_id) ||
-                                                (typeof item.id === 'string' && item.id) ||
-                                                (typeof item.call_id === 'string' && item.call_id) ||
-                                                '';
-                                            if (candidateId) {
-                                                const matched = Object.keys(pending).find((k) => pending[Number(k)]?.id === candidateId);
-                                                if (matched !== undefined)
-                                                    key = Number(matched);
-                                            }
-                                            if (key === undefined) {
-                                                const numericKeys = Object.keys(pending).map(Number).filter(Number.isFinite);
-                                                key = numericKeys.length > 0 ? Math.max(...numericKeys) : 0;
-                                            }
-                                        }
-                                        const rawArgs = typeof item.arguments === 'string' && item.arguments
-                                            ? item.arguments
-                                            : pending[key]?.arguments ?? '';
-                                        validateToolArguments(rawArgs);
+                                        validateToolArguments((0, openaiResponses_1.resolveResponsesItemDoneArguments)(pending, chunk));
                                     }
                                     const shouldValidateTools = (chunk.type === 'message_delta' && chunk.delta?.stop_reason === 'tool_use') ||
                                         (format === 'anthropic' &&
@@ -1471,7 +1450,9 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                     }
                                     if (isResponsesTerminal && Array.isArray(chunk.response?.output)) {
                                         for (const item of chunk.response.output) {
-                                            if (item?.type === 'function_call' && typeof item.arguments === 'string' && item.arguments) {
+                                            if (item?.type === 'function_call' &&
+                                                item.arguments !== undefined &&
+                                                item.arguments !== '') {
                                                 validateToolArguments(item.arguments);
                                             }
                                         }

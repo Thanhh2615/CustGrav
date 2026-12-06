@@ -2,6 +2,8 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.mapGeminiToOpenAIResponses = mapGeminiToOpenAIResponses;
 exports.mapOpenAIResponsesToGemini = mapOpenAIResponsesToGemini;
+exports.resolveResponsesToolKey = resolveResponsesToolKey;
+exports.resolveResponsesItemDoneArguments = resolveResponsesItemDoneArguments;
 exports.mapOpenAIResponsesChunkToGemini = mapOpenAIResponsesChunkToGemini;
 exports.getOpenAIResponsesApiUrl = getOpenAIResponsesApiUrl;
 /**
@@ -375,7 +377,7 @@ function getCursor(context) {
     let cursor = streamCursors.get(context);
     if (!cursor) {
         cursor = {
-            emittedToolIndexes: new Set(),
+            emittedToolsByIndex: new Map(),
             emittedItemIds: new Set(),
             emittedCallIds: new Set(),
             sawText: false,
@@ -416,18 +418,40 @@ function itemIdFor(chunk) {
         return item.id;
     return undefined;
 }
-function findToolKey(context, chunk) {
+function candidateToolIdsFor(chunk) {
+    const ids = [];
+    if (typeof chunk.item_id === 'string' && chunk.item_id)
+        ids.push(chunk.item_id);
+    const item = isRecord(chunk.item) ? chunk.item : undefined;
+    if (typeof item?.call_id === 'string' && item.call_id && !ids.includes(item.call_id))
+        ids.push(item.call_id);
+    if (typeof item?.id === 'string' && item.id && !ids.includes(item.id))
+        ids.push(item.id);
+    return ids;
+}
+function resolveResponsesToolKey(toolCalls, chunk) {
     const explicit = outputIndexFor(chunk);
     if (explicit !== undefined)
         return explicit;
-    const itemId = itemIdFor(chunk);
-    if (itemId) {
-        const found = Object.keys(context.toolCalls).find((key) => context.toolCalls[Number(key)]?.id === itemId);
+    const candidateIds = candidateToolIdsFor(chunk);
+    for (const candidateId of candidateIds) {
+        const found = Object.keys(toolCalls).find((key) => toolCalls[Number(key)]?.id === candidateId);
         if (found !== undefined)
             return Number(found);
     }
-    const keys = Object.keys(context.toolCalls).map(Number).filter(Number.isFinite);
+    const keys = Object.keys(toolCalls).map(Number).filter(Number.isFinite);
     return keys.length > 0 ? Math.max(...keys) : 0;
+}
+function resolveResponsesItemDoneArguments(toolCalls, chunk) {
+    const item = isRecord(chunk.item) ? chunk.item : undefined;
+    if (item && item.arguments !== undefined && item.arguments !== '') {
+        return item.arguments;
+    }
+    const key = resolveResponsesToolKey(toolCalls, chunk);
+    return toolCalls[key]?.arguments ?? '';
+}
+function findToolKey(context, chunk) {
+    return resolveResponsesToolKey(context.toolCalls, chunk);
 }
 function mapOpenAIResponsesChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
     if (!isRecord(chunk))
@@ -494,17 +518,15 @@ function mapOpenAIResponsesChunkToGemini(chunk, modelName, streamKey, toolSchema
             return null;
         const context = ensureContext(streamId);
         const cursor = getCursor(context);
-        const key = outputIndexFor(chunk) ?? findToolKey(context, chunk);
+        const key = resolveResponsesToolKey(context.toolCalls, chunk);
         const existing = context.toolCalls[key];
         const itemId = typeof item.id === 'string' ? item.id : '';
         const explicitCallId = (typeof item.call_id === 'string' && item.call_id) ||
             (existing?.id && existing.id !== itemId ? existing.id : '');
         const callId = explicitCallId || existing?.id || itemId;
         const name = (typeof item.name === 'string' && item.name) || existing?.name || '';
-        const args = typeof item.arguments === 'string' && item.arguments
-            ? item.arguments
-            : existing?.arguments || '';
-        cursor.emittedToolIndexes.add(key);
+        const args = resolveResponsesItemDoneArguments(context.toolCalls, chunk);
+        cursor.emittedToolsByIndex.set(key, { itemId, callId: explicitCallId });
         if (itemId)
             cursor.emittedItemIds.add(itemId);
         if (explicitCallId)
@@ -532,9 +554,12 @@ function mapOpenAIResponsesChunkToGemini(chunk, modelName, streamKey, toolSchema
                 const itemId = item.id || '';
                 const explicitCallId = item.call_id || '';
                 const callId = explicitCallId || itemId;
-                if (cursor.emittedToolIndexes.has(key) ||
-                    (itemId && cursor.emittedItemIds.has(itemId)) ||
-                    (explicitCallId && cursor.emittedCallIds.has(explicitCallId)))
+                const alreadyById = Boolean(itemId && cursor.emittedItemIds.has(itemId)) ||
+                    Boolean(explicitCallId && cursor.emittedCallIds.has(explicitCallId));
+                const priorAtIndex = cursor.emittedToolsByIndex.get(key);
+                const alreadyByIndex = priorAtIndex !== undefined &&
+                    ((!itemId && !explicitCallId) || (!priorAtIndex.itemId && !priorAtIndex.callId));
+                if (alreadyById || alreadyByIndex)
                     continue;
                 const pending = context.toolCalls[key];
                 const name = item.name || pending?.name || '';

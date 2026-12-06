@@ -1,4 +1,5 @@
 import { type ToolSchemas } from './utils';
+import { type StreamContext } from '../shared';
 import { type GeminiUsageMetadata } from '../usageMetadata';
 interface GeminiFunctionCall {
     id?: string;
@@ -102,6 +103,8 @@ interface GeminiResponse {
 }
 export declare function mapGeminiToOpenAIResponses(geminiBody: GeminiRequestBody, modelName: string, stateKey?: string): Record<string, unknown>;
 export declare function mapOpenAIResponsesToGemini(response: ResponsesObject, modelName: string, toolSchemas?: ToolSchemas): GeminiResponse;
+export declare function resolveResponsesToolKey(toolCalls: StreamContext['toolCalls'], chunk: Record<string, unknown>): number;
+export declare function resolveResponsesItemDoneArguments(toolCalls: StreamContext['toolCalls'], chunk: Record<string, unknown>): unknown;
 export declare function mapOpenAIResponsesChunkToGemini(chunk: unknown, modelName: string, streamKey?: string, toolSchemas?: ToolSchemas): GeminiCandidate | null;
 export declare function getOpenAIResponsesApiUrl(baseUrl: string): string;
 export {};

@@ -29,6 +29,7 @@ import {
 } from './requestOptions';
 import { activeStreamContexts, modelReasoningContent, modelToolCallIds, stateTimestamps } from './shared';
 import { collectToolSchemas } from './translators/utils';
+import { resolveResponsesItemDoneArguments } from './translators/openaiResponses';
 import { collectArtifactContext } from './artifactMetadata';
 import { omitUnsupportedToolImages } from './translators/images';
 import { detectModelCapabilities, hasActiveReasoningEffort } from './modelUtils';
@@ -1532,31 +1533,7 @@ export async function runCustomModelRequest(
                     format === 'openai-responses' &&
                     (chunk.type === 'response.completed' || chunk.type === 'response.incomplete');
                   if (isResponsesItemDone) {
-                    const item = chunk.item as Record<string, unknown>;
-                    let key =
-                      typeof chunk.output_index === 'number' && Number.isFinite(chunk.output_index)
-                        ? chunk.output_index
-                        : undefined;
-                    if (key === undefined) {
-                      const candidateId =
-                        (typeof chunk.item_id === 'string' && chunk.item_id) ||
-                        (typeof item.id === 'string' && item.id) ||
-                        (typeof item.call_id === 'string' && item.call_id) ||
-                        '';
-                      if (candidateId) {
-                        const matched = Object.keys(pending).find((k) => pending[Number(k)]?.id === candidateId);
-                        if (matched !== undefined) key = Number(matched);
-                      }
-                      if (key === undefined) {
-                        const numericKeys = Object.keys(pending).map(Number).filter(Number.isFinite);
-                        key = numericKeys.length > 0 ? Math.max(...numericKeys) : 0;
-                      }
-                    }
-                    const rawArgs =
-                      typeof item.arguments === 'string' && item.arguments
-                        ? item.arguments
-                        : pending[key]?.arguments ?? '';
-                    validateToolArguments(rawArgs);
+                    validateToolArguments(resolveResponsesItemDoneArguments(pending, chunk));
                   }
                   const shouldValidateTools =
                     (chunk.type === 'message_delta' && chunk.delta?.stop_reason === 'tool_use') ||
@@ -1579,7 +1556,11 @@ export async function runCustomModelRequest(
                   }
                   if (isResponsesTerminal && Array.isArray(chunk.response?.output)) {
                     for (const item of chunk.response.output) {
-                      if (item?.type === 'function_call' && typeof item.arguments === 'string' && item.arguments) {
+                      if (
+                        item?.type === 'function_call' &&
+                        item.arguments !== undefined &&
+                        item.arguments !== ''
+                      ) {
                         validateToolArguments(item.arguments);
                       }
                     }
