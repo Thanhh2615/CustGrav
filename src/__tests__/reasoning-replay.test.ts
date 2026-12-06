@@ -789,3 +789,175 @@ describe('Anthropic signed thinking and redacted_thinking replay (B5)', () => {
     expect(cache.restore(tooManyReq, anthropicModel)).toBe(tooManyReq);
   });
 });
+
+describe('OpenAI Responses plain-turn encrypted reasoning replay (R8)', () => {
+  const responsesModel: ReasoningReplayModel = {
+    name: 'models/gpt-5-responses',
+    provider: 'openai-responses',
+    apiFormat: 'openai-responses',
+    apiUrl: 'https://api.openai.com/v1/responses',
+    externalModelName: 'gpt-5',
+    apiKey: 'responses-fixture-key',
+  };
+
+  it('records and restores encrypted items on plain assistant text turns via restoreEncryptedTurns and restoreEncryptedItems', () => {
+    const cache = new ReasoningReplayCache();
+    const conv = { labels: { cascade_id: 'resp-plain-1' } };
+    const enc1 = [{ type: 'reasoning', id: 'rs_plain_1', encrypted_content: 'ciphertext-1' }];
+    const enc2 = [{ type: 'reasoning', id: 'rs_plain_2', encrypted_content: 'ciphertext-2' }];
+    const toolCall = call('call_t1', 'lookup', { key: 'x' });
+    const encTool = [{ type: 'reasoning', id: 'rs_tool_1', encrypted_content: 'ciphertext-tool' }];
+
+    cache.record(body(conv), responsesModel, [{ text: 'First plain reply.' }], enc1);
+    cache.record(body(conv), responsesModel, [thought('tool plan'), toolCall], encTool);
+    cache.record(body(conv), responsesModel, [{ text: 'Second plain reply.' }], enc2);
+
+    // Mutating caller's encrypted items after record must not corrupt cached entries.
+    enc1[0].encrypted_content = 'mutated-after-record';
+
+    const multiTurn: GeminiBody = {
+      ...conv,
+      contents: [
+        { role: 'user', parts: [{ text: 'q1' }] },
+        { role: 'model', parts: [{ text: 'First ' }, { text: 'plain reply.' }] },
+        { role: 'user', parts: [{ text: 'q2' }] },
+        { role: 'model', parts: [toolCall] },
+        { role: 'user', parts: [{ functionResponse: { id: 'call_t1', name: 'lookup', response: { ok: true } } }] },
+        { role: 'model', parts: [{ text: 'visible thought', thought: true }, { text: '  Second plain reply.\n' }] },
+        { role: 'user', parts: [{ text: 'q3' }] },
+      ],
+    };
+
+    const restoredTurns = cache.restoreEncryptedTurns(multiTurn, responsesModel);
+    expect(restoredTurns.contents?.[1]).toMatchObject({
+      openaiResponsesEncryptedItems: [{ type: 'reasoning', id: 'rs_plain_1', encrypted_content: 'ciphertext-1' }],
+    });
+    expect(restoredTurns.contents?.[3]).toMatchObject({
+      openaiResponsesEncryptedItems: [{ type: 'reasoning', id: 'rs_tool_1', encrypted_content: 'ciphertext-tool' }],
+    });
+    expect(restoredTurns.contents?.[5]).toMatchObject({
+      openaiResponsesEncryptedItems: [{ type: 'reasoning', id: 'rs_plain_2', encrypted_content: 'ciphertext-2' }],
+    });
+    expect(cache.restoreEncryptedItems(multiTurn, responsesModel)).toEqual(enc2);
+  });
+
+  it('enforces conversation/provider/model scope isolation and never leaks across scopes', () => {
+    const cache = new ReasoningReplayCache();
+    const convA = { labels: { cascade_id: 'resp-scope-a' } };
+    const convB = { labels: { cascade_id: 'resp-scope-b' } };
+    const enc = [{ type: 'reasoning', id: 'rs_scoped', encrypted_content: 'secret-enc' }];
+
+    cache.record(body(convA), responsesModel, [{ text: 'Scoped plain answer.' }], enc);
+
+    const sameScope: GeminiBody = {
+      ...convA,
+      contents: [
+        { role: 'user', parts: [{ text: 'hi' }] },
+        { role: 'model', parts: [{ text: 'Scoped plain answer.' }] },
+      ],
+    };
+    const otherConv: GeminiBody = {
+      ...convB,
+      contents: sameScope.contents,
+    };
+
+    expect(cache.restoreEncryptedItems(sameScope, responsesModel)).toEqual(enc);
+    expect(cache.restoreEncryptedItems(otherConv, responsesModel)).toBeUndefined();
+    expect(cache.restoreEncryptedTurns(otherConv, responsesModel)).toBe(otherConv);
+    expect(cache.restoreEncryptedItems(sameScope, { ...responsesModel, name: 'models/other' })).toBeUndefined();
+    expect(cache.restoreEncryptedItems(sameScope, { ...responsesModel, apiKey: 'other-key' })).toBeUndefined();
+    expect(cache.restoreEncryptedItems(sameScope, { ...responsesModel, apiUrl: 'https://other.test/v1/responses' })).toBeUndefined();
+  });
+
+  it('bounds plain-turn text and encrypted item size, blocks ambiguous repeated plain turns, and does not interfere with OpenAI Chat or Anthropic replay', () => {
+    const cache = new ReasoningReplayCache();
+    const conv = { labels: { cascade_id: 'resp-bounds' } };
+    const limit = 256 * 1024;
+    const validEnc = [{ type: 'reasoning', id: 'rs_ok', encrypted_content: 'enc-ok' }];
+
+    // 1. Oversized plain text (> 256 KB chars and > 256 KB UTF-8 bytes) is ignored.
+    const hugeAscii = 'a'.repeat(limit + 1);
+    const hugeUtf8 = 'é'.repeat(128 * 1024 + 1);
+    cache.record(body(conv), responsesModel, [{ text: hugeAscii }], validEnc);
+    cache.record(body(conv), responsesModel, [{ text: hugeUtf8 }], validEnc);
+    expect(
+      cache.restoreEncryptedItems(
+        { ...conv, contents: [{ role: 'model', parts: [{ text: hugeAscii }] }] },
+        responsesModel,
+      ),
+    ).toBeUndefined();
+    expect(
+      cache.restoreEncryptedItems(
+        { ...conv, contents: [{ role: 'model', parts: [{ text: hugeUtf8 }] }] },
+        responsesModel,
+      ),
+    ).toBeUndefined();
+
+    // 2. Oversized encryptedItems (> 256 KB) is rejected and tombstoned.
+    const oversizedEnc = [{ type: 'reasoning', id: 'rs_big', encrypted_content: 'z'.repeat(limit + 1) }];
+    cache.record(body(conv), responsesModel, [{ text: 'Huge encrypted turn' }], oversizedEnc);
+    cache.record(body(conv), responsesModel, [{ text: 'Huge encrypted turn' }], validEnc);
+    expect(
+      cache.restoreEncryptedItems(
+        { ...conv, contents: [{ role: 'model', parts: [{ text: 'Huge encrypted turn' }] }] },
+        responsesModel,
+      ),
+    ).toBeUndefined();
+
+    // 3. Repeated identical plain assistant text with different encryptedItems or already in history is tombstoned.
+    const encFirst = [{ type: 'reasoning', id: 'rs_dup_1', encrypted_content: 'enc-first' }];
+    const encSecond = [{ type: 'reasoning', id: 'rs_dup_2', encrypted_content: 'enc-second' }];
+    cache.record(body(conv), responsesModel, [{ text: 'Done.' }], encFirst);
+    const dupHistory: GeminiBody = {
+      ...conv,
+      contents: [
+        { role: 'user', parts: [{ text: 'step 1' }] },
+        { role: 'model', parts: [{ text: 'Done.' }] },
+        { role: 'user', parts: [{ text: 'step 2' }] },
+      ],
+    };
+    expect(cache.restoreEncryptedItems(dupHistory, responsesModel)).toEqual(encFirst);
+    cache.record(dupHistory, responsesModel, [{ text: 'Done.' }], encSecond);
+    expect(cache.restoreEncryptedItems(dupHistory, responsesModel)).toBeUndefined();
+
+    // 4. Non-interference: restore() never injects plain-text thoughts on plain turns; Anthropic ignores plain turns.
+    const plainOnlyReq: GeminiBody = {
+      ...conv,
+      contents: [
+        { role: 'user', parts: [{ text: 'hi' }] },
+        { role: 'model', parts: [{ text: 'Plain chat answer' }] },
+      ],
+    };
+    cache.record(body(conv), responsesModel, [{ text: 'plan', thought: true }, { text: 'Plain chat answer' }], validEnc);
+    expect(cache.restore(plainOnlyReq, responsesModel)).toBe(plainOnlyReq);
+
+    const anthropicModel: ReasoningReplayModel = {
+      name: 'models/claude-sonnet',
+      provider: 'anthropic',
+      apiFormat: 'anthropic',
+      apiUrl: 'https://api.anthropic.com/v1/messages',
+      externalModelName: 'claude-sonnet-4-6',
+      apiKey: 'anth-k',
+    };
+    cache.record(body(conv), anthropicModel, [{ text: 'Anthropic plain reply' }], validEnc);
+    expect(
+      cache.restoreEncryptedItems(
+        { ...conv, contents: [{ role: 'model', parts: [{ text: 'Anthropic plain reply' }] }] },
+        anthropicModel,
+      ),
+    ).toBeUndefined();
+
+    // 5. OpenAI Chat plain turns without encryptedItems do not evict existing LRU entries.
+    const lruCache = new ReasoningReplayCache();
+    lruCache.record(body(conv), responsesModel, [{ text: 'Keep me alive' }], validEnc);
+    for (let i = 0; i < 300; i++) {
+      lruCache.record(body(conv), model, [{ text: `plain-chat-${i}` }]);
+    }
+    expect(
+      lruCache.restoreEncryptedItems(
+        { ...conv, contents: [{ role: 'model', parts: [{ text: 'Keep me alive' }] }] },
+        responsesModel,
+      ),
+    ).toEqual(validEnc);
+  });
+});

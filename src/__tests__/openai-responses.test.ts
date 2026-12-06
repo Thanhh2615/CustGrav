@@ -277,6 +277,36 @@ describe('mapGeminiToOpenAIResponses', () => {
       { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Answer 2' }] },
       { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Turn 3' }] },
     ]);
+
+    // Top-level fallback on mixed history ending in a plain turn attaches to the chronologically latest assistant turn.
+    const topLevelMixedEndingPlain = mapGeminiToOpenAIResponses(
+      {
+        contents: [
+          { role: 'user', parts: [{ text: 'Look up Ada' }] },
+          {
+            role: 'model',
+            parts: [{ functionCall: { id: 'call_prev', name: 'lookup_profile', args: { name: 'Ada' } } }],
+          },
+          {
+            role: 'user',
+            parts: [{ functionResponse: { id: 'call_prev', name: 'lookup_profile', response: { found: true } } }],
+          },
+          { role: 'model', parts: [{ text: 'Found Ada.' }] },
+          { role: 'user', parts: [{ text: 'Thanks' }] },
+        ],
+        openaiResponsesEncryptedItems: encTurn2,
+      },
+      'gpt-5',
+    );
+
+    expect(topLevelMixedEndingPlain.input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Look up Ada' }] },
+      { type: 'function_call', call_id: 'call_prev', name: 'lookup_profile', arguments: '{"name":"Ada"}' },
+      { type: 'function_call_output', call_id: 'call_prev', output: '{"found":true}' },
+      { type: 'reasoning', id: 'rs_plain_2', encrypted_content: 'enc-plain-2' },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Found Ada.' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Thanks' }] },
+    ]);
   });
 
   it('inserts encrypted reasoning once before assistant text on mixed text + functionCall turns and skips orphan reasoning on empty/thought-only turns', () => {
@@ -1451,5 +1481,208 @@ describe('runCustomModelRequest with openai-responses', () => {
     const bodyText = await response.text();
     // call_A must be emitted with its own valid args {"ok":true}, NOT empty {} from slot 1's broken buffer!
     expect(bodyText).toContain('"name":"tool_a","args":{"ok":true}');
+  });
+
+  it('replays plain-turn encrypted reasoning end-to-end across sequential runCustomModelRequest calls (SSE and JSON) and strips leading stale ids', async () => {
+    const capturedBodies: Record<string, unknown>[] = [];
+    let callCount = 0;
+
+    const upstream = await serve(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        if (Buffer.isBuffer(chunk)) chunks.push(chunk);
+        else chunks.push(Buffer.from(String(chunk)));
+      }
+      const parsedBody: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)) {
+        capturedBodies.push(Object.fromEntries(Object.entries(parsedBody)));
+      }
+      callCount += 1;
+
+      if (callCount === 1) {
+        // Turn 1 (SSE): plain assistant text + encrypted reasoning item, no functionCall.
+        res.setHeader('Content-Type', 'text/event-stream');
+        sse(res, { type: 'response.created', response: { id: 'resp_sse_1', model: 'gpt-5' } });
+        sse(res, { type: 'response.reasoning_summary_text.delta', delta: 'Think about closures.' });
+        sse(res, { type: 'response.output_text.delta', delta: 'Closures capture ' });
+        sse(res, { type: 'response.output_text.delta', delta: 'lexical bindings.' });
+        sse(res, {
+          type: 'response.completed',
+          response: {
+            status: 'completed',
+            model: 'gpt-5',
+            output: [
+              {
+                type: 'reasoning',
+                id: 'rs_sse_plain_1',
+                encrypted_content: 'enc-sse-plain-1',
+                summary: [{ type: 'summary_text', text: 'Think about closures.' }],
+              },
+              {
+                type: 'message',
+                id: 'msg_sse_plain_1',
+                role: 'assistant',
+                content: [{ type: 'output_text', text: 'Closures capture lexical bindings.' }],
+              },
+            ],
+            usage: { input_tokens: 10, output_tokens: 12, total_tokens: 22 },
+          },
+        });
+        sse(res, '[DONE]');
+        res.end();
+        return;
+      }
+
+      if (callCount === 2) {
+        // Turn 2 (JSON): plain assistant text + encrypted reasoning item, no functionCall.
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            status: 'completed',
+            model: 'gpt-5',
+            output: [
+              {
+                type: 'reasoning',
+                id: 'rs_json_plain_2',
+                encrypted_content: 'enc-json-plain-2',
+              },
+              {
+                type: 'message',
+                id: 'msg_json_plain_2',
+                role: 'assistant',
+                content: [{ type: 'output_text', text: 'Example: const fn = () => x;' }],
+              },
+            ],
+            usage: { input_tokens: 20, output_tokens: 10, total_tokens: 30 },
+          }),
+        );
+        return;
+      }
+
+      // Turn 3+ (JSON)
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          status: 'completed',
+          model: 'gpt-5',
+          output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }],
+          usage: { input_tokens: 15, output_tokens: 2, total_tokens: 17 },
+        }),
+      );
+    });
+
+    const configured = model(`${upstream}/v1/responses`, { reasoningEffort: 'high' });
+    const convId = `conv-plain-e2e-${randomUUID()}`;
+    const sendTurn = async (requestBody: Record<string, unknown>, stream: boolean) => {
+      const proxyUrl = await serve((_req, res) =>
+        void runCustomModelRequest(res, configured, requestBody, stream, [configured], false),
+      );
+      const response = await fetch(proxyUrl);
+      expect(response.status).toBe(200);
+      await response.text();
+    };
+
+    // Turn 1: SSE plain assistant text turn records encrypted reasoning.
+    await sendTurn(
+      {
+        labels: { cascade_id: convId },
+        contents: [{ role: 'user', parts: [{ text: 'Explain closures' }] }],
+      },
+      true,
+    );
+
+    // Turn 2: JSON follow-up restores Turn 1's encrypted reasoning right before assistant message,
+    // and records Turn 2's JSON plain-turn encrypted reasoning.
+    await sendTurn(
+      {
+        labels: { cascade_id: convId },
+        contents: [
+          { role: 'user', parts: [{ text: 'Explain closures' }] },
+          { role: 'model', parts: [{ text: 'Closures capture lexical bindings.' }] },
+          { role: 'user', parts: [{ text: 'Give an example' }] },
+        ],
+      },
+      false,
+    );
+
+    expect(capturedBodies[1]?.store).toBe(false);
+    expect(capturedBodies[1]?.input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Explain closures' }] },
+      {
+        type: 'reasoning',
+        id: 'rs_sse_plain_1',
+        encrypted_content: 'enc-sse-plain-1',
+        summary: [{ type: 'summary_text', text: 'Think about closures.' }],
+      },
+      {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Closures capture lexical bindings.' }],
+      },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Give an example' }] },
+    ]);
+
+    // Turn 3: Truncated/leading plain history restores Turn 1 (stripped leading id!) AND Turn 2 (post-user id kept!).
+    await sendTurn(
+      {
+        labels: { cascade_id: convId },
+        contents: [
+          { role: 'model', parts: [{ text: 'Closures capture lexical bindings.' }] },
+          { role: 'user', parts: [{ text: 'Give an example' }] },
+          { role: 'model', parts: [{ text: 'Example: const fn = () => x;' }] },
+          { role: 'user', parts: [{ text: 'Thanks' }] },
+        ],
+      },
+      false,
+    );
+
+    expect(capturedBodies[2]?.store).toBe(false);
+    expect(capturedBodies[2]?.input).toEqual([
+      {
+        type: 'reasoning',
+        encrypted_content: 'enc-sse-plain-1',
+        summary: [{ type: 'summary_text', text: 'Think about closures.' }],
+      },
+      {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Closures capture lexical bindings.' }],
+      },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Give an example' }] },
+      {
+        type: 'reasoning',
+        id: 'rs_json_plain_2',
+        encrypted_content: 'enc-json-plain-2',
+      },
+      {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Example: const fn = () => x;' }],
+      },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Thanks' }] },
+    ]);
+
+    // Turn 4: Different conversation scope must NOT receive Turn 1's encrypted reasoning.
+    await sendTurn(
+      {
+        labels: { cascade_id: `other-${convId}` },
+        contents: [
+          { role: 'user', parts: [{ text: 'Explain closures' }] },
+          { role: 'model', parts: [{ text: 'Closures capture lexical bindings.' }] },
+          { role: 'user', parts: [{ text: 'Follow up' }] },
+        ],
+      },
+      false,
+    );
+
+    expect(capturedBodies[3]?.input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Explain closures' }] },
+      {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Closures capture lexical bindings.' }],
+      },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Follow up' }] },
+    ]);
   });
 });

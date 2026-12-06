@@ -820,10 +820,15 @@ export async function runCustomModelRequest(
 
   interface ReplayObservationState {
     reasoning: string;
+    outputText: string;
+    outputTextBytes: number;
+    outputTextOverflow: boolean;
     anthropic: SignedThoughtAccumulator;
     calls: unknown[];
     overflow: boolean;
   }
+
+  const MAX_REPLAY_TEXT_BOUND = 256 * 1024;
 
   const supportsReasoningReplay = (fmt: ApiFormat): boolean =>
     fmt === 'openai' || fmt === 'openai-responses' || fmt === 'anthropic';
@@ -852,11 +857,29 @@ export async function runCustomModelRequest(
       }
       if (!part) continue;
       const text: unknown = Reflect.get(part, 'text');
-      if (Reflect.get(part, 'thought') === true && typeof text === 'string') state.reasoning += text;
+      const isThought = Reflect.get(part, 'thought') === true;
+      if (isThought && typeof text === 'string') {
+        state.reasoning += text;
+      } else if (fmt === 'openai-responses' && !state.outputTextOverflow && typeof text === 'string' && text.length > 0) {
+        const chunkBytes = Buffer.byteLength(text, 'utf8');
+        if (
+          state.outputText.length + text.length > MAX_REPLAY_TEXT_BOUND ||
+          state.outputTextBytes + chunkBytes > MAX_REPLAY_TEXT_BOUND
+        ) {
+          state.outputTextOverflow = true;
+          state.outputText = '';
+          state.outputTextBytes = 0;
+        } else {
+          state.outputText += text;
+          state.outputTextBytes += chunkBytes;
+        }
+      }
       if (Reflect.get(part, 'functionCall')) state.calls.push(part);
-      if (state.reasoning.length > 256 * 1024 || state.calls.length > 128) {
+      if (state.reasoning.length > MAX_REPLAY_TEXT_BOUND || state.calls.length > 128) {
         state.overflow = true;
         state.reasoning = '';
+        state.outputText = '';
+        state.outputTextBytes = 0;
         state.calls.length = 0;
       }
     }
@@ -904,6 +927,9 @@ export async function runCustomModelRequest(
           const stateKey = randomUUID();
           const replayState: ReplayObservationState = {
             reasoning: '',
+            outputText: '',
+            outputTextBytes: 0,
+            outputTextOverflow: false,
             anthropic: createSignedThoughtAccumulator(),
             calls: [],
             overflow: false,
@@ -1423,6 +1449,15 @@ export async function runCustomModelRequest(
                 const signedParts = finalizeSignedThoughtAccumulator(replayState.anthropic);
                 if (signedParts !== null) {
                   reasoningReplayCache.record(originalBody, model, [...signedParts, ...replayState.calls]);
+                }
+              } else if (format === 'openai-responses' && replayState.calls.length === 0) {
+                if (!replayState.outputTextOverflow && replayState.outputText.trim().length > 0) {
+                  reasoningReplayCache.record(
+                    originalBody,
+                    model,
+                    [{ text: replayState.outputText }],
+                    replayEncryptedItems,
+                  );
                 }
               } else {
                 reasoningReplayCache.record(

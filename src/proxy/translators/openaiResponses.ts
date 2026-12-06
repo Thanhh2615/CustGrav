@@ -368,22 +368,17 @@ export function mapGeminiToOpenAIResponses(
       Array.isArray(content.openaiResponsesEncryptedItems) &&
       content.openaiResponsesEncryptedItems.some(isRecord),
   );
-  let lastAssistantFunctionCallTurn = -1;
-  let lastAssistantPlainTurn = -1;
+  let lastAssistantTurn = -1;
   if (!hasPerTurnEncryptedItems && topLevelEncryptedItems.length > 0) {
     for (let i = 0; i < contents.length; i++) {
       const content = contents[i];
       if (normalizeRole(content.role) !== 'assistant' || !Array.isArray(content.parts)) continue;
       if (content.parts.some((part) => part.functionResponse)) continue;
-      if (content.parts.some((part) => part.functionCall)) {
-        lastAssistantFunctionCallTurn = i;
-      } else if (mapInputParts(content.parts, 'assistant').length > 0) {
-        lastAssistantPlainTurn = i;
+      if (content.parts.some((part) => part.functionCall) || mapInputParts(content.parts, 'assistant').length > 0) {
+        lastAssistantTurn = i;
       }
     }
   }
-  const topLevelEncryptedTargetTurn =
-    lastAssistantFunctionCallTurn !== -1 ? lastAssistantFunctionCallTurn : lastAssistantPlainTurn;
 
   const instructions = (geminiBody.systemInstruction?.parts || [])
     .map((part) => (typeof part.text === 'string' ? part.text : ''))
@@ -414,7 +409,7 @@ export function mapGeminiToOpenAIResponses(
 
     const turnEncryptedItems = Array.isArray(content.openaiResponsesEncryptedItems)
       ? content.openaiResponsesEncryptedItems.filter(isRecord)
-      : !hasPerTurnEncryptedItems && contentIndex === topLevelEncryptedTargetTurn
+      : !hasPerTurnEncryptedItems && contentIndex === lastAssistantTurn
         ? topLevelEncryptedItems
         : [];
     let turnEncryptedInserted = false;

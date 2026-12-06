@@ -35,16 +35,20 @@ interface Entry {
   signedParts?: SignedThoughtReplayPart[] | null;
   recordedAt: number;
   encryptedItems?: EncryptedReasoningItem[];
+  encryptedBlocked?: boolean;
   size: number;
 }
 
 function normalizeEncryptedItems(value: unknown): EncryptedReasoningItem[] | undefined {
   if (!Array.isArray(value) || value.length === 0) return undefined;
-  const items = value.filter(
-    (item): item is EncryptedReasoningItem =>
-      Boolean(item) && typeof item === 'object' && !Array.isArray(item),
-  );
-  return items.length ? items.slice(0, 256) : undefined;
+  const items = value
+    .filter(
+      (item): item is EncryptedReasoningItem =>
+        Boolean(item) && typeof item === 'object' && !Array.isArray(item),
+    )
+    .slice(0, 256)
+    .map((item) => ({ ...item }));
+  return items.length ? items : undefined;
 }
 
 function encryptedItemSize(items: EncryptedReasoningItem[] | undefined): number {
@@ -345,6 +349,26 @@ function callGroup(parts: readonly unknown[]): string | undefined {
   }
 }
 
+function plainTurnGroup(parts: readonly unknown[]): string | undefined {
+  let combined = '';
+  let bytes = 0;
+  for (const value of parts) {
+    const part = object(value);
+    if (!part) continue;
+    if (part.functionCall !== undefined) return undefined;
+    if (part.thought === true || typeof part.text !== 'string' || part.text.length === 0) continue;
+    const chunkBytes = utf8ByteLength(part.text);
+    if (combined.length + part.text.length > MAX_ENTRY_CHARACTERS || bytes + chunkBytes > MAX_ENTRY_CHARACTERS) {
+      return undefined;
+    }
+    combined += part.text;
+    bytes += chunkBytes;
+  }
+  const trimmed = combined.trim();
+  if (!trimmed) return undefined;
+  return `plain:${createHash('sha256').update(trimmed).digest('hex')}`;
+}
+
 /** Volatile, bounded recovery for clients that omit thought parts from tool history. */
 export class ReasoningReplayCache {
   private readonly entries = new Map<string, Entry>();
@@ -417,6 +441,48 @@ export class ReasoningReplayCache {
     this.evictIfNeeded();
   }
 
+  private recordPlainEncrypted(
+    key: string,
+    encryptedItems: EncryptedReasoningItem[] | undefined,
+    reusedHistoryGroup: boolean,
+  ): void {
+    const rawNormalized = normalizeEncryptedItems(encryptedItems);
+    const rawSize = encryptedItemSize(rawNormalized);
+    const encryptedOverflow =
+      rawNormalized !== undefined && (!Number.isFinite(rawSize) || rawSize > MAX_ENTRY_CHARACTERS);
+    const encrypted = reusedHistoryGroup || encryptedOverflow ? undefined : rawNormalized;
+    const encryptedSize = encrypted ? rawSize : 0;
+    const existing = this.entries.get(key);
+    if (!existing && rawNormalized === undefined) return;
+    if (existing) {
+      if (
+        existing.encryptedBlocked ||
+        encrypted === undefined ||
+        (existing.encryptedItems !== undefined &&
+          JSON.stringify(existing.encryptedItems) !== JSON.stringify(encrypted))
+      ) {
+        existing.encryptedItems = undefined;
+        existing.encryptedBlocked = true;
+      } else if (existing.encryptedItems === undefined) {
+        existing.encryptedItems = encrypted;
+      }
+      const size = encryptedItemSize(existing.encryptedItems);
+      this.characters += size - existing.size;
+      existing.size = size;
+      this.refresh(key);
+      this.evictIfNeeded();
+      return;
+    }
+    this.entries.set(key, {
+      reasoning: null,
+      recordedAt: this.now(),
+      ...(encrypted ? { encryptedItems: encrypted } : { encryptedBlocked: true }),
+      size: encryptedSize,
+    });
+    this.characters += encryptedSize;
+    this.evictIfNeeded();
+  }
+
   /** Call only after successful completion, with all mapped thought/tool-call parts. */
   record(
     body: GeminiBody,
@@ -428,7 +494,19 @@ export class ReasoningReplayCache {
     const modelScope = scope(body, model);
     if (!modelScope) return;
     const group = callGroup(parts);
-    if (!group) return;
+    if (!group) {
+      if (isAnthropicReplayModel(model)) return;
+      const plainGroup = plainTurnGroup(parts);
+      if (!plainGroup) return;
+      const reusedHistoryPlain = Boolean(
+        body.contents?.some(
+          (content) =>
+            content.role === 'model' && Array.isArray(content.parts) && plainTurnGroup(content.parts) === plainGroup,
+        ),
+      );
+      this.recordPlainEncrypted(`${modelScope}:${plainGroup}`, encryptedItems, reusedHistoryPlain);
+      return;
+    }
     const reusedHistoryGroup = Boolean(
       body.contents?.some(
         (content) => content.role === 'model' && Array.isArray(content.parts) && callGroup(content.parts) === group,
@@ -531,7 +609,7 @@ export class ReasoningReplayCache {
     let found: EncryptedReasoningItem[] | undefined;
     for (const content of body.contents) {
       if (content.role !== 'model' || !Array.isArray(content.parts)) continue;
-      const group = callGroup(content.parts);
+      const group = callGroup(content.parts) ?? plainTurnGroup(content.parts);
       if (!group) continue;
       const key = `${modelScope}:${group}`;
       const items = this.entries.get(key)?.encryptedItems;
@@ -550,7 +628,7 @@ export class ReasoningReplayCache {
     let changed = false;
     const contents = body.contents.map((content) => {
       if (content.role !== 'model' || !Array.isArray(content.parts)) return content;
-      const group = callGroup(content.parts);
+      const group = callGroup(content.parts) ?? plainTurnGroup(content.parts);
       if (!group) return content;
       const key = `${modelScope}:${group}`;
       const items = this.entries.get(key)?.encryptedItems;
