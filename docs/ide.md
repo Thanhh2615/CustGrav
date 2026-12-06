@@ -2,17 +2,22 @@
 
 The VS Code-based **Antigravity IDE** and the standalone Electron desktop agent
 have different runtimes. Use these commands for the IDE; use `deploy.mjs` for the
-standalone app. The IDE adapter changes the verified `jetski.cloudCodeUrl` user
-setting and starts an independent local proxy. It does not replace vendor code.
+standalone app. The IDE adapter updates `jetski.cloudCodeUrl` in
+`User/settings.json` (preserving JSONC comments and reporting `settingsChanged`
+via byte-diff) and runs an independent local proxy. It never modifies core
+`out/main.js`, and its behavior depends on the IDE release:
 
-The verified releases are **Antigravity IDE 2.5.5** and **2.6.0**, both based on
-**VS Code 1.107.0**. `ide:check` reports these separately as `ideVersion` and
-`version`. IDE 2.6.0 keeps the `jetski.cloudCodeUrl` setting and also copies that
-loopback URL into the hub process as `CLOUD_CODE_URL`. Its language server
-is the downloaded `agy` hub, not the 2.5.5 `--cloud_code_endpoint` launcher.
-With `CLOUD_CODE_URL` the hub sends account setup, the model catalog and
-generation through the proxy, so the native Google models stay in the picker
-next to saved models.
+| Antigravity IDE release | Mode | What `ide:apply` changes | Reversible via `ide:restore` |
+| --- | --- | --- | --- |
+| **2.5.5** (VS Code `1.107.0`) | Zero-patch settings | Writes `jetski.cloudCodeUrl` in `User/settings.json` only. Zero vendor files modified. | Yes (`original.jsonc` backup) |
+| **2.6.0 / 2.7.0 / 2.9.0** (VS Code `1.107.0`) | Verified hub launcher patch | Writes `jetski.cloudCodeUrl` in `User/settings.json` and injects a verified `CLOUD_CODE_URL` environment hook into `extensions/agy/vscode/extension.js` (because the 2.6.0+ `agy` hub does not read `jetski.cloudCodeUrl` or `codeiumDev.languageServerEnv` from settings). | Yes (`original.jsonc` + `launcher.original.js` backup) |
+| Any verified release with `--settings-only` | Settings-only opt-in | Writes `jetski.cloudCodeUrl` in `User/settings.json` only and skips modifying `extensions/agy/vscode/extension.js`. On IDE 2.6.0+, launch with `ide:launch` (or pass `CLOUD_CODE_URL` yourself) so the `agy` hub reaches the proxy. | Yes (`original.jsonc` backup) |
+
+`ide:check` reports the IDE and VS Code versions separately as `ideVersion` and
+`version`. On IDE 2.6.0+, the `agy` hub uses `CLOUD_CODE_URL` rather than the
+2.5.5 `--cloud_code_endpoint` flag, so account setup, the model catalog and
+generation route through the local proxy while keeping native Google models next
+to saved models.
 
 Earlier versions of this adapter used `AGY_LLM_GATEWAY_URL` instead. That puts
 the hub in gateway mode, where the picker lists only saved models
@@ -93,6 +98,8 @@ Optional arguments:
 | `--settings "/path/User/settings.json"` | Explicit settings file, including a portable user-data directory. |
 | `--data-dir "/path/model-data"` | Model/credential/service state directory for `proxy:start` and `ide:launch`. Use the same directory for both and for proxy status/stop. |
 | `--executable "/path/Antigravity.exe"` | Choose an executable next to the recognized resources; arbitrary executables are refused. |
+| `--settings-only` | Sync only `jetski.cloudCodeUrl` in `User/settings.json` and skip patching `extensions/agy/vscode/extension.js`. |
+| `--allow-unverified-commit` | Opt-in to allow a newer Antigravity IDE release commit not yet in `HUB_ENDPOINT_RELEASES`, **only if** product metadata, `out/main.js`, and an unambiguous single `HUB_LAYOUTS` anchor in `extensions/agy/vscode/extension.js` all verify (still fails closed with `UNSUPPORTED_IDE` otherwise). |
 
 `apply`/`restore` support explicit named-profile settings, but `ide:launch` only
 supports `USER_DATA_DIR/User/settings.json`. For a named profile, start the proxy

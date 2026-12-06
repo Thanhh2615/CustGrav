@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Configure a verified IDE endpoint setting without modifying vendor code. */
+/** Configure a verified IDE endpoint setting and, for IDE 2.6.0+, its verified hub launcher hook. */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -220,8 +220,10 @@ function readBounded(filename) {
 function hubLauncherPath(app) {
   return path.join(app, 'extensions/agy/vscode/extension.js');
 }
-function hubEndpointSupport(app, pkg, product) {
-  if (pkg.version !== '1.107.0' || HUB_ENDPOINT_RELEASES.get(product.commit) !== product.ideVersion ||
+function hubEndpointSupport(app, pkg, product, options = {}) {
+  const commitVerified = HUB_ENDPOINT_RELEASES.get(product.commit) === product.ideVersion;
+  const allowUnverified = Boolean(options.allowUnverifiedCommit) && !HUB_ENDPOINT_RELEASES.has(product.commit);
+  if ((!commitVerified && !allowUnverified) || (commitVerified && pkg.version !== '1.107.0') ||
       product.nameShort !== 'Antigravity IDE' || product.applicationName !== 'antigravity-ide') return false;
   const manifest = path.join(app, 'extensions/agy/package.json');
   if (!exists(manifest)) return false;
@@ -233,13 +235,15 @@ function hubEndpointSupport(app, pkg, product) {
   if (!core || !launcher) return false;
   const coreText = core.toString('utf8');
   const launcherText = launcher.toString('utf8');
-  return coreText.includes('cloudCodeUrlOverride:this._configurationService.getValue("jetski.cloudCodeUrl")') &&
+  const matched = coreText.includes('cloudCodeUrlOverride:this._configurationService.getValue("jetski.cloudCodeUrl")') &&
     coreText.includes('this.makePostRequest("v1internal:fetchAvailableModels",') &&
     launcherText.includes('["--hub"') &&
     launcherText.includes('"--app_data_dir=antigravity"') &&
     launcherText.includes('`--csrf_token=${this.csrfToken}`') &&
     launcherText.includes('AGY_ENABLE_HUB:"1"') &&
     hubLayout(launcherText) !== null;
+  if (!matched) return false;
+  return commitVerified ? 'verified' : 'unverified';
 }
 function hubInjection(original, layout) {
   return Buffer.from(original.toString('utf8').replace(layout.anchor, layout.anchor + layout.injection));
@@ -341,8 +345,15 @@ export function inspectIde(options = {}) {
         if (config?.properties?.[SETTING]?.type === 'string') declaredBy = name;
       }
     }
+    let unverifiedCommit = false;
     if (!declaredBy && coreEndpointSupport(app, pkg, product)) declaredBy = 'core:antigravity-ide-2.5.5';
-    if (!declaredBy && hubEndpointSupport(app, pkg, product)) declaredBy = 'core:antigravity-ide-2.6.0';
+    if (!declaredBy) {
+      const hubSupport = hubEndpointSupport(app, pkg, product, options);
+      if (hubSupport) {
+        declaredBy = 'core:antigravity-ide-2.6.0';
+        unverifiedCommit = hubSupport === 'unverified';
+      }
+    }
     if (!declaredBy) fail('UNSUPPORTED_IDE', `This installation does not declare ${SETTING} or match a verified core endpoint implementation; no files changed.`);
     const userRoot = platform === 'win32' ? path.join(env.APPDATA || path.join(home, 'AppData/Roaming'), product.nameShort)
       : platform === 'darwin' ? path.join(home, 'Library/Application Support', product.nameShort)
@@ -350,7 +361,8 @@ export function inspectIde(options = {}) {
     const settings = path.resolve(options.settings || path.join(userRoot, 'User/settings.json'));
     noLinks(settings);
     return { resources: path.resolve(resources), app, settings, version: String(pkg.version || 'unknown'),
-      ideVersion: typeof product.ideVersion === 'string' ? product.ideVersion : undefined, product, declaredBy, platform };
+      ideVersion: typeof product.ideVersion === 'string' ? product.ideVersion : undefined, product, declaredBy, platform,
+      ...(unverifiedCommit ? { unverifiedCommit: true } : {}) };
   }
   fail('IDE_NOT_FOUND', 'No supported IDE found. Pass --resources PATH and, for a custom profile, --settings FILE.');
 }
@@ -407,7 +419,8 @@ export function configureIde(options = {}) {
   if (action !== 'apply' && options.port === undefined && state) endpoint = state.endpoint;
   let now = current(info);
   const summary = { action, resources: info.resources, settings: info.settings, version: info.version,
-    ideVersion: info.ideVersion, endpoint, declaredBy: info.declaredBy };
+    ideVersion: info.ideVersion, endpoint, declaredBy: info.declaredBy,
+    ...(info.unverifiedCommit ? { unverifiedCommit: true } : {}) };
   const applied = state?.status !== 'restored' && !!state && now.endpoint === state.endpoint;
   if (action === 'check' || action === 'status') {
     const legacyLauncher = info.declaredBy === 'core:antigravity-ide-2.6.0' &&
@@ -449,33 +462,45 @@ export function configureIde(options = {}) {
     if (state && state.status !== 'restored') {
       if (state.endpoint !== endpoint) fail('SETTINGS_CONFLICT', 'Restore the existing IDE adapter before choosing another proxy port.');
       if (now.endpoint === endpoint) {
+        if (options.settingsOnly) {
+          if (state.status === 'prepared') atomic(names.state, stateBytes({ ...state, status: 'active' }));
+          return { ...summary, applied: true, status: 'unchanged', settingsChanged: false, launcherPatched: false, settingsOnly: true };
+        }
         const { launcherChanged, ...launcher } = syncHubLauncher(info, names);
         if (state.status === 'prepared' || launcher.launcher) atomic(names.state, stateBytes({ ...state, ...launcher, status: 'active' }));
-        return { ...summary, applied: true, status: launcherChanged ? 'updated' : 'unchanged', launcherPatched: Boolean(launcher.launcher) };
+        return { ...summary, applied: true, status: launcherChanged ? 'updated' : 'unchanged', settingsChanged: false, launcherPatched: Boolean(launcher.launcher) };
       }
       const original = state.originalExists ? now.bytes && hash(now.bytes) === state.originalHash : now.bytes === null;
       if (state.status !== 'prepared' || !original) fail('SETTINGS_CONFLICT', 'The managed IDE setting was changed outside this adapter. Restore or resolve it before applying again.');
     }
     const original = state && state.status === 'prepared' ? state.backup : Buffer.from(now.source);
     const patched = Buffer.from(editSetting(now.source, JSON.stringify(endpoint)));
+    const settingsChanged = !now.bytes || !now.bytes.equals(patched);
     const manifest = { schema: 1, status: 'prepared', settings: info.settings, resources: info.resources,
       originalExists: now.bytes !== null, originalHash: hash(original), patchedHash: hash(patched),
       endpoint, port: Number(new URL(endpoint).port), version: info.version };
     checkUnchanged(info, now.bytes);
-    const launcher = syncHubLauncher(info, names);
+    const launcher = options.settingsOnly ? {} : syncHubLauncher(info, names);
     const { launcherChanged, ...savedLauncher } = launcher;
     Object.assign(manifest, savedLauncher);
     try {
       atomic(names.backup, original);
       atomic(names.state, stateBytes(manifest));
       checkUnchanged(info, now.bytes);
-      atomic(info.settings, patched);
+      if (settingsChanged) atomic(info.settings, patched);
       atomic(names.state, stateBytes({ ...manifest, status: 'active' }));
     } catch (error) {
       if (launcherChanged) restoreHubLauncher(info, manifest, names);
       throw error;
     }
-    return { ...summary, applied: true, status: 'configured', launcherPatched: Boolean(launcher.launcher) };
+    return {
+      ...summary,
+      applied: true,
+      status: 'configured',
+      settingsChanged,
+      launcherPatched: Boolean(launcher.launcher),
+      ...(options.settingsOnly ? { settingsOnly: true } : {}),
+    };
   } finally { fs.closeSync(lock); fs.unlinkSync(names.lock); }
 }
 
@@ -524,12 +549,18 @@ export async function launchIde(options = {}, hooks = {}) {
   return { action: 'launch', status: 'launched', resources: info.resources, settings: info.settings, endpoint: state.endpoint };
 }
 export function parseIdeArgs(args) {
-  const options = { action: args[0] && !args[0].startsWith('--') ? args.shift() : 'check' };
+  const input = [...args];
+  const options = { action: input[0] && !input[0].startsWith('--') ? input.shift() : 'check' };
   const flags = { '--resources': 'resources', '--settings': 'settings', '--port': 'port', '--proxy-url': 'proxyUrl', '--data-dir': 'dataDir', '--executable': 'executable' };
+  const boolFlags = { '--settings-only': 'settingsOnly', '--allow-unverified-commit': 'allowUnverifiedCommit' };
   if (!['check', 'apply', 'restore', 'status', 'launch'].includes(options.action)) fail('INVALID_ARGUMENT', 'Use ide check|apply|restore|status|launch.');
-  for (let i = 0; i < args.length; i++) {
-    if (!flags[args[i]] || !args[i + 1] || args[i + 1].startsWith('--')) fail('INVALID_ARGUMENT', `Unknown or missing argument: ${args[i]}`);
-    options[flags[args[i]]] = args[++i];
+  for (let i = 0; i < input.length; i++) {
+    if (boolFlags[input[i]]) {
+      options[boolFlags[input[i]]] = true;
+      continue;
+    }
+    if (!flags[input[i]] || !input[i + 1] || input[i + 1].startsWith('--')) fail('INVALID_ARGUMENT', `Unknown or missing argument: ${input[i]}`);
+    options[flags[input[i]]] = input[++i];
   }
   return options;
 }

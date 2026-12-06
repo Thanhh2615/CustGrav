@@ -497,4 +497,125 @@ describe('verified IDE endpoint adapter', () => {
     expect(() => parseIdeArgs(['apply', '--resources'])).toThrow('INVALID_ARGUMENT');
     expect(proxyEndpoint({ port: '51000' })).toBe('http://127.0.0.1:51000');
   });
+  it('reports settingsChanged via byte-diff on apply while preserving JSONC comments', () => {
+    const original = '{\r\n  // keep header comment\r\n  "theme": "dark" /* inline note */\r\n}\r\n';
+    const f = fixture(original);
+    const first = configureIde({ ...f, action: 'apply' });
+    expect(first).toMatchObject({ applied: true, status: 'configured', settingsChanged: true });
+    const afterFirst = fs.readFileSync(f.settings, 'utf8');
+    expect(afterFirst).toContain('// keep header comment');
+    expect(afterFirst).toContain('/* inline note */');
+    expect(afterFirst).toContain('"jetski.cloudCodeUrl": "http://127.0.0.1:50999"');
+
+    const second = configureIde({ ...f, action: 'apply' });
+    expect(second).toMatchObject({ applied: true, status: 'unchanged', settingsChanged: false });
+    expect(fs.readFileSync(f.settings, 'utf8')).toBe(afterFirst);
+  });
+  it('supports --settings-only to sync jetski.cloudCodeUrl without modifying the IDE 2.6.0 hub launcher', () => {
+    expect(parseIdeArgs(['apply', '--settings-only', '--resources', 'C:/IDE'])).toEqual({
+      action: 'apply',
+      settingsOnly: true,
+      resources: 'C:/IDE',
+    });
+    const f = hubEndpointFixture();
+    const launcher = path.join(f.app, 'extensions/agy/vscode/extension.js');
+    const originalLauncher = fs.readFileSync(launcher);
+    const first = configureIde({ ...f, action: 'apply', settingsOnly: true });
+    expect(first).toMatchObject({
+      applied: true,
+      status: 'configured',
+      settingsChanged: true,
+      launcherPatched: false,
+      settingsOnly: true,
+    });
+    expect(fs.readFileSync(launcher)).toEqual(originalLauncher);
+    expect(fs.existsSync(path.join(`${f.settings}.antigravity-model-patch`, 'launcher.original.js'))).toBe(false);
+    expect(fs.readFileSync(f.settings, 'utf8')).toContain('"jetski.cloudCodeUrl": "http://127.0.0.1:50999"');
+
+    const second = configureIde({ ...f, action: 'apply', settingsOnly: true });
+    expect(second).toMatchObject({
+      applied: true,
+      status: 'unchanged',
+      settingsChanged: false,
+      launcherPatched: false,
+      settingsOnly: true,
+    });
+    expect(configureIde({ ...f, action: 'restore' })).toMatchObject({ status: 'restored', launcherRestored: false });
+    expect(fs.readFileSync(launcher)).toEqual(originalLauncher);
+    expect(fs.readFileSync(f.settings, 'utf8')).toBe('{}\n');
+  });
+  it('allows an unverified future commit SHA only with --allow-unverified-commit when HUB_LAYOUTS anchor matches', () => {
+    expect(parseIdeArgs(['apply', '--allow-unverified-commit', '--port', '51001'])).toEqual({
+      action: 'apply',
+      allowUnverifiedCommit: true,
+      port: '51001',
+    });
+    const f = hubEndpointFixture();
+    const product = path.join(f.app, 'product.json');
+    put(
+      product,
+      fs
+        .readFileSync(product, 'utf8')
+        .replace('9e3a5da5d6731effd57d47d88bbe5df14ac6ccdd', 'a'.repeat(40))
+        .replace('"ideVersion":"2.6.0"', '"ideVersion":"2.10.0"'),
+    );
+    const launcher = path.join(f.app, 'extensions/agy/vscode/extension.js');
+    const originalLauncher = fs.readFileSync(launcher);
+
+    // Default remains strictly fail-closed on unknown commits
+    expect(() => inspectIde(f)).toThrow('UNSUPPORTED_IDE');
+    expect(() => configureIde({ ...f, action: 'apply' })).toThrow('UNSUPPORTED_IDE');
+
+    // Opt-in flag succeeds when product/core/extension markers and HUB_LAYOUTS anchor match exactly once
+    expect(inspectIde({ ...f, allowUnverifiedCommit: true })).toMatchObject({
+      declaredBy: 'core:antigravity-ide-2.6.0',
+      ideVersion: '2.10.0',
+      unverifiedCommit: true,
+    });
+    expect(configureIde({ ...f, action: 'apply', allowUnverifiedCommit: true })).toMatchObject({
+      applied: true,
+      status: 'configured',
+      settingsChanged: true,
+      launcherPatched: true,
+    });
+    expect(fs.readFileSync(launcher, 'utf8')).toContain('c.CLOUD_CODE_URL=agyCloudCodeUrl');
+    expect(configureIde({ ...f, action: 'restore', allowUnverifiedCommit: true }).launcherRestored).toBe(true);
+    expect(fs.readFileSync(launcher)).toEqual(originalLauncher);
+  });
+  it('still fails closed with --allow-unverified-commit when the HUB_LAYOUTS anchor is broken or ambiguous', () => {
+    // Broken / missing anchor
+    const fBroken = hubEndpointFixture();
+    const productBroken = path.join(fBroken.app, 'product.json');
+    put(
+      productBroken,
+      fs
+        .readFileSync(productBroken, 'utf8')
+        .replace('9e3a5da5d6731effd57d47d88bbe5df14ac6ccdd', 'b'.repeat(40))
+        .replace('"ideVersion":"2.6.0"', '"ideVersion":"2.10.0"'),
+    );
+    const launcherBroken = path.join(fBroken.app, 'extensions/agy/vscode/extension.js');
+    fs.writeFileSync(
+      launcherBroken,
+      fs.readFileSync(launcherBroken, 'utf8').replace('ANTIGRAVITY_AUTH_SUCCESS_APP:n.env', 'ANTIGRAVITY_AUTH_SUCCESS_APP:z.env'),
+    );
+    expect(() => configureIde({ ...fBroken, action: 'apply', allowUnverifiedCommit: true })).toThrow('UNSUPPORTED_IDE');
+    expect(fs.readFileSync(fBroken.settings, 'utf8')).toBe('{}\n');
+    expect(fs.existsSync(`${fBroken.settings}.antigravity-model-patch`)).toBe(false);
+
+    // Ambiguous anchor (both 2.6.0 and 2.9.0 anchors present)
+    const fAmbig = hubEndpointFixture();
+    const productAmbig = path.join(fAmbig.app, 'product.json');
+    put(
+      productAmbig,
+      fs
+        .readFileSync(productAmbig, 'utf8')
+        .replace('9e3a5da5d6731effd57d47d88bbe5df14ac6ccdd', 'c'.repeat(40))
+        .replace('"ideVersion":"2.6.0"', '"ideVersion":"2.10.0"'),
+    );
+    const launcherAmbig = path.join(fAmbig.app, 'extensions/agy/vscode/extension.js');
+    fs.appendFileSync(launcherAmbig, ',ANTIGRAVITY_AUTH_SUCCESS_APP:l.env.uriScheme||"vscode"};');
+    expect(() => configureIde({ ...fAmbig, action: 'apply', allowUnverifiedCommit: true })).toThrow('UNSUPPORTED_IDE');
+    expect(fs.readFileSync(fAmbig.settings, 'utf8')).toBe('{}\n');
+    expect(fs.existsSync(`${fAmbig.settings}.antigravity-model-patch`)).toBe(false);
+  });
 });
