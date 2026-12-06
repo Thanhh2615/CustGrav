@@ -231,6 +231,29 @@ function extractSignedThoughtParts(parts: readonly unknown[]): {
   return { parts: acc.parts, size: acc.bytes, overflow: acc.overflow };
 }
 
+function sameSignedPartIdentity(left: SignedThoughtReplayPart, right: SignedThoughtReplayPart): boolean {
+  if ('redactedThinking' in left || 'redactedThinking' in right) {
+    return 'redactedThinking' in left && 'redactedThinking' in right && left.redactedThinking === right.redactedThinking;
+  }
+  return left.thoughtSignature === right.thoughtSignature;
+}
+
+function isSignedPartIdentitySubsequence(
+  subset: readonly SignedThoughtReplayPart[],
+  full: readonly SignedThoughtReplayPart[],
+): boolean {
+  if (subset.length > full.length) return false;
+  let fullIndex = 0;
+  for (const candidate of subset) {
+    while (fullIndex < full.length && !sameSignedPartIdentity(candidate, full[fullIndex])) {
+      fullIndex += 1;
+    }
+    if (fullIndex >= full.length) return false;
+    fullIndex += 1;
+  }
+  return true;
+}
+
 function shouldRestoreAnthropicSignedParts(
   clientParts: readonly unknown[],
   cachedParts: readonly SignedThoughtReplayPart[],
@@ -239,13 +262,7 @@ function shouldRestoreAnthropicSignedParts(
   if (existing.overflow) return false;
   if (existing.parts.length === 0) return true;
   if (signedPartsEqual(existing.parts, cachedParts)) return false;
-  const existingHasRedacted = existing.parts.some((part) => 'redactedThinking' in part);
-  const cachedHasRedacted = cachedParts.some((part) => 'redactedThinking' in part);
-  if (!existingHasRedacted && cachedHasRedacted) {
-    const cachedSignedOnly = cachedParts.filter((part) => 'thoughtSignature' in part);
-    return signedPartsEqual(existing.parts, cachedSignedOnly);
-  }
-  return false;
+  return isSignedPartIdentitySubsequence(existing.parts, cachedParts);
 }
 
 /** Canonical JSON fingerprints do not depend on object-property insertion order. */

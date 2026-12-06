@@ -470,6 +470,106 @@ describe('Anthropic signed thinking and redacted_thinking replay (B5)', () => {
     expect(cache.restore(distinctSig, anthropicModel)).toBe(distinctSig);
   });
 
+  it('restores full cached sequence on SSE signature-only carrier, whitespace-altered text, and partial multi-block subsets', () => {
+    const cache = new ReasoningReplayCache();
+    const conv = { labels: { cascade_id: 'anth-partial-subset' } };
+    const toolCall = call('toolu_multi', 'view_file', { path: '/multi.ts' });
+    const fullExpected = [
+      { text: 'First part. Second part.', thought: true, thoughtSignature: 'sig_1' },
+      { thought: true, redactedThinking: 'opaque_mid' },
+      { text: 'Third part.', thought: true, thoughtSignature: 'sig_2' },
+      toolCall,
+    ];
+
+    cache.record(body(conv), anthropicModel, [
+      { text: 'First part. ', thought: true },
+      { text: 'Second part.', thought: true },
+      { text: '', thought: true, thoughtSignature: 'sig_1' },
+      { thought: true, redactedThinking: 'opaque_mid' },
+      { text: 'Third part.', thought: true },
+      { text: '', thought: true, thoughtSignature: 'sig_2' },
+      toolCall,
+    ]);
+
+    // (a) Signature-only carrier & whitespace-altered text with matching signature on single-block turn
+    const singleCall = call('toolu_single', 'view_file', { path: '/single.ts' });
+    cache.record(body(conv), anthropicModel, [
+      { text: 'First part. ', thought: true },
+      { text: 'Second part.', thought: true },
+      { text: '', thought: true, thoughtSignature: 'sig_only_1' },
+      singleCall,
+    ]);
+    const sigOnly = history([{ text: '', thought: true, thoughtSignature: 'sig_only_1' }, singleCall], conv);
+    expect(cache.restore(sigOnly, anthropicModel).contents?.[1]?.parts).toEqual([
+      { text: 'First part. Second part.', thought: true, thoughtSignature: 'sig_only_1' },
+      singleCall,
+    ]);
+    const whitespaceAltered = history(
+      [{ text: 'First part.\n  Second part. ', thought: true, thoughtSignature: 'sig_only_1' }, singleCall],
+      conv,
+    );
+    expect(cache.restore(whitespaceAltered, anthropicModel).contents?.[1]?.parts).toEqual([
+      { text: 'First part. Second part.', thought: true, thoughtSignature: 'sig_only_1' },
+      singleCall,
+    ]);
+
+    // (b) Partial multi-block subsets: [thinking1+sig1], [redacted1], [thinking1+sig1, redacted1], [thinking1+sig1, thinking2+sig2]
+    const subsets: Record<string, unknown>[][] = [
+      [{ text: 'First part. Second part.', thought: true, thoughtSignature: 'sig_1' }],
+      [{ text: '', thought: true, thoughtSignature: 'sig_1' }],
+      [{ thought: true, redactedThinking: 'opaque_mid' }],
+      [
+        { text: 'First part. Second part.', thought: true, thoughtSignature: 'sig_1' },
+        { thought: true, redactedThinking: 'opaque_mid' },
+      ],
+      [
+        { text: 'First part. Second part.', thought: true, thoughtSignature: 'sig_1' },
+        { text: 'Third part.', thought: true, thoughtSignature: 'sig_2' },
+      ],
+    ];
+    for (const subset of subsets) {
+      const req = history([...subset, toolCall], conv);
+      expect(cache.restore(req, anthropicModel).contents?.[1]?.parts).toEqual(fullExpected);
+    }
+
+    // Two-thinking-block turn preserving only one sibling block
+    const twoBlockCall = call('toolu_two', 'view_file', { path: '/two.ts' });
+    cache.record(body(conv), anthropicModel, [
+      { text: 'Block A', thought: true, thoughtSignature: 'sig_a' },
+      { text: 'Block B', thought: true, thoughtSignature: 'sig_b' },
+      twoBlockCall,
+    ]);
+    expect(
+      cache.restore(history([{ text: 'Block A', thought: true, thoughtSignature: 'sig_a' }, twoBlockCall], conv), anthropicModel)
+        .contents?.[1]?.parts,
+    ).toEqual([
+      { text: 'Block A', thought: true, thoughtSignature: 'sig_a' },
+      { text: 'Block B', thought: true, thoughtSignature: 'sig_b' },
+      twoBlockCall,
+    ]);
+
+    // (c) Genuinely distinct signature, extra unknown signature, or reversed order left untouched (same reference)
+    const untouchedCases: Record<string, unknown>[][] = [
+      [{ text: 'Unrelated', thought: true, thoughtSignature: 'sig_distinct' }],
+      [
+        { text: 'First part. Second part.', thought: true, thoughtSignature: 'sig_1' },
+        { text: 'Injected', thought: true, thoughtSignature: 'sig_distinct' },
+      ],
+      [
+        { text: 'Third part.', thought: true, thoughtSignature: 'sig_2' },
+        { text: 'First part. Second part.', thought: true, thoughtSignature: 'sig_1' },
+      ],
+    ];
+    for (const parts of untouchedCases) {
+      const req = history([...parts, toolCall], conv);
+      expect(cache.restore(req, anthropicModel)).toBe(req);
+    }
+
+    // (d) Intact byte-identical replay returns the exact same reference without duplication
+    const intactMulti = history(fullExpected, conv);
+    expect(cache.restore(intactMulti, anthropicModel)).toBe(intactMulti);
+  });
+
   it('never records or restores unsigned inline <think>, placeholder, or synthetic thought signatures', () => {
     const cache = new ReasoningReplayCache();
     const conv = { labels: { cascade_id: 'anth-unsigned' } };
