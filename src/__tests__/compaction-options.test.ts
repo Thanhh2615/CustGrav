@@ -296,10 +296,10 @@ describe('compaction provider options', () => {
     ['gemini-2.5-pro', 'none', { thinkingBudget: 128 }],
     ['gemini-3-pro-preview', 'none', { thinkingLevel: 'LOW' }],
     ['gemini-3-flash-preview', 'none', { thinkingLevel: 'MINIMAL' }],
-    ['gemini-3.8-flash', 'none', { thinkingLevel: 'LOW' }],
+    ['gemini-3.8-flash', 'none', { thinkingLevel: 'MINIMAL' }],
     ['gemini-3-pro-preview', 'medium', { thinkingLevel: 'HIGH' }],
     ['gemini-3.1-pro-preview', 'low', { thinkingLevel: 'LOW' }],
-    ['gemini-3.1-pro-preview', 'xhigh', { thinkingLevel: 'HIGH' }],
+    ['gemini-3.1-pro-preview', 'xhigh', { thinkingLevel: 'XHIGH' }],
   ] as const)('uses appropriate Google thinking options for %s/%s', (name, effort, expected) => {
     const config = model({
       externalModelName: name,

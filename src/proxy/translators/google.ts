@@ -33,6 +33,7 @@ interface GeminiCandidate {
   groundingMetadata?: unknown;
   citationMetadata?: unknown;
   urlContextMetadata?: unknown;
+  continuationToken?: unknown;
   [key: string]: unknown;
 }
 
@@ -131,6 +132,7 @@ export function mapGoogleChunkToGemini(chunk: unknown, _modelName: string): Reco
     ...(candidate.groundingMetadata !== undefined ? { groundingMetadata: candidate.groundingMetadata } : {}),
     ...(candidate.citationMetadata !== undefined ? { citationMetadata: candidate.citationMetadata } : {}),
     ...(candidate.urlContextMetadata !== undefined ? { urlContextMetadata: candidate.urlContextMetadata } : {}),
+    ...(candidate.continuationToken !== undefined ? { continuationToken: candidate.continuationToken } : {}),
   };
 
   // Check if there's actual content or metadata to emit

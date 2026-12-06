@@ -22,6 +22,7 @@ import * as modelIdentity from '../modelIdentity';
 import * as customRequest from '../proxy/customRequest';
 import type { ProxyStartOptions } from '../proxy';
 import { clearOfficialQuota, getOfficialQuota, recordOfficialQuota } from '../proxy/shared';
+import { mapGoogleChunkToGemini } from '../proxy/translators/google';
 
 vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
@@ -1228,5 +1229,167 @@ describe('bounded buffering and stream error/abort resilience', () => {
     expect(receivedHeaders[0]['keep-alive']).toBeUndefined();
     expect(receivedHeaders[0]['x-unexpected-header']).toBeUndefined();
     expect(receivedHeaders[0].cookie).toBeUndefined();
+  });
+});
+
+describe('Google Gemini continuationToken and string thinkingLevel forwarding (REQ-C3 / INV-06)', () => {
+  it('preserves candidate.continuationToken in mapGoogleChunkToGemini on populated, finish-only, and token-only chunks', () => {
+    const populated = mapGoogleChunkToGemini(
+      {
+        candidates: [
+          {
+            content: { role: 'model', parts: [{ text: 'Partial answer' }] },
+            index: 0,
+            continuationToken: 'cont-token-populated-1',
+            safetyRatings: [{ category: 'HARM_CATEGORY_HATE_SPEECH', probability: 'NEGLIGIBLE' }],
+          },
+        ],
+        modelVersion: 'gemini-4-neon',
+      },
+      'gemini-4-neon',
+    );
+    expect(populated).toEqual({
+      content: { role: 'model', parts: [{ text: 'Partial answer' }] },
+      finishReason: 'OTHER',
+      index: 0,
+      continuationToken: 'cont-token-populated-1',
+      safetyRatings: [{ category: 'HARM_CATEGORY_HATE_SPEECH', probability: 'NEGLIGIBLE' }],
+      modelVersion: 'gemini-4-neon',
+    });
+
+    const finishOnlyContinuation = mapGoogleChunkToGemini(
+      {
+        candidates: [
+          {
+            content: { role: 'model', parts: [] },
+            finishReason: 'CONTINUATION',
+            index: 0,
+            continuationToken: 'cont-token-finish-2',
+          },
+        ],
+        usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 8, totalTokenCount: 20 },
+      },
+      'gemini-4-neon',
+    );
+    expect(finishOnlyContinuation).toEqual({
+      content: { parts: [], role: 'model' },
+      finishReason: 'CONTINUATION',
+      index: 0,
+      continuationToken: 'cont-token-finish-2',
+      usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 8, totalTokenCount: 20 },
+    });
+
+    const finishOnlyWithoutContent = mapGoogleChunkToGemini(
+      {
+        candidates: [
+          {
+            finishReason: 'STOP',
+            index: 1,
+            continuationToken: 'cont-token-stop-3',
+          },
+        ],
+      },
+      'gemini-4-neon',
+    );
+    expect(finishOnlyWithoutContent).toEqual({
+      content: { parts: [], role: 'model' },
+      finishReason: 'STOP',
+      index: 1,
+      continuationToken: 'cont-token-stop-3',
+    });
+
+    const tokenOnly = mapGoogleChunkToGemini(
+      {
+        candidates: [{ continuationToken: 'cont-token-only-4' }],
+      },
+      'gemini-4-neon',
+    );
+    expect(tokenOnly).toEqual({
+      content: { parts: [], role: 'model' },
+      index: 0,
+      continuationToken: 'cont-token-only-4',
+    });
+
+    const withoutToken = mapGoogleChunkToGemini(
+      {
+        candidates: [{ content: { role: 'model', parts: [{ text: 'Plain' }] }, finishReason: 'STOP' }],
+      },
+      'gemini-4-neon',
+    );
+    expect(withoutToken).not.toBeNull();
+    expect(withoutToken).not.toHaveProperty('continuationToken');
+  });
+
+  it('forwards string thinkingLevel and streams candidate.continuationToken through the desktop HTTP proxy', async () => {
+    const receivedBodies: Record<string, unknown>[] = [];
+    const upstream = await serve((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        receivedBodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write(
+          `data: ${JSON.stringify({
+            candidates: [
+              {
+                content: { role: 'model', parts: [{ text: 'Step one' }] },
+                index: 0,
+                continuationToken: 'wire-cont-1',
+              },
+            ],
+          })}\n\n`,
+        );
+        res.end(
+          `data: ${JSON.stringify({
+            candidates: [
+              {
+                content: { role: 'model', parts: [] },
+                finishReason: 'CONTINUATION',
+                index: 0,
+                continuationToken: 'wire-cont-2',
+              },
+            ],
+            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4, totalTokenCount: 14 },
+          })}\n\n`,
+        );
+      });
+    });
+
+    const modelName = 'models/google-gemini-4-neon-fixture';
+    const proxy = await fixture(upstream, false, undefined, undefined, [
+      {
+        name: modelName,
+        displayName: 'Gemini 4 Neon Fixture',
+        description: '',
+        provider: 'google',
+        apiFormat: 'google',
+        apiKey: 'local-fixture-key',
+        encrypted: true,
+        apiUrl: `${upstream}/v1beta`,
+        externalModelName: 'gemini-4-neon',
+        reasoningEffort: 'xhigh',
+        maxRetries: 0,
+      },
+    ]);
+
+    const response = await post(
+      `${proxy.url}/v1beta/${modelName}:streamGenerateContent?alt=sse`,
+      JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'Continue analysis.' }] }] }),
+      false,
+    );
+    expect(response.status).toBe(200);
+    expect(receivedBodies).toHaveLength(1);
+    const generationConfig = receivedBodies[0].generationConfig;
+    expect(generationConfig).toEqual({ thinkingConfig: { thinkingLevel: 'XHIGH' } });
+
+    const events = response.body
+      .toString('utf8')
+      .split('\n')
+      .filter((line) => line.startsWith('data: '))
+      .map((line) => JSON.parse(line.slice(6)));
+    expect(events).toHaveLength(2);
+    expect(events[0].candidates[0].continuationToken).toBe('wire-cont-1');
+    expect(events[1].candidates[0].finishReason).toBe('CONTINUATION');
+    expect(events[1].candidates[0].continuationToken).toBe('wire-cont-2');
   });
 });

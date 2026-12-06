@@ -303,6 +303,27 @@ function applyAnthropicEffort(
   downgradeAnthropicToolChoiceForThinking(result);
 }
 
+type GoogleThinkingLevel = 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH' | 'MAX';
+
+const GEMINI_3_MINIMAL_LEVEL_PATTERN =
+  /(?:^|\/)gemini-(?:3-flash|3[.-]1-flash-lite|3[.-]5-flash|3[.-]6-flash|3[.-]8-flash)(?:-|$)/;
+const GEMINI_3_EXTENDED_LEVEL_PATTERN = /(?:^|\/)gemini-3[.-]1-pro(?:-|$)/;
+const GEMINI_3_PRO_PATTERN = /(?:^|\/)gemini-3-pro(?:-|$)/;
+
+// INV-06: Always emit string ThinkingLevel enum names on JSON wire because
+// generativelanguage.v1main swaps XHIGH=6/MAX=7 vs aiplatform.master (MAX=6/XHIGH=7).
+function resolveGoogleThinkingLevel(name: string, majorVersion: number, effort: AnyEffort): GoogleThinkingLevel {
+  const isGemini4 = majorVersion === 4;
+  const supportsExtended = isGemini4 || GEMINI_3_EXTENDED_LEVEL_PATTERN.test(name);
+  if (effort === 'max' || effort === 'ultra') return supportsExtended ? 'MAX' : 'HIGH';
+  if (effort === 'xhigh') return supportsExtended ? 'XHIGH' : 'HIGH';
+  if (effort === 'high') return 'HIGH';
+  if (effort === 'medium') return GEMINI_3_PRO_PATTERN.test(name) ? 'HIGH' : 'MEDIUM';
+  const supportsMinimal = isGemini4 || GEMINI_3_MINIMAL_LEVEL_PATTERN.test(name);
+  if (supportsMinimal && (effort === 'none' || effort === 'minimal')) return 'MINIMAL';
+  return 'LOW';
+}
+
 function applyGoogleEffort(
   result: Record<string, unknown>,
   model: CustomModel,
@@ -323,21 +344,14 @@ function applyGoogleEffort(
     return;
   }
 
-  const name = (model.externalModelName || model.name).replace(/^models\//, '').toLowerCase();
+  const name = ((model.externalModelName || '').trim() || (model.name || '').trim())
+    .replace(/^models\//i, '')
+    .toLowerCase();
   const version = name.match(/(?:^|\/)gemini-(\d+)(?:[.-]|$)/);
   if (version && Number(version[1]) >= 3) {
-    const minimal = /(?:^|\/)gemini-(?:3-flash|3\.1-flash-lite|3\.5-flash-lite|3\.6-flash)(?:-|$)/.test(name);
-    const level =
-      effort === 'high' || effort === 'xhigh' || effort === 'max' || effort === 'ultra'
-        ? 'HIGH'
-        : effort === 'medium'
-          ? 'MEDIUM'
-          : minimal && (effort === 'none' || effort === 'minimal')
-            ? 'MINIMAL'
-            : 'LOW';
     generation.thinkingConfig = {
       ...(includeThoughts !== undefined ? { includeThoughts } : {}),
-      thinkingLevel: /(?:^|\/)gemini-3-pro(?:-|$)/.test(name) && level === 'MEDIUM' ? 'HIGH' : level,
+      thinkingLevel: resolveGoogleThinkingLevel(name, Number(version[1]), effort),
     };
   } else {
     const budget = effort === 'none' && /(?:^|\/)gemini-2\.5-pro(?:-|$)/.test(name) ? 128 : EFFORT_BUDGETS[effort];

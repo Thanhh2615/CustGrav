@@ -26,6 +26,8 @@ import * as googleForwarder from '../proxy/googleForwarder';
 import { runCustomModelRequest } from '../proxy/customRequest';
 import { stopCleanupInterval } from '../proxy/shared';
 import { allocateModelIdentities, IdentityModel } from '../modelIdentity';
+import { applyRequestOptions } from '../proxy/requestOptions';
+import type { CustomModel } from '../proxy';
 
 const identityDirectories: string[] = [];
 afterAll(() => {
@@ -1623,5 +1625,156 @@ describe('supportsPdf propagation and Standalone 2.38.0 ModelDetails flags 42 & 
     expect(gemini).not.toHaveProperty('supportsAdaptiveThinking');
     expect(gemini).not.toHaveProperty('supportsMidConversationDeveloperInstructions');
     assertValidFetchAvailableModelsProtoJson(cloud);
+  });
+});
+
+describe('Google Gemini 3.5/3.8/3.1-Pro/4 string thinkingLevel wire mapping (REQ-C3 / INV-06)', () => {
+  const VALID_WIRE_LEVELS = new Set(['MINIMAL', 'LOW', 'MEDIUM', 'HIGH', 'XHIGH', 'MAX']);
+  type Effort = NonNullable<CustomModel['reasoningEffort']>;
+
+  function isRecord(value: unknown): value is Record<string, unknown> {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  function makeGoogleModel(overrides: Partial<CustomModel> = {}): CustomModel {
+    return {
+      name: 'models/google-c3-fixture',
+      displayName: 'Google C3 Fixture',
+      description: '',
+      provider: 'google',
+      apiFormat: 'google',
+      apiUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      apiKey: '',
+      externalModelName: 'gemini-3.5-flash',
+      ...overrides,
+    };
+  }
+
+  function resolveThinkingConfig(
+    externalModelName: string,
+    reasoningEffort: Effort,
+    payload: Record<string, unknown> = {},
+  ): Record<string, unknown> {
+    const result = applyRequestOptions(payload, makeGoogleModel({ externalModelName, reasoningEffort }), 'google', false);
+    const generation = isRecord(result.generationConfig) ? result.generationConfig : undefined;
+    const thinking = generation && isRecord(generation.thinkingConfig) ? generation.thinkingConfig : undefined;
+    expect(thinking, `${externalModelName}/${reasoningEffort} thinkingConfig`).toBeDefined();
+    return thinking ?? {};
+  }
+
+  it.each([
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.5-flash-preview',
+    'google/gemini-3.5-flash',
+    'models/gemini-3.5-flash',
+    'gemini-3.8-flash',
+    'gemini-3.8-flash-preview',
+    'google/gemini-3.8-flash',
+  ])('emits string MINIMAL..HIGH levels (clamping xhigh/max/ultra to HIGH) for %s', (modelName) => {
+    const expectedByEffort: ReadonlyArray<readonly [Effort, string]> = [
+      ['none', 'MINIMAL'],
+      ['minimal', 'MINIMAL'],
+      ['low', 'LOW'],
+      ['medium', 'MEDIUM'],
+      ['high', 'HIGH'],
+      ['xhigh', 'HIGH'],
+      ['max', 'HIGH'],
+      ['ultra', 'HIGH'],
+    ];
+    for (const [effort, expected] of expectedByEffort) {
+      const thinking = resolveThinkingConfig(modelName, effort);
+      expect(typeof thinking.thinkingLevel, `${modelName}/${effort} must be string`).toBe('string');
+      expect(VALID_WIRE_LEVELS.has(String(thinking.thinkingLevel))).toBe(true);
+      expect(thinking.thinkingLevel, `${modelName}/${effort}`).toBe(expected);
+    }
+  });
+
+  it.each([
+    'gemini-3.1-pro',
+    'gemini-3.1-pro-preview',
+    'google/gemini-3.1-pro',
+    'models/gemini-3.1-pro',
+    'gemini-3-1-pro',
+  ])('emits string LOW..MAX including XHIGH and MAX (never numeric IDs) for %s', (modelName) => {
+    const expectedByEffort: ReadonlyArray<readonly [Effort, string]> = [
+      ['none', 'LOW'],
+      ['minimal', 'LOW'],
+      ['low', 'LOW'],
+      ['medium', 'MEDIUM'],
+      ['high', 'HIGH'],
+      ['xhigh', 'XHIGH'],
+      ['max', 'MAX'],
+      ['ultra', 'MAX'],
+    ];
+    for (const [effort, expected] of expectedByEffort) {
+      const thinking = resolveThinkingConfig(modelName, effort);
+      expect(typeof thinking.thinkingLevel, `${modelName}/${effort} must be string`).toBe('string');
+      expect(typeof thinking.thinkingLevel).not.toBe('number');
+      expect(VALID_WIRE_LEVELS.has(String(thinking.thinkingLevel))).toBe(true);
+      expect(thinking.thinkingLevel, `${modelName}/${effort}`).toBe(expected);
+    }
+  });
+
+  it.each([
+    'gemini-4-neon',
+    'gemini-4-carbon',
+    'gemini-4-argon',
+    'gemini-4-hydrogen',
+    'google/gemini-4-neon',
+    'publishers/google/models/gemini-4-hydrogen',
+    'models/gemini-4-carbon',
+    'gemini-4.0-pro',
+  ])('emits string MINIMAL..MAX including XHIGH and MAX and preserves includeThoughts for %s', (modelName) => {
+    const expectedByEffort: ReadonlyArray<readonly [Effort, string]> = [
+      ['none', 'MINIMAL'],
+      ['minimal', 'MINIMAL'],
+      ['low', 'LOW'],
+      ['medium', 'MEDIUM'],
+      ['high', 'HIGH'],
+      ['xhigh', 'XHIGH'],
+      ['max', 'MAX'],
+      ['ultra', 'MAX'],
+    ];
+    for (const [effort, expected] of expectedByEffort) {
+      const thinking = resolveThinkingConfig(modelName, effort, {
+        generationConfig: { thinkingConfig: { includeThoughts: true } },
+      });
+      expect(typeof thinking.thinkingLevel, `${modelName}/${effort} must be string`).toBe('string');
+      expect(VALID_WIRE_LEVELS.has(String(thinking.thinkingLevel))).toBe(true);
+      expect(thinking).toEqual({ includeThoughts: true, thinkingLevel: expected });
+    }
+  });
+
+  it('preserves Gemini 2.5 thinkingBudget, Gemini 3 Pro/Flash legacy mappings, and conservative unknown 3.x fallback', () => {
+    expect(resolveThinkingConfig('gemini-3-pro-preview', 'none')).toEqual({ thinkingLevel: 'LOW' });
+    expect(resolveThinkingConfig('gemini-3-pro-preview', 'medium')).toEqual({ thinkingLevel: 'HIGH' });
+    expect(resolveThinkingConfig('gemini-3-pro-preview', 'xhigh')).toEqual({ thinkingLevel: 'HIGH' });
+    expect(resolveThinkingConfig('gemini-3-flash-preview', 'none')).toEqual({ thinkingLevel: 'MINIMAL' });
+    expect(resolveThinkingConfig('gemini-3.1-flash-lite', 'minimal')).toEqual({ thinkingLevel: 'MINIMAL' });
+    expect(resolveThinkingConfig('gemini-3.6-flash', 'none')).toEqual({ thinkingLevel: 'MINIMAL' });
+    expect(resolveThinkingConfig('gemini-3.9-flash', 'none')).toEqual({ thinkingLevel: 'LOW' });
+    expect(resolveThinkingConfig('gemini-3.9-flash', 'xhigh')).toEqual({ thinkingLevel: 'HIGH' });
+    expect(resolveThinkingConfig('gemini-2.5-flash', 'none')).toEqual({ thinkingBudget: 0 });
+    expect(resolveThinkingConfig('gemini-2.5-pro', 'none')).toEqual({ thinkingBudget: 128 });
+  });
+
+  it('falls back to model.name when externalModelName is whitespace and preserves explicit compaction string levels', () => {
+    const fallbackResult = applyRequestOptions(
+      {},
+      makeGoogleModel({ name: 'MODELS/gemini-4-neon', externalModelName: '   ', reasoningEffort: 'max' }),
+      'google',
+      false,
+    );
+    expect(fallbackResult).toEqual({ generationConfig: { thinkingConfig: { thinkingLevel: 'MAX' } } });
+
+    const compactionResult = applyRequestOptions(
+      {},
+      makeGoogleModel({ externalModelName: 'gemini-3.5-flash', thinkingBudget: 16384 }),
+      'google',
+      false,
+      'none',
+    );
+    expect(compactionResult).toEqual({ generationConfig: { thinkingConfig: { thinkingLevel: 'MINIMAL' } } });
   });
 });
