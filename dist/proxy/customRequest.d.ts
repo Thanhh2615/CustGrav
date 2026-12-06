@@ -46,7 +46,6 @@ export declare function resetCircuitBreakers(): {
 };
 export declare function stopCustomRequests(): void;
 export declare function buildFallbackChain(primary: CustomModel, allModels: CustomModel[]): CustomModel[];
-/** The sole retry/fallback owner; nothing is retried after any model output was received. */
 export declare function resolveAttemptTimeoutMs(model: CustomModel, isThinking: boolean): number;
 export declare function isThinkingRequestModel(model: CustomModel, capabilities?: import("./modelUtils").ModelCapabilities): boolean;
 export declare function runCustomModelRequest(res: http.ServerResponse, primary: CustomModel, originalBody: GeminiBody, isStream: boolean, allModels: CustomModel[], cloudEnvelope?: boolean, kind?: 'request' | 'generation-test' | 'tool-test', preparedSubagent?: PreparedSubagentRequestInput): Promise<void>;

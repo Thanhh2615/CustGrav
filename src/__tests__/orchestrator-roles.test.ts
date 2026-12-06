@@ -8,6 +8,9 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { mergeAICodeOrchestratorRoles, mergeOrchestratorModelRoles } from '../proxy/modelCatalog';
 import * as modelCatalog from '../proxy/modelCatalog';
+import * as protobufCodec from '../proxy/protobufCodec';
+import * as catalogInjector from '../proxy/catalogInjector';
+import * as googleForwarder from '../proxy/googleForwarder';
 import * as modelCache from '../proxy/modelCache';
 import * as thoughtSignatureSanitizer from '../proxy/thoughtSignatureSanitizer';
 import * as modelUtils from '../proxy/modelUtils';
@@ -98,6 +101,9 @@ async function proxyFixture(
     './proxy/modelCache': modelCache,
     './proxy/modelUtils': modelUtils,
     './proxy/modelCatalog': modelCatalog,
+    './proxy/protobufCodec': protobufCodec,
+    './proxy/catalogInjector': catalogInjector,
+    './proxy/googleForwarder': googleForwarder,
     './proxy/thoughtSignatureSanitizer': thoughtSignatureSanitizer,
     './modelIdentity': modelIdentity,
     './proxy/subagentRouting': subagentRoutingModule,

@@ -10,6 +10,9 @@ import ts from 'typescript';
 import type { ProxyStartOptions } from '../proxy';
 import * as loopbackSecurity from '../proxy/loopbackSecurity';
 import * as listener from '../proxy/listen';
+import * as protobufCodec from '../proxy/protobufCodec';
+import * as catalogInjector from '../proxy/catalogInjector';
+import * as googleForwarder from '../proxy/googleForwarder';
 
 // Run the production listener and shutdown code with real sockets. The model
 // transports are unused: these fixtures simulate a native stream or partial body.
@@ -27,6 +30,9 @@ const dependencies: Record<string, unknown> = {
   './proxy/modelCache': {},
   './proxy/cloudCodeRouting': {},
   './proxy/modelCatalog': {},
+  './proxy/protobufCodec': protobufCodec,
+  './proxy/catalogInjector': catalogInjector,
+  './proxy/googleForwarder': googleForwarder,
   './modelIdentity': {},
   './proxy/subagentModels': {},
   './proxy/googlePoolFailover': googlePoolFailover,

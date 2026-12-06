@@ -45,11 +45,7 @@ exports.isThinkingRequestModel = isThinkingRequestModel;
 exports.runCustomModelRequest = runCustomModelRequest;
 const http = __importStar(require("http"));
 const https = __importStar(require("https"));
-const zlib = __importStar(require("zlib"));
-const stream_1 = require("stream");
-const promises_1 = require("stream/promises");
 const crypto_1 = require("crypto");
-const string_decoder_1 = require("string_decoder");
 const providers_1 = require("../providers");
 const googleAccounts_1 = require("../googleAccounts");
 const googlePoolPolicy_1 = require("../googlePoolPolicy");
@@ -61,7 +57,6 @@ const requestOptions_1 = require("./requestOptions");
 const shared_1 = require("./shared");
 const thoughtSignatureSanitizer_1 = require("./thoughtSignatureSanitizer");
 const utils_1 = require("./translators/utils");
-const openaiResponses_1 = require("./translators/openaiResponses");
 const artifactMetadata_1 = require("./artifactMetadata");
 const images_1 = require("./translators/images");
 const modelUtils_1 = require("./modelUtils");
@@ -69,7 +64,8 @@ const subagentRouting_1 = require("./subagentRouting");
 const subagentModels_1 = require("./subagentModels");
 const googlePoolFailover_1 = require("./googlePoolFailover");
 const reasoningReplay_1 = require("./reasoningReplay");
-const usageMetadata_1 = require("./usageMetadata");
+const toolValidation_1 = require("./toolValidation");
+const streamPipeline_1 = require("./streamPipeline");
 const circuits = new circuitBreaker_1.CircuitBreaker();
 const proxyStartedAt = Date.now();
 const controllers = new Set();
@@ -390,6 +386,9 @@ function shouldTripCircuit(error) {
 function asUpstreamError(error) {
     if (error instanceof subagentRouting_1.SubagentRoutingError)
         return new UpstreamError(error.message, error.status, false, 0, false);
+    if (error instanceof toolValidation_1.ToolArgumentValidationError) {
+        return new UpstreamError(error.message, error.status, error.retryable, error.retryAfter, error.mayFallback);
+    }
     if (error instanceof googleAccounts_1.GoogleAccountError)
         return new UpstreamError(error.message, error.status, false);
     return error instanceof UpstreamError ? error : new UpstreamError('Upstream connection failed.');
@@ -399,124 +398,10 @@ function clearRequestState(key) {
     shared_1.modelToolCallIds.delete(key);
     for (const timestamps of Object.values(shared_1.stateTimestamps))
         timestamps.delete(key);
-    lastDeltaToolIndex.delete(key);
+    (0, toolValidation_1.clearDeltaToolIndex)(key);
 }
 function envelope(value, cloud) {
     return cloud ? { response: value, traceId: '', metadata: {} } : value;
-}
-function validateToolArguments(value) {
-    let parsed = value;
-    try {
-        if (typeof value === 'string')
-            parsed = JSON.parse(value.trim() || '{}');
-    }
-    catch {
-        throw new UpstreamError('Upstream returned incomplete tool arguments.', 502, false, 0, false);
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
-        throw new UpstreamError('Upstream returned invalid tool arguments.', 502, false, 0, false);
-}
-const lastDeltaToolIndex = new Map();
-function nextDeltaToolIndex(toolCalls) {
-    const indexes = Object.keys(toolCalls)
-        .map(Number)
-        .filter((index) => Number.isFinite(index));
-    return indexes.length > 0 ? Math.max(...indexes) + 1 : 0;
-}
-/**
- * Mirror openai.ts `resolveDeltaToolIndex` so final argument validation keys
- * fragments exactly like the translator, including deltas without an index.
- */
-function resolveOpenAIDeltaToolIndex(stateKey, pending, tool, batchSize) {
-    if (typeof tool.index === 'number' && Number.isFinite(tool.index))
-        return tool.index;
-    if (typeof tool.id === 'string' && tool.id) {
-        const existing = Object.keys(pending).find((key) => pending[Number(key)]?.id === tool.id);
-        return existing !== undefined ? Number(existing) : nextDeltaToolIndex(pending);
-    }
-    const last = lastDeltaToolIndex.get(stateKey);
-    if (typeof tool.function?.name === 'string' && tool.function.name && last !== undefined) {
-        const previous = pending[last]?.arguments?.trim() || '';
-        if (batchSize > 1 || (previous.startsWith('{') && previous.endsWith('}')))
-            return nextDeltaToolIndex(pending);
-    }
-    return last ?? 0;
-}
-function collectEncryptedReasoningItems(output) {
-    if (!Array.isArray(output))
-        return undefined;
-    const items = [];
-    for (const value of output) {
-        if (!value || typeof value !== 'object' || Array.isArray(value))
-            continue;
-        const item = value;
-        if (item.type !== 'reasoning' || typeof item.encrypted_content !== 'string' || !item.encrypted_content)
-            continue;
-        items.push({
-            type: 'reasoning',
-            ...(typeof item.id === 'string' && item.id ? { id: item.id } : {}),
-            encrypted_content: item.encrypted_content,
-            ...(Array.isArray(item.summary) ? { summary: item.summary } : {}),
-        });
-    }
-    return items.length ? items : undefined;
-}
-function decompressBoundedBuffer(bytes, encodingHeader) {
-    const encoding = (Array.isArray(encodingHeader) ? encodingHeader[0] : encodingHeader || 'identity')
-        .split(',')
-        .map((entry) => entry.trim().toLowerCase())
-        .filter(Boolean);
-    let current = bytes;
-    for (const enc of [...encoding].reverse()) {
-        if (enc === 'identity')
-            continue;
-        if (enc === 'gzip' || enc === 'x-gzip')
-            current = zlib.gunzipSync(current, { maxOutputLength: 64 * 1024 });
-        else if (enc === 'deflate')
-            current = zlib.inflateSync(current, { maxOutputLength: 64 * 1024 });
-        else if (enc === 'br')
-            current = zlib.brotliDecompressSync(current, { maxOutputLength: 64 * 1024 });
-    }
-    return current;
-}
-function openDecodedStream(upstream) {
-    const encoding = String(upstream.headers['content-encoding'] || '');
-    const values = encoding
-        .split(',')
-        .map((entry) => entry.trim().toLowerCase())
-        .filter(Boolean)
-        .reverse();
-    if (values.length > 4)
-        throw new UpstreamError('Upstream returned too many content encodings.', 502, false);
-    const transforms = values.flatMap((entry) => {
-        if (entry === 'identity')
-            return [];
-        if (entry === 'gzip' || entry === 'x-gzip')
-            return [zlib.createGunzip()];
-        if (entry === 'deflate')
-            return [zlib.createInflate()];
-        if (entry === 'br')
-            return [zlib.createBrotliDecompress()];
-        throw new UpstreamError('Unsupported upstream content encoding.', 502, false);
-    });
-    if (!transforms.length) {
-        return { stream: upstream, finish: async () => { } };
-    }
-    const decoded = new stream_1.PassThrough();
-    let pipelineError;
-    const done = (0, promises_1.pipeline)(upstream, ...transforms, decoded).catch((error) => {
-        pipelineError = error;
-        if (!decoded.destroyed)
-            decoded.destroy(error);
-    });
-    return {
-        stream: decoded,
-        finish: async () => {
-            await done;
-            if (pipelineError)
-                throw pipelineError;
-        },
-    };
 }
 /** Read only a bounded error body for classification; never expose or persist its contents. */
 async function boundedErrorBody(upstream) {
@@ -544,7 +429,7 @@ async function boundedErrorBody(upstream) {
     }
     let raw = Buffer.concat(chunks);
     try {
-        raw = decompressBoundedBuffer(raw, upstream.headers['content-encoding']);
+        raw = (0, streamPipeline_1.decompressBoundedBuffer)(raw, upstream.headers['content-encoding']);
     }
     catch {
         // Fall back to raw bytes when error response is truncated/corrupt compressed data.
@@ -735,68 +620,6 @@ function delay(ms, signal) {
         signal.addEventListener('abort', abort, { once: true });
     });
 }
-function waitForDrain(res, signal) {
-    if (signal.aborted || res.destroyed || res.writableEnded)
-        return Promise.reject(new Error('Cancelled'));
-    if (!res.writableNeedDrain)
-        return Promise.resolve();
-    return new Promise((resolve, reject) => {
-        const cleanup = () => {
-            res.removeListener('drain', drain);
-            res.removeListener('close', closed);
-            res.removeListener('error', closed);
-            signal.removeEventListener('abort', closed);
-        };
-        const drain = () => {
-            cleanup();
-            resolve();
-        };
-        const closed = () => {
-            cleanup();
-            reject(new Error('Cancelled'));
-        };
-        res.once('drain', drain);
-        res.once('close', closed);
-        res.once('error', closed);
-        signal.addEventListener('abort', closed, { once: true });
-    });
-}
-class SseLineSplitter {
-    constructor() {
-        this.pending = '';
-        this.sawFirstChar = false;
-    }
-    *push(chunkText, final = false) {
-        let text = chunkText;
-        if (!this.sawFirstChar && text.length > 0) {
-            this.sawFirstChar = true;
-            text = text.replace(/^\uFEFF/, '');
-        }
-        this.pending += text;
-        let start = 0;
-        for (let i = 0; i < this.pending.length; i++) {
-            const ch = this.pending[i];
-            if (ch !== '\r' && ch !== '\n')
-                continue;
-            if (ch === '\r' && i + 1 === this.pending.length && !final)
-                break;
-            const step = ch === '\r' && this.pending[i + 1] === '\n' ? 2 : 1;
-            yield this.pending.slice(start, i);
-            start = i + step;
-            i = start - 1;
-        }
-        this.pending = this.pending.slice(start);
-        if (final && this.pending.length > 0) {
-            const last = this.pending;
-            this.pending = '';
-            yield last;
-            yield '';
-        }
-    }
-    pendingLength() {
-        return this.pending.length;
-    }
-}
 function buildFallbackChain(primary, allModels) {
     const names = new Set([primary.name]);
     const chain = [primary];
@@ -809,16 +632,6 @@ function buildFallbackChain(primary, allModels) {
     }
     return chain;
 }
-const TERMINAL_EXPLICIT_FINISH_REASONS = new Set([
-    'SAFETY',
-    'RECITATION',
-    'BLOCKLIST',
-    'PROHIBITED_CONTENT',
-    'SPII',
-    'MAX_TOKENS',
-    'MALFORMED_FUNCTION_CALL',
-]);
-/** The sole retry/fallback owner; nothing is retried after any model output was received. */
 function resolveAttemptTimeoutMs(model, isThinking) {
     return model.timeout ?? (isThinking ? 300000 : 120000);
 }
@@ -1263,473 +1076,56 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         if (retriedWithoutPromptCacheKey) {
                             markCompatFieldUnsupported(promptCacheKeyOptOut, optOutKey);
                         }
-                        const decoded = openDecodedStream(upstream);
+                        const createUpstreamError = (message, errStatus, retryable, retryAfter, mayFallback) => new UpstreamError(message, errStatus, retryable, retryAfter, mayFallback);
+                        const decoded = (0, streamPipeline_1.openDecodedStream)(upstream, createUpstreamError);
                         const responseContentType = String(upstream.headers['content-type'] || '')
                             .split(';')[0]
                             .trim()
                             .toLowerCase();
+                        const pipelineParams = {
+                            decoded,
+                            res,
+                            signal,
+                            format,
+                            model,
+                            effectiveModelName: effectiveModel.name,
+                            externalName,
+                            stateKey,
+                            isStream,
+                            cloudCode,
+                            cloudEnvelope,
+                            opencode,
+                            kind,
+                            status,
+                            headerLatencyMs,
+                            upstreamStartedAt,
+                            toolSchemas,
+                            artifactContext,
+                            routingContext: prepared.context,
+                            resolveSubagent,
+                            accountLease,
+                            diagnostic,
+                            envelope,
+                            writeCandidate,
+                            observeReplayCandidate: (candidate) => observeReplayCandidate(candidate, replayState),
+                            createUpstreamError,
+                            classifyUpstreamFailure,
+                            onUpstreamOutput: () => {
+                                upstreamOutput = true;
+                            },
+                            onFirstToken: (ttftMs) => {
+                                if (lastTtftMs === undefined)
+                                    lastTtftMs = ttftMs;
+                            },
+                            onReplayEncryptedItems: (items) => {
+                                replayEncryptedItems = items;
+                            },
+                        };
                         if (responseContentType === 'text/event-stream') {
-                            const decoder = new string_decoder_1.StringDecoder('utf8');
-                            const splitter = new SseLineSplitter();
-                            const streamTelemetry = (0, usageMetadata_1.createStreamTelemetry)(format, externalName);
-                            let dataLines = [];
-                            let eventType = '';
-                            let emitted = false;
-                            let finalReason = false;
-                            let terminal = false;
-                            let pendingTerminalCandidate = null;
-                            // Coalesced buffer when upstream returns SSE to a non-streaming caller (e.g. rawUrl + format:'google')
-                            const collectedParts = [];
-                            let collectedFinishReason;
-                            let collectedSafetyRatings;
-                            let collectedGrounding;
-                            let collectedCitation;
-                            let collectedUrlContext;
-                            let collectedUsageMetadata;
-                            let collectedPromptFeedback;
-                            let collectedModelVersion;
-                            let collectedIndex = 0;
-                            const collectMappedChunk = (mapped) => {
-                                if (typeof mapped.index === 'number')
-                                    collectedIndex = mapped.index;
-                                if (Array.isArray(mapped.safetyRatings))
-                                    collectedSafetyRatings = mapped.safetyRatings;
-                                if (mapped.groundingMetadata !== undefined)
-                                    collectedGrounding = mapped.groundingMetadata;
-                                if (mapped.citationMetadata !== undefined)
-                                    collectedCitation = mapped.citationMetadata;
-                                if (mapped.urlContextMetadata !== undefined)
-                                    collectedUrlContext = mapped.urlContextMetadata;
-                                if (mapped.usageMetadata && typeof mapped.usageMetadata === 'object') {
-                                    collectedUsageMetadata = mapped.usageMetadata;
-                                }
-                                if (mapped.promptFeedback !== undefined)
-                                    collectedPromptFeedback = mapped.promptFeedback;
-                                if (typeof mapped.modelVersion === 'string')
-                                    collectedModelVersion = mapped.modelVersion;
-                                if (typeof mapped.finishReason === 'string' && mapped.finishReason !== 'OTHER') {
-                                    collectedFinishReason = mapped.finishReason;
-                                }
-                                const parts = mapped.content?.parts;
-                                if (Array.isArray(parts)) {
-                                    for (const part of parts) {
-                                        if (!part || typeof part !== 'object')
-                                            continue;
-                                        const prev = collectedParts[collectedParts.length - 1];
-                                        const canCoalesceText = prev &&
-                                            typeof prev.text === 'string' &&
-                                            typeof part.text === 'string' &&
-                                            Boolean(prev.thought) === Boolean(part.thought) &&
-                                            !prev.thoughtSignature &&
-                                            !part.thoughtSignature &&
-                                            !prev.functionCall &&
-                                            !part.functionCall &&
-                                            !prev.inlineData &&
-                                            !part.inlineData;
-                                        if (canCoalesceText) {
-                                            prev.text = `${prev.text}${part.text}`;
-                                        }
-                                        else {
-                                            collectedParts.push({ ...part });
-                                        }
-                                    }
-                                }
-                            };
-                            const mergeTelemetryMeta = (meta) => {
-                                const snap = streamTelemetry.snapshot();
-                                return {
-                                    ...meta,
-                                    ...(snap.usageMetadata ? { usageMetadata: snap.usageMetadata } : {}),
-                                    ...(snap.modelVersion ? { modelVersion: snap.modelVersion } : {}),
-                                };
-                            };
-                            const flushPendingTerminal = () => {
-                                if (!pendingTerminalCandidate)
-                                    return;
-                                const held = pendingTerminalCandidate;
-                                pendingTerminalCandidate = null;
-                                const merged = mergeTelemetryMeta(held.outerMeta);
-                                if (isStream)
-                                    writeCandidate(held.mapped, merged);
-                                else
-                                    collectMappedChunk({ ...held.mapped, ...merged });
-                            };
-                            const event = () => {
-                                const data = dataLines.join('\n');
-                                const currentEventType = eventType;
-                                dataLines = [];
-                                eventType = '';
-                                if (!data)
-                                    return;
-                                let chunk;
-                                if (data.trim() === '[DONE]') {
-                                    terminal = true;
-                                    flushPendingTerminal();
-                                    // Some compatible endpoints omit finish_reason. Flush remaining
-                                    // text/tools through validation, but never replay a finalized context.
-                                    if (format !== 'openai' || !shared_1.activeStreamContexts.has(stateKey))
-                                        return;
-                                    chunk = { choices: [{ delta: {}, finish_reason: 'stop' }] };
-                                }
-                                else {
-                                    try {
-                                        chunk = JSON.parse(data);
-                                    }
-                                    catch {
-                                        throw new UpstreamError('Upstream sent malformed SSE JSON.');
-                                    }
-                                }
-                                if (currentEventType === 'error' || chunk.error || chunk.type === 'error') {
-                                    throw classifyUpstreamFailure(200, chunk, {
-                                        cloudCode,
-                                        opencode,
-                                        retryAfterMs: 0,
-                                        fromStreamOrInline: true,
-                                    });
-                                }
-                                if (chunk.type === 'response.failed') {
-                                    throw classifyUpstreamFailure(200, chunk.response ?? chunk, {
-                                        cloudCode,
-                                        opencode,
-                                        retryAfterMs: 0,
-                                        fromStreamOrInline: true,
-                                    });
-                                }
-                                if (format === 'openai-responses' && chunk.response) {
-                                    if (chunk.type === 'response.completed' || chunk.type === 'response.incomplete') {
-                                        const encryptedItems = collectEncryptedReasoningItems(chunk.response.output);
-                                        if (encryptedItems)
-                                            replayEncryptedItems = encryptedItems;
-                                    }
-                                }
-                                if (cloudCode && chunk.response)
-                                    chunk = chunk.response;
-                                diagnostic.observe(chunk, format);
-                                streamTelemetry.observe(chunk);
-                                const delta = chunk.choices?.[0]?.delta;
-                                const openaiDeltaToolFragments = [];
-                                if (format === 'openai' && Array.isArray(delta?.tool_calls)) {
-                                    const livePending = shared_1.activeStreamContexts.get(stateKey)?.toolCalls || {};
-                                    const simulatedPending = {};
-                                    for (const [key, value] of Object.entries(livePending)) {
-                                        simulatedPending[key] = { ...value };
-                                    }
-                                    const batch = delta.tool_calls;
-                                    for (const tool of batch) {
-                                        const index = resolveOpenAIDeltaToolIndex(stateKey, simulatedPending, tool, batch.length);
-                                        lastDeltaToolIndex.set(stateKey, index);
-                                        const existing = simulatedPending[index] || { id: '', name: '', arguments: '' };
-                                        if (typeof tool.id === 'string' && tool.id)
-                                            existing.id = tool.id;
-                                        if (typeof tool.function?.name === 'string' && tool.function.name)
-                                            existing.name += tool.function.name;
-                                        const argFragment = typeof tool.function?.arguments === 'string' ? tool.function.arguments : '';
-                                        if (argFragment)
-                                            existing.arguments += argFragment;
-                                        simulatedPending[index] = existing;
-                                        openaiDeltaToolFragments.push({
-                                            index,
-                                            arguments: argFragment,
-                                        });
-                                    }
-                                }
-                                if (delta?.content ||
-                                    delta?.reasoning_content ||
-                                    delta?.reasoning ||
-                                    delta?.tool_calls?.length ||
-                                    chunk.content_block?.type === 'tool_use' ||
-                                    chunk.delta?.text ||
-                                    chunk.delta?.thinking ||
-                                    chunk.delta?.partial_json ||
-                                    chunk.candidates?.[0]?.content?.parts?.length ||
-                                    chunk.type === 'response.output_text.delta' ||
-                                    chunk.type === 'response.refusal.delta' ||
-                                    chunk.type === 'response.reasoning_text.delta' ||
-                                    chunk.type === 'response.reasoning_summary_text.delta' ||
-                                    chunk.type === 'response.function_call_arguments.delta' ||
-                                    chunk.type === 'response.output_item.done') {
-                                    upstreamOutput = true;
-                                    if (lastTtftMs === undefined)
-                                        lastTtftMs = Math.max(0, Date.now() - upstreamStartedAt);
-                                }
-                                if (chunk.type === 'message_stop' ||
-                                    chunk.choices?.[0]?.finish_reason ||
-                                    chunk.candidates?.[0]?.finishReason ||
-                                    chunk.type === 'response.completed' ||
-                                    chunk.type === 'response.incomplete')
-                                    terminal = true;
-                                {
-                                    const pending = shared_1.activeStreamContexts.get(stateKey)?.toolCalls || {};
-                                    const hasPendingTools = Object.keys(pending).length > 0;
-                                    const isResponsesItemDone = format === 'openai-responses' &&
-                                        chunk.type === 'response.output_item.done' &&
-                                        chunk.item?.type === 'function_call';
-                                    const isResponsesTerminal = format === 'openai-responses' &&
-                                        (chunk.type === 'response.completed' || chunk.type === 'response.incomplete');
-                                    if (isResponsesItemDone) {
-                                        validateToolArguments((0, openaiResponses_1.resolveResponsesItemDoneArguments)(pending, chunk));
-                                    }
-                                    const shouldValidateTools = (chunk.type === 'message_delta' && chunk.delta?.stop_reason === 'tool_use') ||
-                                        (format === 'anthropic' &&
-                                            hasPendingTools &&
-                                            (chunk.type === 'message_delta' || chunk.type === 'message_stop')) ||
-                                        (isResponsesTerminal && hasPendingTools) ||
-                                        chunk.choices?.[0]?.finish_reason;
-                                    if (shouldValidateTools) {
-                                        // Validate a copy including this event before the translator appends
-                                        // its fragments and consumes the state. Never append to live state twice.
-                                        const completedTools = new Map(Object.entries(pending).map(([index, tool]) => [index, tool.arguments]));
-                                        for (const fragment of openaiDeltaToolFragments) {
-                                            const index = String(fragment.index);
-                                            completedTools.set(index, (completedTools.get(index) || '') + fragment.arguments);
-                                        }
-                                        for (const args of completedTools.values())
-                                            validateToolArguments(args);
-                                    }
-                                    if (isResponsesTerminal && Array.isArray(chunk.response?.output)) {
-                                        for (const item of chunk.response.output) {
-                                            if (item?.type === 'function_call' &&
-                                                item.arguments !== undefined &&
-                                                item.arguments !== '') {
-                                                validateToolArguments(item.arguments);
-                                            }
-                                        }
-                                    }
-                                }
-                                const outerMeta = {};
-                                for (const key of ['usageMetadata', 'promptFeedback', 'modelVersion']) {
-                                    if (chunk[key] !== undefined)
-                                        outerMeta[key] = chunk[key];
-                                }
-                                const mapped = registry.translateStreamChunk(model.provider, chunk, stateKey, format, stateKey, toolSchemas, artifactContext);
-                                if (mapped) {
-                                    for (const key of ['usageMetadata', 'promptFeedback', 'modelVersion']) {
-                                        if (outerMeta[key] === undefined && mapped[key] !== undefined)
-                                            outerMeta[key] = mapped[key];
-                                    }
-                                    const hasParts = Boolean(mapped.content?.parts?.length);
-                                    const isExplicitNonStopFinish = typeof mapped.finishReason === 'string' &&
-                                        TERMINAL_EXPLICIT_FINISH_REASONS.has(mapped.finishReason);
-                                    if (hasParts || isExplicitNonStopFinish) {
-                                        emitted = true;
-                                        if (lastTtftMs === undefined)
-                                            lastTtftMs = Math.max(0, Date.now() - upstreamStartedAt);
-                                    }
-                                    const isTerminalChunk = Boolean(mapped.finishReason && mapped.finishReason !== 'OTHER');
-                                    if (isTerminalChunk)
-                                        finalReason = true;
-                                    const hasUsageNow = streamTelemetry.hasUsage() || outerMeta.usageMetadata !== undefined;
-                                    // A role-only or empty completion must not commit headers and prevent fallback.
-                                    if (emitted) {
-                                        if (isStream) {
-                                            if (pendingTerminalCandidate && !hasParts && !isTerminalChunk && hasUsageNow) {
-                                                Object.assign(pendingTerminalCandidate.outerMeta, outerMeta);
-                                                flushPendingTerminal();
-                                            }
-                                            else if (isTerminalChunk) {
-                                                if ((format === 'openai' || format === 'google') && !hasUsageNow) {
-                                                    flushPendingTerminal();
-                                                    pendingTerminalCandidate = { mapped, outerMeta };
-                                                }
-                                                else {
-                                                    flushPendingTerminal();
-                                                    writeCandidate(mapped, mergeTelemetryMeta(outerMeta));
-                                                }
-                                            }
-                                            else {
-                                                const intermediateMeta = format === 'google' && (chunk.usageMetadata || chunk.modelVersion)
-                                                    ? mergeTelemetryMeta(outerMeta)
-                                                    : Object.keys(outerMeta).length > 0
-                                                        ? outerMeta
-                                                        : undefined;
-                                                writeCandidate(mapped, intermediateMeta);
-                                            }
-                                        }
-                                        else {
-                                            collectMappedChunk({ ...mapped, ...outerMeta });
-                                        }
-                                    }
-                                }
-                                else if (pendingTerminalCandidate && (streamTelemetry.hasUsage() || Object.keys(outerMeta).length > 0)) {
-                                    Object.assign(pendingTerminalCandidate.outerMeta, outerMeta);
-                                    if (streamTelemetry.hasUsage() || pendingTerminalCandidate.outerMeta.usageMetadata !== undefined) {
-                                        flushPendingTerminal();
-                                    }
-                                }
-                                else if (emitted && Object.keys(outerMeta).length > 0) {
-                                    if (isStream)
-                                        writeCandidate({ content: { parts: [], role: 'model' }, index: 0 }, outerMeta);
-                                    else
-                                        collectMappedChunk(outerMeta);
-                                }
-                            };
-                            const processLines = (textChunk, final = false) => {
-                                for (const line of splitter.push(textChunk, final)) {
-                                    if (!line)
-                                        event();
-                                    else if (line.startsWith('data:'))
-                                        dataLines.push(line.slice(5).replace(/^ /, ''));
-                                    else if (line === 'data')
-                                        dataLines.push('');
-                                    else if (line.startsWith('event:'))
-                                        eventType = line.slice(6).trim().toLowerCase();
-                                }
-                            };
-                            for await (const bytes of decoded.stream) {
-                                if (signal.aborted)
-                                    throw new Error('Cancelled');
-                                const decodedChunk = decoder.write(Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes));
-                                if (splitter.pendingLength() + decodedChunk.length + dataLines.join('').length > 2 * 1024 * 1024)
-                                    throw new UpstreamError('Upstream SSE event is too large.', 502, false);
-                                processLines(decodedChunk, false);
-                                if (isStream)
-                                    await waitForDrain(res, signal);
-                            }
-                            processLines(decoder.end(), true);
-                            event();
-                            await decoded.finish();
-                            flushPendingTerminal();
-                            if (!emitted)
-                                throw new UpstreamError('Upstream returned an empty stream.');
-                            if (!terminal)
-                                throw new UpstreamError('Upstream stream ended before completion.', 502, false);
-                            if (isStream) {
-                                if (!finalReason)
-                                    writeCandidate({ content: { parts: [], role: 'model' }, finishReason: 'STOP', index: 0 }, streamTelemetry.snapshot());
-                            }
-                            else {
-                                const candidate = {
-                                    content: { parts: collectedParts, role: 'model' },
-                                    finishReason: collectedFinishReason || 'STOP',
-                                    index: collectedIndex,
-                                };
-                                if (collectedSafetyRatings !== undefined)
-                                    candidate.safetyRatings = collectedSafetyRatings;
-                                if (collectedGrounding !== undefined)
-                                    candidate.groundingMetadata = collectedGrounding;
-                                if (collectedCitation !== undefined)
-                                    candidate.citationMetadata = collectedCitation;
-                                if (collectedUrlContext !== undefined)
-                                    candidate.urlContextMetadata = collectedUrlContext;
-                                const assembled = { candidates: [candidate] };
-                                const finalTelemetry = streamTelemetry.snapshot();
-                                const resolvedUsageMetadata = finalTelemetry.usageMetadata ?? collectedUsageMetadata;
-                                const resolvedModelVersion = finalTelemetry.modelVersion ?? collectedModelVersion;
-                                if (resolvedUsageMetadata !== undefined)
-                                    assembled.usageMetadata = resolvedUsageMetadata;
-                                if (collectedPromptFeedback !== undefined)
-                                    assembled.promptFeedback = collectedPromptFeedback;
-                                if (resolvedModelVersion !== undefined)
-                                    assembled.modelVersion = resolvedModelVersion;
-                                if (kind === 'generation-test' &&
-                                    !collectedParts.some((part) => part?.thought !== true && typeof part?.text === 'string' && part.text.trim())) {
-                                    accountLease?.release({ status, latencyMs: headerLatencyMs });
-                                    throw new UpstreamError('The provider did not return generated text. Check the model and test output budget.', 502, false, 0, false);
-                                }
-                                prepared.context.modelName = effectiveModel.name;
-                                const routed = subagentRouting_1.subagentRouting.rewriteResponse(assembled, prepared.context, resolveSubagent);
-                                if (format === 'openai' || format === 'openai-responses') {
-                                    for (const item of routed.candidates || [])
-                                        observeReplayCandidate(item, replayState);
-                                }
-                                res.writeHead(200, { 'Content-Type': 'application/json' });
-                                res.end(JSON.stringify(envelope(routed, cloudEnvelope)));
-                            }
+                            await (0, streamPipeline_1.consumeSseUpstream)(pipelineParams);
                         }
                         else {
-                            let size = 0;
-                            const chunks = [];
-                            for await (const bytes of decoded.stream) {
-                                if (signal.aborted)
-                                    throw new Error('Cancelled');
-                                const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
-                                size += buf.length;
-                                if (size > 20 * 1024 * 1024)
-                                    throw new UpstreamError('Upstream response exceeds 20 MB.', 502, false);
-                                chunks.push(buf);
-                            }
-                            await decoded.finish();
-                            let parsed;
-                            try {
-                                const jsonText = Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '');
-                                parsed = JSON.parse(jsonText);
-                            }
-                            catch {
-                                throw new UpstreamError('Upstream returned invalid JSON.');
-                            }
-                            if (parsed.error || parsed.type === 'error') {
-                                throw classifyUpstreamFailure(200, parsed, {
-                                    cloudCode,
-                                    opencode,
-                                    retryAfterMs: 0,
-                                    fromStreamOrInline: true,
-                                });
-                            }
-                            if (cloudCode && parsed.response)
-                                parsed = parsed.response;
-                            diagnostic.observe(parsed, format);
-                            if (format === 'openai-responses') {
-                                replayEncryptedItems = collectEncryptedReasoningItems(parsed.output) ?? replayEncryptedItems;
-                            }
-                            if ((format === 'openai' && !parsed.choices?.[0]?.message) ||
-                                (format === 'openai-responses' && !Array.isArray(parsed.output)) ||
-                                (format === 'anthropic' && !Array.isArray(parsed.content)))
-                                throw new UpstreamError('Upstream returned an invalid completion.');
-                            if (parsed.choices?.[0]?.message?.tool_calls?.length) {
-                                upstreamOutput = true;
-                                for (const tool of parsed.choices[0].message.tool_calls)
-                                    validateToolArguments(tool.function?.arguments);
-                            }
-                            if (format === 'openai-responses' && Array.isArray(parsed.output)) {
-                                for (const item of parsed.output) {
-                                    if (item?.type === 'function_call') {
-                                        upstreamOutput = true;
-                                        validateToolArguments(item.arguments);
-                                    }
-                                }
-                            }
-                            // Some compatible endpoints return a complete JSON response even when stream=true.
-                            const mapped = registry.translateResponse(model.provider, parsed, stateKey, format, toolSchemas, artifactContext);
-                            if (!mapped?.candidates?.length)
-                                throw new UpstreamError('Upstream returned no candidates.');
-                            if (lastTtftMs === undefined)
-                                lastTtftMs = Math.max(0, Date.now() - upstreamStartedAt);
-                            if (kind === 'generation-test' &&
-                                !mapped.candidates.some((candidate) => {
-                                    const content = candidate
-                                        ?.content;
-                                    return (Array.isArray(content?.parts) &&
-                                        content.parts.some((part) => part?.thought !== true && typeof part?.text === 'string' && part.text.trim()));
-                                })) {
-                                // The short test can exhaust its output budget despite a healthy account.
-                                // Record the accepted upstream response before the logical test failure.
-                                accountLease?.release({ status, latencyMs: headerLatencyMs });
-                                throw new UpstreamError('The provider did not return generated text. Check the model and test output budget.', 502, false, 0, false);
-                            }
-                            const resolvedModelVersion = (0, usageMetadata_1.normalizeModelVersion)(mapped.modelVersion ?? parsed.model ?? parsed.modelVersion, externalName);
-                            if (isStream) {
-                                const outerMeta = {};
-                                if (mapped.usageMetadata !== undefined)
-                                    outerMeta.usageMetadata = mapped.usageMetadata;
-                                if (mapped.promptFeedback !== undefined)
-                                    outerMeta.promptFeedback = mapped.promptFeedback;
-                                if (resolvedModelVersion !== undefined)
-                                    outerMeta.modelVersion = resolvedModelVersion;
-                                for (let i = 0; i < mapped.candidates.length; i++) {
-                                    writeCandidate(mapped.candidates[i], i === mapped.candidates.length - 1 ? outerMeta : undefined);
-                                }
-                            }
-                            else {
-                                prepared.context.modelName = effectiveModel.name;
-                                const enriched = resolvedModelVersion ? { ...mapped, modelVersion: resolvedModelVersion } : mapped;
-                                const routed = subagentRouting_1.subagentRouting.rewriteResponse(enriched, prepared.context, resolveSubagent);
-                                if (format === 'openai' || format === 'openai-responses') {
-                                    for (const candidate of routed.candidates || [])
-                                        observeReplayCandidate(candidate, replayState);
-                                }
-                                res.writeHead(200, { 'Content-Type': 'application/json' });
-                                res.end(JSON.stringify(envelope(routed, cloudEnvelope)));
-                            }
+                            await (0, streamPipeline_1.consumeJsonUpstream)(pipelineParams);
                         }
                         // Do not retain partial, failed, cancelled, or retried output. This cache
                         // outlives the per-attempt translator state, but never the proxy service.

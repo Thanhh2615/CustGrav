@@ -3,6 +3,9 @@ import * as loopbackSecurity from '../proxy/loopbackSecurity';
 import * as subagentRoutingModule from '../proxy/subagentRouting';
 import * as subagentModels from '../proxy/subagentModels';
 import * as nativeSubagentResponse from '../proxy/nativeSubagentResponse';
+import * as protobufCodec from '../proxy/protobufCodec';
+import * as catalogInjector from '../proxy/catalogInjector';
+import * as googleForwarder from '../proxy/googleForwarder';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -96,6 +99,9 @@ function fixture(fixed = true) {
     './proxy/modelUtils': {},
     './proxy/modelCache': {},
     './proxy/modelCatalog': {},
+    './proxy/protobufCodec': protobufCodec,
+    './proxy/catalogInjector': catalogInjector,
+    './proxy/googleForwarder': googleForwarder,
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,
     './proxy/googlePoolFailover': googlePoolFailover,

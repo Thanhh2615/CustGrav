@@ -66,6 +66,11 @@ export const REQUIRED_BUILD_FILES = [
   'proxy/modelCache.js',
   'proxy/cloudCodeRouting.js',
   'proxy/thoughtSignatureSanitizer.js',
+  'proxy/protobufCodec.js',
+  'proxy/catalogInjector.js',
+  'proxy/googleForwarder.js',
+  'proxy/toolValidation.js',
+  'proxy/streamPipeline.js',
   'proxy/translators/utils.js',
   'proxy/translators/images.js',
 ];

@@ -92,12 +92,11 @@ export interface ProxyStartOptions {
     /** Override the AICode upstream origin for local fixtures; defaults to aicode.googleapis.com. */
     aicodeOrigin?: string;
 }
-import type { ModelCapabilities } from './proxy/modelUtils';
+import { encodeProtoBuf, encodeVarint, parseProto, readVarint, toProtoInt32 } from './proxy/protobufCodec';
+import { catalogThinkingConfig, resolveModelProviderForCatalog } from './proxy/catalogInjector';
+export { toProtoInt32, readVarint, encodeVarint, parseProto, encodeProtoBuf, resolveModelProviderForCatalog, catalogThinkingConfig, };
 /** Registered by the desktop with its own live language-server port getter. */
 export declare function setLanguageServerPortResolver(resolve: () => number | undefined): void;
-export declare function toProtoInt32(value: unknown, fallback: number): number;
-export declare function resolveModelProviderForCatalog(model: CustomModel): string;
-export declare function catalogThinkingConfig(model: CustomModel, cap: ModelCapabilities): Record<string, unknown>;
 export interface UnreadableEncryptedModel {
     name: string;
     reason: string;
@@ -107,27 +106,7 @@ export declare function loadCustomModels(options?: {
     includeDisabled?: boolean;
 }): CustomModel[];
 export declare function resolveFileData(body: GeminiRequestBody, reqHeaders: Record<string, string | string[] | undefined>, downstream: http.ServerResponse): Promise<void>;
-interface ProtoField {
-    tag: number;
-    wireType: number;
-    fieldNum: number;
-    value: number | Buffer | ProtoField[];
-    start: number;
-    end: number;
-}
-export declare function readVarint(buf: Buffer, offset: number): {
-    value: number;
-    bigValue: bigint;
-    bytes: number;
-};
-export declare function encodeVarint(value: number | bigint): Buffer;
-export declare function parseProto(buf: Buffer, offset: number, end: number): ProtoField[];
-export declare function encodeProtoBuf(fields: {
-    tag: number;
-    value: Buffer;
-}[]): Buffer;
 export declare function startProxy(options?: ProxyStartOptions): Promise<number>;
 export declare function stopProxy(): Promise<void>;
 export declare function getProxyPort(): number;
-export {};
 //# sourceMappingURL=proxy.d.ts.map

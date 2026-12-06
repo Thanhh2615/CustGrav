@@ -138,26 +138,46 @@ import {
 
 // Model configuration & capability detection
 import { getCachedModels, getCachedModelsWithMeta, invalidateCustomModelsCache } from './proxy/modelCache';
-import { detectModelCapabilities, nativeCatalogCapabilities, nativeModelExperiments } from './proxy/modelUtils';
 import { CloudCodeRouting } from './proxy/cloudCodeRouting';
 import {
   catalogModelSlug,
-  catalogDisplayNames,
   fallbackModelDisplayName,
   localModelSlug,
-  mergeAICodeOrchestratorRoles,
-  mergeCloudCodeCatalog,
-  mergeOrchestratorModelRoles,
-  sanitizeOutgoingGoogleRequestBody,
   type OrchestratorRoleIds,
 } from './proxy/modelCatalog';
 import { allocateModelIdentities, isOwnedCustomPlaceholder, ModelIdentity } from './modelIdentity';
+import {
+  encodeModelEntryForGetModels,
+  encodeProtoBuf,
+  encodeVarint,
+  extractFieldMapping,
+  findModelEntryFieldTag,
+  parseProto,
+  readVarint,
+  toProtoInt32,
+} from './proxy/protobufCodec';
+import {
+  buildCloudCodeCatalog,
+  catalogThinkingConfig,
+  collectOptedInOrchestratorRoleIds,
+  detectAicodeMendelFlag,
+  forwardAICodeFetchConfig as forwardAICodeFetchConfigImpl,
+  forwardCloudCodeCatalog as forwardCloudCodeCatalogImpl,
+  forwardCloudCodeExperiments as forwardCloudCodeExperimentsImpl,
+  mapListedCustomModel,
+  resolveModelProviderForCatalog,
+} from './proxy/catalogInjector';
+import {
+  LS_FORWARDED_HEADERS,
+  MAX_BUFFERED_GOOGLE_RESPONSE_BYTES,
+  forwardingHeaders,
+  isAICodePath,
+  proxyToGoogle as proxyToGoogleImpl,
+} from './proxy/googleForwarder';
 
 // Custom request transport and model storage
 import { runCustomModelRequest, getProxyMetrics, stopCustomRequests } from './proxy/customRequest';
 import type { GeminiBody } from './proxy/requestOptions';
-import type { ModelCapabilities } from './proxy/modelUtils';
-import type { ApiFormat } from './providers';
 import {
   readModelConfig,
   syncCustomModelCatalogFromDisk,
@@ -174,23 +194,23 @@ import {
   languageServerModelsUrl,
   localFilePath,
 } from './proxy/loopbackSecurity';
-import { forwardNativeGeneration, NativeSubagentRouting } from './proxy/nativeSubagentResponse';
-import { attemptGooglePoolFailover, resolveGoogleFailoverPool } from './proxy/googlePoolFailover';
+import type { NativeSubagentRouting } from './proxy/nativeSubagentResponse';
+
+export {
+  toProtoInt32,
+  readVarint,
+  encodeVarint,
+  parseProto,
+  encodeProtoBuf,
+  resolveModelProviderForCatalog,
+  catalogThinkingConfig,
+};
 
 let languageServerPortResolver: (() => number | undefined) | undefined;
 let languageServerRoutingEnabled = false;
 let aicodeMendelActive = false;
 const DEFAULT_AICODE_ORIGIN = 'https://aicode.googleapis.com';
 let aicodeOrigin = DEFAULT_AICODE_ORIGIN;
-
-function isAICodePath(pathname: string): boolean {
-  return (
-    pathname.startsWith('/v1alpha:') ||
-    pathname.startsWith('/v1alpha/') ||
-    pathname.startsWith('/v1main:') ||
-    pathname.startsWith('/v1main/')
-  );
-}
 
 /** Registered by the desktop with its own live language-server port getter. */
 export function setLanguageServerPortResolver(resolve: () => number | undefined): void {
@@ -230,24 +250,6 @@ function decompressBuffer(buffer: Buffer, encodingHeader: string | string[] | un
     log.error('[Proxy] Response decompression failed:', e);
     return buffer;
   }
-}
-
-function resolveFormatForCatalog(model: Pick<CustomModel, 'provider' | 'apiFormat'>): ApiFormat {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const providers = require('./providers') as { resolveApiFormat?: (provider: string, apiFormat?: ApiFormat) => ApiFormat };
-    if (typeof providers?.resolveApiFormat === 'function') {
-      return providers.resolveApiFormat(model.provider, model.apiFormat);
-    }
-  } catch {
-    // Strict VM sandboxes omit ./providers; fall back to equivalent format mapping.
-  }
-  if (model.apiFormat) return model.apiFormat;
-  if (['anthropic', 'minimax', 'wafer', 'zai', 'deepseek', 'kimi', 'fireworks', 'lmstudio', 'llamacpp'].includes(model.provider)) {
-    return 'anthropic';
-  }
-  if (model.provider === 'google' || model.provider === 'google-cloudcode') return 'google';
-  return 'openai';
 }
 
 function fallbackEstimateTokens(body: GeminiBody): number {
@@ -387,35 +389,6 @@ function matchCustomModel(models: CustomModel[], ...selectors: unknown[]): Custo
   });
 }
 
-function advertisedMaxTokens(model: CustomModel, cap: ModelCapabilities): number {
-  if (model.contextWindow) return cap.maxTokens;
-  const combined = `${model.name || ''} ${model.externalModelName || ''}`;
-  if (
-    cap.isClaude ||
-    /gemini/i.test(combined) ||
-    model.provider === 'google' ||
-    model.provider === 'google-cloudcode'
-  ) {
-    return cap.maxTokens;
-  }
-  return 128_000;
-}
-
-function mapListedCustomModel(model: CustomModel, includeSampling = false) {
-  const cap = detectModelCapabilities(model);
-  return {
-    name: model.name,
-    version: '1.0',
-    displayName: model.displayName,
-    description: model.description,
-    ...getAdvertisedModelCapabilities(model),
-    inputTokenLimit: toProtoInt32(advertisedMaxTokens(model, cap), 128_000),
-    outputTokenLimit: toProtoInt32(cap.maxOutputTokens, 16_384),
-    supportedGenerationMethods: ['generateContent', 'countTokens'],
-    ...(includeSampling ? { temperature: 0.7, topP: 0.9, topK: 40 } : {}),
-  };
-}
-
 function isReservedCustomSelector(
   dataDir: string,
   allConfiguredModels: CustomModel[],
@@ -436,164 +409,10 @@ function isReservedCustomSelector(
   return false;
 }
 
-const PROTO_INT32_MAX = 2_147_483_647;
-
-export function toProtoInt32(value: unknown, fallback: number): number {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    const floored = Math.floor(value);
-    if (floored >= 1) return Math.min(PROTO_INT32_MAX, floored);
-  }
-  return fallback;
-}
-
-type ThinkingEffortKey = Exclude<NonNullable<CustomModel['reasoningEffort']>, 'none'>;
-
-// google/internal/cloud/code/v1internal/model_configs.proto defines ModelDetails.thinking_level as int32.
-// ccpa.BuildRequest casts ModelInfo.ThinkingLevel directly to
-// google/cloud/aiplatform/master/content.proto GenerationConfig.ThinkingConfig.ThinkingLevel.
-const THINKING_LEVEL_BY_EFFORT: Record<ThinkingEffortKey, 1 | 2 | 3 | 4 | 6 | 7> = {
-  low: 1,
-  medium: 2,
-  high: 3,
-  minimal: 4,
-  max: 6,
-  ultra: 6,
-  xhigh: 7,
-};
-
-export function resolveModelProviderForCatalog(model: CustomModel): string {
-  const format = resolveFormatForCatalog(model);
-  const nativeGoogle =
-    !model.gateway &&
-    (model.apiFormat === 'google' || (!model.apiFormat && ['google', 'google-cloudcode'].includes(model.provider)));
-  const combined = `${model.name || ''} ${model.externalModelName || ''}`;
-  if (nativeGoogle || (format === 'google' && /\bgemini\b/i.test(combined))) return 'MODEL_PROVIDER_GOOGLE';
-  if (model.provider === 'anthropic' || format === 'anthropic' || /\bclaude\b/i.test(combined)) {
-    return 'MODEL_PROVIDER_ANTHROPIC';
-  }
-  if (model.provider === 'deepseek' || /\bdeepseek\b/i.test(combined)) return 'MODEL_PROVIDER_DEEPSEEK';
-  if (model.provider === 'xai' || /\bgrok\b/i.test(combined)) return 'MODEL_PROVIDER_XAI';
-  if (model.provider === 'kimi' || /\b(kimi|moonshot)\b/i.test(combined)) return 'MODEL_PROVIDER_KIMI';
-  if (model.provider === 'glm' || /\b(glm|chatglm|zhipu)\b/i.test(combined)) return 'MODEL_PROVIDER_GLM';
-  return 'MODEL_PROVIDER_OPENAI';
-}
-
-export function catalogThinkingConfig(model: CustomModel, cap: ModelCapabilities): Record<string, unknown> {
-  if (!cap.isThinking || model.reasoningEffort === 'none') return {};
-  const thinkingLevel =
-    model.reasoningEffort && Object.prototype.hasOwnProperty.call(THINKING_LEVEL_BY_EFFORT, model.reasoningEffort)
-      ? THINKING_LEVEL_BY_EFFORT[model.reasoningEffort as ThinkingEffortKey]
-      : undefined;
-  const result: Record<string, unknown> = {};
-  if (thinkingLevel !== undefined) result.thinkingLevel = thinkingLevel;
-  if (typeof model.thinkingBudget === 'number' && Number.isFinite(model.thinkingBudget) && Math.floor(model.thinkingBudget) >= 1) {
-    const budget = toProtoInt32(model.thinkingBudget, 8192);
-    result.thinkingBudget = budget;
-    result.minThinkingBudget = Math.min(1024, budget);
-  } else if (thinkingLevel === undefined) {
-    result.thinkingBudget = 8192;
-    result.minThinkingBudget = 1024;
-  }
-  return result;
-}
-
 function customCloudCodeCatalog(upstream: unknown = {}): Record<string, unknown> {
   const models = loadCustomModels();
   const identities = modelIdentities(models, upstream);
-  const labels = catalogDisplayNames(models, upstream);
-  return mergeCloudCodeCatalog(
-    upstream,
-    models
-      .filter((model) => identities.get(model.name)?.placeholderId)
-      .map((model) => {
-        const identity = identities.get(model.name)!;
-        const slug = identity.catalogId;
-        const cap = detectModelCapabilities(model);
-        const nativeCap = nativeCatalogCapabilities(model);
-        const modelExperiments = nativeModelExperiments(model);
-        const capabilities = getAdvertisedModelCapabilities(model);
-        const maxTokens = toProtoInt32(
-          model.contextWindow ? nativeCap.maxTokens : advertisedMaxTokens(model, cap),
-          128_000,
-        );
-        const maxOutputTokens = toProtoInt32(cap.maxOutputTokens, 16_384);
-        return {
-          slug,
-          mapEntry: {
-            displayName: labels.get(model.name),
-            ...(model.description ? { description: model.description } : {}),
-            ...capabilities,
-            ...catalogThinkingConfig(model, cap),
-            recommended: true,
-            maxTokens,
-            maxOutputTokens,
-            tokenizerType: 'LLAMA_WITH_SPECIAL',
-            model: identity.placeholderId,
-            apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
-            modelProvider: resolveModelProviderForCatalog(model),
-            // IDE 2.5.5 otherwise summarizes custom chats with its built-in M50.
-            // Use its per-model checkpoint configuration so the selected custom
-            // model receives the native summary request and its effort override.
-            ...(modelExperiments ? { modelExperiments } : {}),
-          },
-          listEntry: {
-            name: 'models/' + slug,
-            version: '1.0',
-            displayName: labels.get(model.name),
-            description: model.description,
-            ...capabilities,
-            inputTokenLimit: toProtoInt32(advertisedMaxTokens(model, cap), 128_000),
-            outputTokenLimit: maxOutputTokens,
-            supportedGenerationMethods: ['generateContent', 'countTokens'],
-          },
-        };
-      }),
-  );
-}
-
-function getAdvertisedModelCapabilities(model: CustomModel) {
-  const cap = detectModelCapabilities(model);
-  const format = resolveFormatForCatalog(model);
-  const supportsPdf = format === 'anthropic' || format === 'google';
-  const requiresImageOutputOutsideFunctionResponses = format === 'openai';
-  const nativeGoogle =
-    !model.gateway &&
-    (model.apiFormat === 'google' || (!model.apiFormat && ['google', 'google-cloudcode'].includes(model.provider)));
-  return {
-    supportsImages: cap.supportsImages,
-    supportsThinking: cap.isThinking,
-    supportsThoughtCirculation: cap.isThinking,
-    supportsVideo: false,
-    supportsPdf,
-    supportsEstimateTokenCounter: true,
-    requiresImageOutputOutsideFunctionResponses,
-    supportedMimeTypes: {
-      ...(cap.supportsImages
-        ? {
-            'image/png': true,
-            'image/jpeg': true,
-            'image/webp': true,
-            'image/gif': true,
-            ...(nativeGoogle ? { 'image/heic': true, 'image/heif': true } : {}),
-          }
-        : {}),
-      'text/plain': true,
-      'text/markdown': true,
-      'text/html': true,
-      'text/css': true,
-      'text/xml': true,
-      'text/csv': true,
-      'text/javascript': true,
-      'text/x-typescript': true,
-      'text/x-python': true,
-      'application/json': true,
-      ...(supportsPdf ? { 'application/pdf': true } : {}),
-      'application/x-javascript': true,
-      'application/x-typescript': true,
-      'application/x-python-code': true,
-      'application/x-ipynb+json': true,
-    },
-  };
+  return buildCloudCodeCatalog(models, identities, upstream);
 }
 
 /** Configuration files whose leftover backup has already been looked at in this process. */
@@ -875,27 +694,6 @@ function loadCustomModelsUncached(
 
 // ─── Google Proxy ─────────────────────────────────────────────────────────
 
-function forwardingHeaders(source: http.IncomingHttpHeaders): http.OutgoingHttpHeaders {
-  const headers = { ...source };
-  const nominated = String(headers.connection || '')
-    .split(',')
-    .map((name) => name.trim().toLowerCase());
-  for (const name of [
-    ...nominated,
-    'connection',
-    'keep-alive',
-    'transfer-encoding',
-    'te',
-    'trailer',
-    'upgrade',
-    'proxy-authenticate',
-    'proxy-authorization',
-  ]) {
-    delete headers[name];
-  }
-  return headers;
-}
-
 function hasSubagentTool(body: GeminiRequestBody): boolean {
   return (
     body.tools?.some((group) => {
@@ -909,118 +707,32 @@ function hasSubagentTool(body: GeminiRequestBody): boolean {
   );
 }
 
-/** Forward the native model catalog and add saved models; any upstream failure lists saved models only. */
+function catalogForwardDeps() {
+  return {
+    httpsRequest: https.request,
+    trackUpstream,
+    isStopping: () => Boolean(stoppingProxy),
+    log,
+  };
+}
+
 function forwardCloudCodeCatalog(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   body: Buffer,
   targetUrl: string,
 ): void {
-  const parsedUrl = new URL(req.url!, targetUrl);
-  const fwdHeaders = forwardingHeaders(req.headers);
-  fwdHeaders['host'] = parsedUrl.host;
-  fwdHeaders['content-length'] = String(body.length);
-  delete fwdHeaders['accept-encoding'];
-
-  let responded = false;
-  const reply = (catalog: unknown = {}, failure?: string) => {
-    if (responded || res.headersSent || res.writableEnded || res.destroyed || res.socket?.destroyed) return;
-    responded = true;
-    // Log the reason: otherwise a missing native list only shows up as a picker with saved models.
-    if (failure) {
-      log.warn(
-        `[Proxy] Native model catalog unavailable from ${parsedUrl.host} (${failure}); listing saved models only.`,
-      );
-    }
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(customCloudCodeCatalog(catalog)));
-  };
-  const googleReq = https.request(
-    parsedUrl,
-    { method: req.method, headers: fwdHeaders as Record<string, string> },
-    (googleRes) => {
-      const chunks: Buffer[] = [];
-      let length = 0;
-      googleRes.on('data', (chunk: Buffer | string) => {
-        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        length += bytes.length;
-        if (length > 8 * 1024 * 1024) {
-          reply({}, 'response larger than 8 MB');
-          googleReq.destroy();
-          return;
-        }
-        chunks.push(bytes);
-      });
-      googleRes.on('error', () => reply({}, 'response error'));
-      googleRes.on('aborted', () => reply({}, 'response aborted'));
-      googleRes.on('end', () => {
-        if (!googleRes.statusCode || googleRes.statusCode < 200 || googleRes.statusCode >= 300) {
-          reply({}, `HTTP ${googleRes.statusCode || 'unknown'}`);
-          return;
-        }
-        try {
-          reply(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-        } catch {
-          reply({}, 'unreadable response');
-        }
-      });
-    },
-  );
-  // Install before headers arrive: an upstream that never sends headers still gets a bounded fallback.
-  googleReq.setTimeout(30_000, () => {
-    reply({}, 'timed out');
-    googleReq.destroy();
-  });
-  googleReq.on('error', (error) => reply({}, error.message));
-  trackUpstream(googleReq);
-
-  if (body.length > 0) googleReq.write(body);
-  googleReq.end();
+  forwardCloudCodeCatalogImpl(req, res, body, targetUrl, customCloudCodeCatalog, catalogForwardDeps());
 }
 
 function optedInOrchestratorRoleIds(): OrchestratorRoleIds {
-  const models = loadCustomModels();
-  // The language server polls listExperiments; without an opted-in model, skip the identity
-  // allocation (a file lock and a write) and forward the response untouched.
-  if (!models.some((model) => Array.isArray(model.nativeRoles) && model.nativeRoles.length > 0)) {
-    return { orchestrators: [], executors: [] };
-  }
-  const identities = modelIdentities(models);
-  const orchestrators: string[] = [];
-  const executors: string[] = [];
-  const seenOrchestrators = new Set<string>();
-  const seenExecutors = new Set<string>();
-  for (const model of models) {
-    const roles = model.nativeRoles;
-    if (!Array.isArray(roles) || roles.length === 0) continue;
-    const identity = identities.get(model.name);
-    if (!identity?.placeholderId || !identity.catalogId) continue;
-    if (roles.includes('orchestrator') && !seenOrchestrators.has(identity.catalogId)) {
-      seenOrchestrators.add(identity.catalogId);
-      orchestrators.push(identity.catalogId);
-    }
-    if (roles.includes('executor') && !seenExecutors.has(identity.catalogId)) {
-      seenExecutors.add(identity.catalogId);
-      executors.push(identity.catalogId);
-    }
-  }
-  return { orchestrators, executors };
+  return collectOptedInOrchestratorRoleIds(loadCustomModels(), modelIdentities);
 }
 
 /** Inspect upstream `use-aicode-mendel` read-only so diagnostics can explain why Cloud Code experiments are bypassed. */
 function inspectUpstreamExperimentsFlags(upstream: unknown): void {
-  if (!upstream || typeof upstream !== 'object' || Array.isArray(upstream)) return;
-  const flags = (upstream as { flags?: unknown }).flags;
-  if (!Array.isArray(flags)) return;
-  const mendel = flags.find(
-    (entry) =>
-      Boolean(entry) &&
-      typeof entry === 'object' &&
-      !Array.isArray(entry) &&
-      (entry as Record<string, unknown>).name === 'use-aicode-mendel',
-  ) as Record<string, unknown> | undefined;
-  if (!mendel) return;
-  const active = mendel.boolValue === true || mendel.bool_value === true;
+  const active = detectAicodeMendelFlag(upstream);
+  if (active === undefined) return;
   aicodeMendelActive = active;
   if (active) {
     log.info(
@@ -1029,7 +741,6 @@ function inspectUpstreamExperimentsFlags(upstream: unknown): void {
   }
 }
 
-/** Forward AICode `:fetchConfig` and append opted-in catalog IDs to `orchestrator-model-roles` only. */
 function forwardAICodeFetchConfig(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -1037,87 +748,9 @@ function forwardAICodeFetchConfig(
   targetUrl: string,
   roleIds: OrchestratorRoleIds,
 ): void {
-  const parsedUrl = new URL(req.url!, targetUrl);
-  const fwdHeaders = forwardingHeaders(req.headers);
-  fwdHeaders['host'] = parsedUrl.host;
-  fwdHeaders['content-length'] = String(body.length);
-  delete fwdHeaders['accept-encoding'];
-
-  let responded = false;
-  const fail = (status: number, message: string) => {
-    if (responded || stoppingProxy || res.destroyed || res.writableEnded || res.socket?.destroyed) return;
-    responded = true;
-    if (res.headersSent) {
-      res.destroy();
-      return;
-    }
-    res.writeHead(status, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: { message } }));
-  };
-
-  const aicodeReq = https.request(
-    parsedUrl,
-    { method: req.method, headers: fwdHeaders as Record<string, string> },
-    (aicodeRes) => {
-      const chunks: Buffer[] = [];
-      let length = 0;
-      let overflow = false;
-      aicodeRes.on('data', (chunk: Buffer | string) => {
-        if (overflow) return;
-        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        length += bytes.length;
-        if (length > 8 * 1024 * 1024) {
-          overflow = true;
-          fail(502, 'Upstream AICode config response exceeded 8 MB');
-          aicodeReq.destroy();
-          return;
-        }
-        chunks.push(bytes);
-      });
-      aicodeRes.on('error', () => fail(502, 'Upstream AICode config response error'));
-      aicodeRes.on('aborted', () => fail(502, 'Upstream AICode config response aborted'));
-      aicodeRes.on('end', () => {
-        if (overflow || responded || stoppingProxy || res.destroyed || res.writableEnded || res.socket?.destroyed) {
-          return;
-        }
-        responded = true;
-        const rawBody = Buffer.concat(chunks);
-        const resHeaders = forwardingHeaders(aicodeRes.headers);
-        let outBody = rawBody;
-        resHeaders['content-length'] = String(rawBody.length);
-        const encoding = aicodeRes.headers['content-encoding'];
-        const uncompressed = !encoding || String(encoding).toLowerCase() === 'identity';
-        if (aicodeRes.statusCode && aicodeRes.statusCode >= 200 && aicodeRes.statusCode < 300 && uncompressed) {
-          try {
-            const parsed = JSON.parse(rawBody.toString('utf8'));
-            inspectUpstreamExperimentsFlags(parsed);
-            const merged = mergeAICodeOrchestratorRoles(parsed, roleIds);
-            if (merged.changed) {
-              outBody = Buffer.from(JSON.stringify(merged.payload), 'utf8');
-              delete resHeaders['content-encoding'];
-              resHeaders['content-length'] = String(outBody.length);
-            }
-          } catch {
-            /* Malformed or non-JSON upstream responses pass through unchanged. */
-          }
-        }
-        res.writeHead(aicodeRes.statusCode || 502, resHeaders);
-        res.end(outBody);
-      });
-    },
-  );
-  aicodeReq.setTimeout(30_000, () => {
-    fail(502, 'Upstream AICode config request timed out');
-    aicodeReq.destroy();
-  });
-  aicodeReq.on('error', (error) => fail(502, error.message));
-  trackUpstream(aicodeReq);
-
-  if (body.length > 0) aicodeReq.write(body);
-  aicodeReq.end();
+  forwardAICodeFetchConfigImpl(req, res, body, targetUrl, roleIds, inspectUpstreamExperimentsFlags, catalogForwardDeps());
 }
 
-/** Forward `/v1internal:listExperiments` and append opted-in catalog IDs to `orchestrator-model-roles` only. */
 function forwardCloudCodeExperiments(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -1125,84 +758,15 @@ function forwardCloudCodeExperiments(
   targetUrl: string,
   roleIds: OrchestratorRoleIds,
 ): void {
-  const parsedUrl = new URL(req.url!, targetUrl);
-  const fwdHeaders = forwardingHeaders(req.headers);
-  fwdHeaders['host'] = parsedUrl.host;
-  fwdHeaders['content-length'] = String(body.length);
-  delete fwdHeaders['accept-encoding'];
-
-  let responded = false;
-  const fail = (status: number, message: string) => {
-    if (responded || stoppingProxy || res.destroyed || res.writableEnded || res.socket?.destroyed) return;
-    responded = true;
-    if (res.headersSent) {
-      res.destroy();
-      return;
-    }
-    res.writeHead(status, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: { message } }));
-  };
-
-  const googleReq = https.request(
-    parsedUrl,
-    { method: req.method, headers: fwdHeaders as Record<string, string> },
-    (googleRes) => {
-      const chunks: Buffer[] = [];
-      let length = 0;
-      let overflow = false;
-      googleRes.on('data', (chunk: Buffer | string) => {
-        if (overflow) return;
-        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        length += bytes.length;
-        if (length > 8 * 1024 * 1024) {
-          overflow = true;
-          fail(502, 'Upstream experiments response exceeded 8 MB');
-          googleReq.destroy();
-          return;
-        }
-        chunks.push(bytes);
-      });
-      googleRes.on('error', () => fail(502, 'Upstream experiments response error'));
-      googleRes.on('aborted', () => fail(502, 'Upstream experiments response aborted'));
-      googleRes.on('end', () => {
-        if (overflow || responded || stoppingProxy || res.destroyed || res.writableEnded || res.socket?.destroyed) {
-          return;
-        }
-        responded = true;
-        const rawBody = Buffer.concat(chunks);
-        const resHeaders = forwardingHeaders(googleRes.headers);
-        let outBody = rawBody;
-        resHeaders['content-length'] = String(rawBody.length);
-        const encoding = googleRes.headers['content-encoding'];
-        const uncompressed = !encoding || String(encoding).toLowerCase() === 'identity';
-        if (googleRes.statusCode && googleRes.statusCode >= 200 && googleRes.statusCode < 300 && uncompressed) {
-          try {
-            const parsed = JSON.parse(rawBody.toString('utf8'));
-            inspectUpstreamExperimentsFlags(parsed);
-            const merged = mergeOrchestratorModelRoles(parsed, roleIds);
-            if (merged.changed) {
-              outBody = Buffer.from(JSON.stringify(merged.payload), 'utf8');
-              delete resHeaders['content-encoding'];
-              resHeaders['content-length'] = String(outBody.length);
-            }
-          } catch {
-            /* Malformed or non-JSON upstream responses pass through unchanged. */
-          }
-        }
-        res.writeHead(googleRes.statusCode || 502, resHeaders);
-        res.end(outBody);
-      });
-    },
+  forwardCloudCodeExperimentsImpl(
+    req,
+    res,
+    body,
+    targetUrl,
+    roleIds,
+    inspectUpstreamExperimentsFlags,
+    catalogForwardDeps(),
   );
-  googleReq.setTimeout(30_000, () => {
-    fail(502, 'Upstream experiments request timed out');
-    googleReq.destroy();
-  });
-  googleReq.on('error', (error) => fail(502, error.message));
-  trackUpstream(googleReq);
-
-  if (body.length > 0) googleReq.write(body);
-  googleReq.end();
 }
 
 function proxyToGoogle(
@@ -1211,326 +775,24 @@ function proxyToGoogle(
   reqBody: Buffer,
   nativeSubagent?: NativeSubagentRouting,
 ): void {
-  const requestPathname = req.url!.split('?')[0];
-  if (isAICodePath(requestPathname)) {
-    forwardToGoogle(req, res, reqBody, nativeSubagent, aicodeOrigin);
-    return;
-  }
-  const generation = req.url!.includes('generateContent') || req.url!.includes('streamGenerateContent');
-  const quotaSummary = req.url!.includes('/v1internal:retrieveUserQuotaSummary');
-  const cloudCode = req.url!.includes('v1internal') || req.url!.includes('daily-cloudcode');
-  if (!cloudCodeRouting || !cloudCode || (!generation && !quotaSummary)) {
-    forwardToGoogle(req, res, reqBody, nativeSubagent);
-    return;
-  }
-  const controller = new AbortController();
-  const cancel = () => controller.abort();
-  res.once('close', cancel);
-  const resolved = quotaSummary && !generation
-    ? cloudCodeRouting
-        .resolveForGeneration(req.headers, reqBody, controller.signal)
-        .catch(() => cloudCodeRouting!.resolve(req.headers))
-    : cloudCodeRouting.resolveForGeneration(req.headers, reqBody, controller.signal);
-  void resolved
-    .then((origin) => {
-      if (!res.destroyed && !res.writableEnded) forwardToGoogle(req, res, reqBody, nativeSubagent, origin);
-    })
-    .catch(() => {
-      if (res.destroyed || res.writableEnded) return;
-      log.warn('[Proxy] Could not determine the native Cloud Code account route.');
-      res.writeHead(502, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          error: { message: 'Could not determine the native Cloud Code account route. Please retry.' },
-        }),
-      );
-    })
-    .finally(() => res.off('close', cancel));
-}
-
-const MAX_BUFFERED_GOOGLE_RESPONSE_BYTES = 16 * 1024 * 1024;
-const LS_FORWARDED_HEADERS = [
-  'authorization',
-  'x-codeium-csrf-token',
-  'connect-protocol-version',
-  'content-type',
-] as const;
-
-function forwardToGoogle(
-  req: http.IncomingMessage,
-  res: http.ServerResponse,
-  reqBody: Buffer,
-  nativeSubagent?: NativeSubagentRouting,
-  cloudCodeOrigin?: string,
-): void {
-  const requestPathname = req.url!.split('?')[0];
-  const isCloudCodeUrl = req.url!.includes('v1internal') || req.url!.includes('daily-cloudcode');
-  const isAICodeUrl = isAICodePath(requestPathname);
-  const targetUrl = isCloudCodeUrl
-    ? cloudCodeOrigin || cloudCodeRouting?.resolve(req.headers) || 'https://daily-cloudcode-pa.googleapis.com'
-    : isAICodeUrl
-      ? cloudCodeOrigin || aicodeOrigin
-      : 'https://generativelanguage.googleapis.com';
-  const parsedUrl = new URL(req.url!, targetUrl);
-
-  const isGoogleGenerationAction =
-    req.method === 'POST' && /:(?:generateContent|streamGenerateContent|countTokens)$/.test(requestPathname);
-  const requestEncoding = req.headers['content-encoding'];
-  const sanitized = isGoogleGenerationAction
-    ? sanitizeOutgoingGoogleRequestBody(
-        reqBody,
-        Array.isArray(requestEncoding) ? requestEncoding.join(',') : requestEncoding,
-      )
-    : { body: reqBody, modified: false };
-  const outboundBody = sanitized.body;
-
-  const headers = forwardingHeaders(req.headers);
-  headers['host'] = parsedUrl.host;
-  // Incoming request bodies have already been buffered and decoded by Node.
-  // Never replay their chunked wire framing together with a content length.
-  headers['content-length'] = String(outboundBody.length);
-  if (sanitized.modified) delete headers['content-encoding'];
-
-  const isGeneration = req.url!.includes('generateContent') || req.url!.includes('streamGenerateContent');
-  const shouldBufferAndModify = isCloudCodeUrl && !isGeneration;
-  const failoverEnabled = isCloudCodeUrl && isGeneration && !!resolveGoogleFailoverPool(loadCustomModels(), reqBody);
-
-  if (shouldBufferAndModify) {
-    delete headers['accept-encoding'];
-  }
-  if (nativeSubagent) headers['accept-encoding'] = 'identity';
-  if (failoverEnabled) headers['accept-encoding'] = 'identity';
-
-  const options: https.RequestOptions = {
-    method: req.method,
-    headers: headers as Record<string, string>,
-  };
-
-  let nativeResponse: http.IncomingMessage | undefined;
-  let settled = false;
-  const failForwarding = (status: number, message: string) => {
-    if (settled) return;
-    settled = true;
-    if (stoppingProxy || res.destroyed || res.writableEnded || res.socket?.destroyed) return;
-    if (res.headersSent) {
-      res.destroy();
-      return;
-    }
-    res.writeHead(status, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: { message } }));
-  };
-  const proxyReq = https.request(parsedUrl, options, (proxyRes) => {
-    if (
-      failoverEnabled &&
-      (proxyRes.statusCode === 429 || proxyRes.statusCode === 403 || proxyRes.statusCode === 400)
-    ) {
-      const chunks: Buffer[] = [];
-      let bytes = 0;
-      let interrupted = false;
-      const failErrorBody = () => {
-        if (interrupted) return;
-        interrupted = true;
-        failForwarding(502, 'Google quota response was interrupted.');
-        proxyRes.destroy();
-      };
-      proxyRes.once('error', failErrorBody);
-      proxyRes.once('aborted', failErrorBody);
-      proxyRes.on('data', (chunk: Buffer) => {
-        bytes += chunk.length;
-        if (bytes > 64 * 1024) failErrorBody();
-        else chunks.push(chunk);
-      });
-      proxyRes.once('end', () => {
-        if (interrupted) return;
-        const original = Buffer.concat(chunks);
-        const failoverReq = (() => {
-          if (!sanitized.modified) return req;
-          const headers = { ...req.headers };
-          delete headers['content-encoding'];
-          headers['content-length'] = String(outboundBody.length);
-          return Object.assign(Object.create(Object.getPrototypeOf(req)), req, {
-            headers,
-          }) as http.IncomingMessage;
-        })();
-        void attemptGooglePoolFailover(
-          failoverReq,
-          res,
-          outboundBody,
-          proxyRes,
-          original.toString('utf8'),
-          {
-            loadCustomModels,
-            forwardingHeaders,
-            trackUpstream,
-            isStopping: () => !!stoppingProxy,
-            log,
-          },
-          nativeSubagent,
-          cloudCodeOrigin || targetUrl,
-        )
-          .then((handled) => {
-            if (settled || stoppingProxy || res.destroyed || res.writableEnded) return;
-            if (handled) {
-              settled = true;
-              return;
-            }
-            settled = true;
-            const responseHeaders = forwardingHeaders(proxyRes.headers);
-            responseHeaders['content-length'] = String(original.length);
-            res.writeHead(proxyRes.statusCode || 429, responseHeaders);
-            res.end(original);
-          })
-          .catch(() => failForwarding(502, 'Google account failover failed.'));
-      });
-      return;
-    }
-    if (nativeSubagent && isGeneration) {
-      nativeResponse = proxyRes;
-      const streamHint = req.url!.includes('streamGenerateContent') || req.url!.includes('alt=sse');
-      void forwardNativeGeneration(proxyRes, res, nativeSubagent, streamHint).catch((error: unknown) => {
-        log.error('[Proxy] Native generation forwarding failed:', error);
-        failForwarding(502, 'Native generation forwarding failed.');
-      });
-      return;
-    }
-
-    const handleProxyResFailure = (reason: string) => {
-      if (settled) return;
-      log.error(`[Proxy] Upstream Google response ${reason} (${req.method} ${req.url})`);
-      failForwarding(502, `Upstream response ${reason}.`);
-      proxyRes.destroy();
-    };
-    proxyRes.once('error', (err) => handleProxyResFailure(`error: ${err.message}`));
-    proxyRes.once('aborted', () => handleProxyResFailure('aborted'));
-    proxyRes.once('close', () => {
-      if (!settled && !proxyRes.complete) {
-        handleProxyResFailure('closed prematurely');
-      }
-    });
-
-    if (shouldBufferAndModify) {
-      const responseChunks: Buffer[] = [];
-      let totalBytes = 0;
-      proxyRes.on('data', (chunk: Buffer | string) => {
-        if (settled) return;
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        totalBytes += buf.length;
-        if (totalBytes > MAX_BUFFERED_GOOGLE_RESPONSE_BYTES) {
-          log.warn(
-            `[Proxy] Buffered upstream response for ${req.url} exceeded ${MAX_BUFFERED_GOOGLE_RESPONSE_BYTES} byte limit`,
-          );
-          failForwarding(502, 'Upstream response exceeded buffer limit.');
-          proxyRes.destroy();
-          proxyReq.destroy();
-          return;
-        }
-        responseChunks.push(buf);
-      });
-      proxyRes.once('end', () => {
-        if (settled || stoppingProxy || res.destroyed || res.writableEnded || res.socket?.destroyed) return;
-        settled = true;
-        const fullResBody = Buffer.concat(responseChunks);
-        const encoding = proxyRes.headers['content-encoding'];
-        const textInitial = decompressBuffer(fullResBody, encoding).toString('utf-8');
-        let text = textInitial;
-
-        log.info(
-          `[Proxy] Response for ${req.url} (status: ${proxyRes.statusCode}, encoding: ${encoding}, length: ${text.length})`,
-        );
-        // P0-3: Response body content is NOT logged to disk. Only metadata.
-
-        if (cloudCodeRouting && parsedUrl.pathname === '/v1internal:loadCodeAssist') {
-          try {
-            cloudCodeRouting.observe(req.headers, proxyRes.statusCode || 500, JSON.parse(text));
-          } catch {
-            /* Invalid responses must not change the account's upstream routing. */
-          }
-        }
-
-        if (
-          parsedUrl.pathname === '/v1internal:listExperiments' &&
-          proxyRes.statusCode &&
-          proxyRes.statusCode >= 200 &&
-          proxyRes.statusCode < 300
-        ) {
-          try {
-            inspectUpstreamExperimentsFlags(JSON.parse(text));
-          } catch {
-            /* Invalid responses must not alter Mendel diagnostics. */
-          }
-        }
-
-        if (parsedUrl.pathname === '/v1internal:retrieveUserQuotaSummary' && proxyRes.statusCode === 200) {
-          try {
-            const authorization = req.headers.authorization;
-            const token = typeof authorization === 'string' ? authorization.replace(/^Bearer\s+/i, '').trim() : '';
-            const request = JSON.parse(reqBody.toString('utf8')) as Record<string, unknown>;
-            const project = typeof request.project === 'string' ? request.project : undefined;
-            if (token) {
-              for (const model of loadCustomModels()) {
-                if (model.provider !== 'google-cloudcode') continue;
-                for (const account of model.googleAccounts || []) {
-                  if (account.accessToken?.trim() !== token) continue;
-                  recordOfficialQuota(JSON.parse(text), {
-                    accountId: account.id,
-                    clientId: account.clientId,
-                    project,
-                    endpoint: parsedUrl.origin,
-                  });
-                }
-              }
-            }
-          } catch {
-            /* Unattributed or malformed quota responses must not change saved account measurements. */
-          }
-        }
-
-        const proxyHost = req.headers.host || 'localhost';
-        text = text.replace(/https:(\/\/)daily-cloudcode-pa\.googleapis\.com/g, `http:$1${proxyHost}`);
-        text = text.replace(/https:(\/\/)cloudcode-pa\.googleapis\.com/g, `http:$1${proxyHost}`);
-        text = text.replace(/https:(\/\/)generativelanguage\.googleapis\.com/g, `http:$1${proxyHost}`);
-
-        const modifiedHeaders = forwardingHeaders(proxyRes.headers);
-        delete modifiedHeaders['content-encoding'];
-
-        const modifiedBuffer = Buffer.from(text, 'utf-8');
-        modifiedHeaders['content-length'] = String(modifiedBuffer.length);
-
-        res.writeHead(proxyRes.statusCode || 200, modifiedHeaders as Record<string, string>);
-        res.end(modifiedBuffer);
-      });
-    } else {
-      proxyRes.once('end', () => {
-        settled = true;
-      });
-      res.writeHead(proxyRes.statusCode || 200, forwardingHeaders(proxyRes.headers));
-      proxyRes.pipe(res);
-    }
-  });
-
-  proxyReq.on('error', (err) => {
-    log.error('[Proxy] Google Forwarding Error:', err);
-    if (nativeResponse) {
-      nativeResponse.destroy(err);
-      return;
-    }
-    failForwarding(502, 'Proxy forwarding failed: ' + err.message);
-  });
-  proxyReq.setTimeout(isGeneration ? 300_000 : 60_000, () => {
-    log.error(`[Proxy] Google proxy request timed out after ${isGeneration ? '300s' : '60s'}`);
-    if (nativeResponse) nativeResponse.destroy(new Error('Google API request timed out'));
-    else failForwarding(504, 'Google API request timed out');
-    proxyReq.destroy();
-  });
-  res.once('close', () => {
-    if (!res.writableFinished) proxyReq.destroy();
-  });
-  trackUpstream(proxyReq);
-
-  if (outboundBody) {
-    proxyReq.write(outboundBody);
-  }
-  proxyReq.end();
+  proxyToGoogleImpl(
+    req,
+    res,
+    reqBody,
+    {
+      httpsRequest: https.request,
+      decompressBuffer,
+      log,
+      trackUpstream,
+      isStopping: () => Boolean(stoppingProxy),
+      loadCustomModels,
+      recordOfficialQuota,
+      inspectUpstreamExperimentsFlags,
+      cloudCodeRouting,
+      aicodeOrigin,
+    },
+    nativeSubagent,
+  );
 }
 
 // ─── File Data Resolver ────────────────────────────────────────────────────
@@ -1680,202 +942,6 @@ function handleCustomModelRequest(
     'request',
     preparedSubagent,
   );
-}
-
-// ─── Protobuf Utilities ────────────────────────────────────────────────────
-
-interface ProtoField {
-  tag: number; // full tag (field_number << 3 | wire_type)
-  wireType: number;
-  fieldNum: number;
-  value: number | Buffer | ProtoField[];
-  start: number;
-  end: number;
-}
-
-export function readVarint(buf: Buffer, offset: number): { value: number; bigValue: bigint; bytes: number } {
-  if (offset < 0 || offset >= buf.length) {
-    throw new RangeError('Varint offset out of bounds');
-  }
-  let result = 0n;
-  let shift = 0n;
-  let bytes = 0;
-  while (offset + bytes < buf.length) {
-    if (bytes >= 10) {
-      throw new RangeError('Varint exceeds 10-byte 64-bit limit');
-    }
-    const byte = buf[offset + bytes];
-    if (bytes === 9 && (byte & 0x7e) !== 0) {
-      throw new RangeError('Varint overflows 64-bit unsigned integer');
-    }
-    result |= BigInt(byte & 0x7f) << shift;
-    bytes++;
-    if ((byte & 0x80) === 0) {
-      const numVal = result <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(result) : Number.MAX_SAFE_INTEGER;
-      return { value: numVal, bigValue: result, bytes };
-    }
-    shift += 7n;
-  }
-  throw new RangeError('Truncated varint');
-}
-
-export function encodeVarint(value: number | bigint): Buffer {
-  const parts: number[] = [];
-  let v =
-    typeof value === 'bigint'
-      ? BigInt.asUintN(64, value)
-      : value < 0
-        ? BigInt.asUintN(32, BigInt(Math.trunc(value)))
-        : BigInt.asUintN(64, BigInt(Math.trunc(value)));
-  do {
-    let b = Number(v & 0x7fn);
-    v >>= 7n;
-    if (v !== 0n) b |= 0x80;
-    parts.push(b);
-  } while (v !== 0n);
-  return Buffer.from(parts);
-}
-
-export function parseProto(buf: Buffer, offset: number, end: number): ProtoField[] {
-  if (offset < 0 || end < offset || end > buf.length) {
-    throw new RangeError('Protobuf slice out of bounds');
-  }
-  const fields: ProtoField[] = [];
-  let pos = offset;
-  while (pos < end) {
-    const start = pos;
-    const tagVarint = readVarint(buf, pos);
-    const tag = tagVarint.value;
-    const wireType = tag & 0x07;
-    const fieldNum = tag >>> 3;
-    if (fieldNum === 0) throw new RangeError('Invalid protobuf field number 0');
-    pos += tagVarint.bytes;
-    if (pos > end) throw new RangeError('Truncated protobuf field tag');
-
-    if (wireType === 0) {
-      const v = readVarint(buf, pos);
-      if (pos + v.bytes > end) throw new RangeError('Truncated protobuf varint value');
-      fields.push({ tag, wireType, fieldNum, value: v.value, start, end: pos + v.bytes });
-      pos += v.bytes;
-    } else if (wireType === 2) {
-      const lenVarint = readVarint(buf, pos);
-      pos += lenVarint.bytes;
-      const len = lenVarint.value;
-      if (len < 0 || pos + len > end) {
-        throw new RangeError('Protobuf length-delimited field exceeds bounds');
-      }
-      const slice = buf.subarray(pos, pos + len);
-      let nested: ProtoField[] | undefined;
-      if (len > 0) {
-        try {
-          const candidate = parseProto(buf, pos, pos + len);
-          if (candidate.length > 0 && candidate[candidate.length - 1].end === pos + len) {
-            nested = candidate;
-          }
-        } catch {
-          nested = undefined;
-        }
-      }
-      fields.push({
-        tag,
-        wireType,
-        fieldNum,
-        value: nested ?? slice,
-        start,
-        end: pos + len,
-      });
-      pos += len;
-    } else if (wireType === 1) {
-      if (pos + 8 > end) throw new RangeError('Truncated protobuf 64-bit field');
-      fields.push({ tag, wireType, fieldNum, value: buf.subarray(pos, pos + 8), start, end: pos + 8 });
-      pos += 8;
-    } else if (wireType === 5) {
-      if (pos + 4 > end) throw new RangeError('Truncated protobuf 32-bit field');
-      fields.push({ tag, wireType, fieldNum, value: buf.subarray(pos, pos + 4), start, end: pos + 4 });
-      pos += 4;
-    } else {
-      throw new Error(`Unsupported protobuf wire type: ${wireType}`);
-    }
-  }
-  return fields;
-}
-
-export function encodeProtoBuf(fields: { tag: number; value: Buffer }[]): Buffer {
-  const parts: Buffer[] = [];
-  for (const field of fields) {
-    const tagBuf = encodeVarint(field.tag);
-    const data = field.value;
-    if ((field.tag & 0x07) === 2) {
-      parts.push(tagBuf, encodeVarint(data.length), data);
-    } else {
-      parts.push(tagBuf, data);
-    }
-  }
-  return Buffer.concat(parts);
-}
-
-function findModelEntryFieldTag(fields: ProtoField[]): number | null {
-  const tagCounts = new Map<number, number>();
-  for (const f of fields) {
-    if (f.wireType === 2) {
-      tagCounts.set(f.tag, (tagCounts.get(f.tag) || 0) + 1);
-    }
-  }
-  let bestTag: number | null = null;
-  let bestCount = 0;
-  for (const [tag, count] of tagCounts) {
-    if (count > bestCount) {
-      bestCount = count;
-      bestTag = tag;
-    }
-  }
-  if (bestTag !== null && bestCount >= 2) {
-    // Verify it has nested messages
-    const sample = fields.find((f) => f.tag === bestTag && Array.isArray(f.value));
-    if (sample) return bestTag;
-  }
-  return bestTag;
-}
-
-function extractFieldMapping(entry: ProtoField[]): Map<number, 'string' | 'varint' | 'bytes'> {
-  const mapping = new Map<number, 'string' | 'varint' | 'bytes'>();
-  for (const f of entry) {
-    if (f.wireType === 2 && Buffer.isBuffer(f.value)) {
-      mapping.set(f.fieldNum, 'string');
-    } else if (f.wireType === 0) {
-      mapping.set(f.fieldNum, 'varint');
-    } else if (f.wireType === 2 && Array.isArray(f.value)) {
-      mapping.set(f.fieldNum, 'bytes');
-    }
-  }
-  return mapping;
-}
-
-function encodeModelEntryForGetModels(
-  name: string,
-  displayName: string,
-  mapping: Map<number, 'string' | 'varint' | 'bytes'>,
-): Buffer {
-  const fields: { tag: number; value: Buffer }[] = [];
-  for (const [fieldNum, protoType] of mapping) {
-    if (protoType === 'string') {
-      const tag = (fieldNum << 3) | 2;
-      if (fieldNum === 1) {
-        fields.push({ tag, value: Buffer.from(name, 'utf-8') });
-      } else if (fieldNum === 2) {
-        fields.push({ tag, value: Buffer.from(displayName, 'utf-8') });
-      } else {
-        fields.push({ tag, value: Buffer.alloc(0) });
-      }
-    } else if (protoType === 'varint') {
-      const tag = (fieldNum << 3) | 0;
-      fields.push({ tag, value: encodeVarint(0) });
-    } else {
-      const tag = (fieldNum << 3) | 2;
-      fields.push({ tag, value: Buffer.alloc(0) });
-    }
-  }
-  return encodeProtoBuf(fields);
 }
 
 // ─── GetAvailableModels Proxy Handler ───────────────────────────────────────

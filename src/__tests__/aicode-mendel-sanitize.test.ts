@@ -13,6 +13,9 @@ import {
 } from '../proxy/thoughtSignatureSanitizer';
 import { mapGeminiToGoogle } from '../proxy/translators/google';
 import * as modelCatalog from '../proxy/modelCatalog';
+import * as protobufCodec from '../proxy/protobufCodec';
+import * as catalogInjector from '../proxy/catalogInjector';
+import * as googleForwarder from '../proxy/googleForwarder';
 import * as modelCache from '../proxy/modelCache';
 import * as modelUtils from '../proxy/modelUtils';
 import * as modelIdentity from '../modelIdentity';
@@ -112,6 +115,9 @@ async function proxyFixture(upstream: string, models: Record<string, unknown>[])
     './proxy/modelCache': modelCache,
     './proxy/modelUtils': modelUtils,
     './proxy/modelCatalog': modelCatalog,
+    './proxy/protobufCodec': protobufCodec,
+    './proxy/catalogInjector': catalogInjector,
+    './proxy/googleForwarder': googleForwarder,
     './proxy/thoughtSignatureSanitizer': thoughtSignatureSanitizer,
     './modelIdentity': modelIdentity,
     './proxy/subagentRouting': subagentRoutingModule,

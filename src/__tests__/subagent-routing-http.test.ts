@@ -12,6 +12,9 @@ import type { CustomModel, ProxyStartOptions } from '../proxy';
 import { listenProxy } from '../proxy/listen';
 import { CloudCodeRouting } from '../proxy/cloudCodeRouting';
 import * as modelCatalog from '../proxy/modelCatalog';
+import * as protobufCodec from '../proxy/protobufCodec';
+import * as catalogInjector from '../proxy/catalogInjector';
+import * as googleForwarder from '../proxy/googleForwarder';
 import * as modelIdentity from '../modelIdentity';
 import * as modelUtils from '../proxy/modelUtils';
 import * as customRequest from '../proxy/customRequest';
@@ -94,6 +97,9 @@ async function fixture(models: CustomModel[], fallback: string) {
     },
     './proxy/modelUtils': modelUtils,
     './proxy/modelCatalog': modelCatalog,
+    './proxy/protobufCodec': protobufCodec,
+    './proxy/catalogInjector': catalogInjector,
+    './proxy/googleForwarder': googleForwarder,
     './modelIdentity': modelIdentity,
     './proxy/cloudCodeRouting': { CloudCodeRouting },
     './proxy/subagentRouting': subagentRouting,
@@ -1176,6 +1182,9 @@ describe('built-in parent to custom subagent through native Google HTTP forwardi
       },
       './proxy/modelUtils': modelUtils,
       './proxy/modelCatalog': modelCatalog,
+      './proxy/protobufCodec': protobufCodec,
+      './proxy/catalogInjector': catalogInjector,
+      './proxy/googleForwarder': googleForwarder,
       './modelIdentity': modelIdentity,
       './proxy/cloudCodeRouting': { CloudCodeRouting },
       './proxy/subagentRouting': subagentRouting,

@@ -14,6 +14,9 @@ import ts from 'typescript';
 import { listenProxy } from '../proxy/listen';
 import { CloudCodeRouting } from '../proxy/cloudCodeRouting';
 import * as modelCatalog from '../proxy/modelCatalog';
+import * as protobufCodec from '../proxy/protobufCodec';
+import * as catalogInjector from '../proxy/catalogInjector';
+import * as googleForwarder from '../proxy/googleForwarder';
 import * as modelUtils from '../proxy/modelUtils';
 import * as modelIdentity from '../modelIdentity';
 import * as customRequest from '../proxy/customRequest';
@@ -105,6 +108,9 @@ async function fixture(
     },
     './proxy/modelUtils': modelUtils,
     './proxy/modelCatalog': modelCatalog,
+    './proxy/protobufCodec': protobufCodec,
+    './proxy/catalogInjector': catalogInjector,
+    './proxy/googleForwarder': googleForwarder,
     './modelIdentity': modelIdentity,
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,

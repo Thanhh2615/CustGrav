@@ -12,6 +12,9 @@ import ts from 'typescript';
 import * as shared from '../proxy/shared';
 import * as modelCache from '../proxy/modelCache';
 import * as modelCatalog from '../proxy/modelCatalog';
+import * as protobufCodec from '../proxy/protobufCodec';
+import * as catalogInjector from '../proxy/catalogInjector';
+import * as googleForwarder from '../proxy/googleForwarder';
 import * as modelUtils from '../proxy/modelUtils';
 import * as modelIdentity from '../modelIdentity';
 import * as customRequest from '../proxy/customRequest';
@@ -284,6 +287,9 @@ function loadRealProxy(httpsOverride?: { request: typeof http.request }): Loaded
     './proxy/shared': shared,
     './proxy/modelCache': modelCache,
     './proxy/modelCatalog': modelCatalog,
+    './proxy/protobufCodec': protobufCodec,
+    './proxy/catalogInjector': catalogInjector,
+    './proxy/googleForwarder': googleForwarder,
     './proxy/modelUtils': modelUtils,
     './modelIdentity': modelIdentity,
     './proxy/customRequest': customRequest,
