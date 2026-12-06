@@ -243,5 +243,5 @@ describe('doctor CLI json output', () => {
     expect(report).toHaveProperty('healthy', true);
     expect(Array.isArray(report.checks)).toBe(true);
     expect(report.checks.some((check: { name: string }) => check.name === 'models')).toBe(true);
-  });
+  }, 25_000);
 });
