@@ -58,10 +58,12 @@ const circuits = new CircuitBreaker();
 const proxyStartedAt = Date.now();
 const controllers = new Set<AbortController>();
 const COMPAT_OPT_OUT_MAX = 256;
+const MAX_DELAY_MS = 31 * 24 * 60 * 60 * 1000;
 const streamUsageOptOut = new Set<string>();
 const promptCacheKeyOptOut = new Set<string>();
 const anthropicBetaOptOut = new Set<string>();
 const anthropicCacheTtlOptOut = new Set<string>();
+const stopSequencesOptOut = new Set<string>();
 const PROMPT_CACHE_KEY_DOMAIN = 'antigravity-add-model:openai-prompt-cache-key:v1';
 const FALLBACK_FINGERPRINT_CHAR_LIMIT = 16_384;
 const MAX_FINGERPRINT_CONTENTS = 16;
@@ -252,9 +254,8 @@ export function deriveOpenAIPromptCacheKey(
   return formatUuidV5FromDigest(digest);
 }
 
-function isUnknownParameterErrorBody(errorBody: string): boolean {
+function hasUnknownParameterPhrase(errorBody: string): boolean {
   return (
-    /\bprompt_cache_key\b/i.test(errorBody) ||
     /\b(?:unknown|unrecognized|unsupported|unexpected|extraneous|disallowed|forbidden)\s+(?:parameter|field|argument|property|key|input|keyword)/i.test(
       errorBody,
     ) ||
@@ -262,6 +263,67 @@ function isUnknownParameterErrorBody(errorBody: string): boolean {
     /additional\s+properties\s+(?:are\s+)?not\s+allowed/i.test(errorBody) ||
     /unrecognized\s+request\s+argument/i.test(errorBody)
   );
+}
+
+function isUnknownParameterErrorBody(errorBody: string): boolean {
+  return /\bprompt_cache_key\b/i.test(errorBody) || hasUnknownParameterPhrase(errorBody);
+}
+
+function isStopParameterUnsupportedError(errorBody: string): boolean {
+  return /\b(?:stop_sequences|stop)\b/i.test(errorBody) && hasUnknownParameterPhrase(errorBody);
+}
+
+function parsePositiveSecondsToMs(raw: unknown): number {
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) return 0;
+    return Math.min(MAX_DELAY_MS, Math.ceil(raw * 1000));
+  }
+  if (typeof raw !== 'string') return 0;
+  const trimmed = raw.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return 0;
+  const seconds = Number(trimmed);
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+  return Math.min(MAX_DELAY_MS, Math.ceil(seconds * 1000));
+}
+
+function extractJsonRetryAfterMs(trimmed: string): number {
+  if (!trimmed.startsWith('{')) return 0;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return 0;
+  }
+  if (!isPlainRecord(parsed)) return 0;
+  const topLevelMs = parsePositiveSecondsToMs(parsed.retry_after);
+  if (topLevelMs > 0) return topLevelMs;
+  return isPlainRecord(parsed.error) ? parsePositiveSecondsToMs(parsed.error.retry_after) : 0;
+}
+
+export function parseBodyRetryAfterMs(errorBody: string): number {
+  const trimmed = errorBody.trim();
+  if (!trimmed) return 0;
+  const jsonMs = extractJsonRetryAfterMs(trimmed);
+  if (jsonMs > 0) return jsonMs;
+  const resetMatch = /\breset\s+after\s+(\d+(?:\.\d+)?)\s*s\b/i.exec(trimmed);
+  return resetMatch ? parsePositiveSecondsToMs(resetMatch[1]) : 0;
+}
+
+function resolveUpstreamRetryAfterMs(
+  status: number,
+  retryAfterHeader: string | string[] | undefined,
+  errorBody: string,
+  decision?: GoogleRateLimitDecision,
+): number {
+  if (decision?.retryAfterMs !== undefined) return decision.retryAfterMs;
+  const firstHeader = Array.isArray(retryAfterHeader) ? retryAfterHeader[0] : retryAfterHeader;
+  if (typeof firstHeader === 'string' && firstHeader.trim().length > 0) {
+    return parseRetryAfter(retryAfterHeader);
+  }
+  if (status === 408 || status === 429 || status >= 500) {
+    return parseBodyRetryAfterMs(errorBody);
+  }
+  return 0;
 }
 const counts = {
   requests: 0,
@@ -295,6 +357,7 @@ export function stopCustomRequests(): void {
   promptCacheKeyOptOut.clear();
   anthropicBetaOptOut.clear();
   anthropicCacheTtlOptOut.clear();
+  stopSequencesOptOut.clear();
 }
 
 function defaultRpcStatus(httpStatus: number): string {
@@ -922,6 +985,7 @@ export async function runCustomModelRequest(
         let retriedWithoutAnthropicCacheControl = false;
         let retriedWithoutAnthropicBeta = false;
         let retriedWithoutCacheTtl = false;
+        let retriedWithoutStopSequences = false;
 
         for (let iter = 0; iter < maxIterations; iter++) {
           const stateKey = randomUUID();
@@ -1035,6 +1099,7 @@ export async function runCustomModelRequest(
               (hasConfiguredBetaList || (model.anthropicCacheTtl === '1h' && !suppressAutoCacheTtlBeta));
             let sentConfiguredAnthropicBeta = false;
             let sentAnthropicCacheTtl = false;
+            let sentStopSequences = false;
             if (cloudCode) {
               const identity =
                 nonBlankString(originalBody.sessionId) ??
@@ -1132,6 +1197,18 @@ export async function runCustomModelRequest(
               }
               sentAnthropicCacheTtl =
                 format === 'anthropic' && effectiveCacheTtl === '1h' && hasAnthropicCacheControlTtl(payload);
+              if (format === 'anthropic' || format === 'openai') {
+                const stopField = format === 'anthropic' ? 'stop_sequences' : 'stop';
+                if (payload[stopField] !== undefined) {
+                  if (retriedWithoutStopSequences || hasCompatFieldUnsupported(stopSequencesOptOut, optOutKey)) {
+                    const withoutStop: Record<string, unknown> = { ...payload };
+                    delete withoutStop[stopField];
+                    payload = withoutStop;
+                  } else {
+                    sentStopSequences = true;
+                  }
+                }
+              }
               if (format === 'google') {
                 payload = sanitizeGoogleRequestObject(payload).value;
               }
@@ -1327,6 +1404,20 @@ export async function runCustomModelRequest(
               }
               if (
                 (status === 400 || status === 422) &&
+                sentStopSequences &&
+                !retriedWithoutStopSequences &&
+                !res.headersSent &&
+                !upstreamOutput &&
+                !isOverflowError &&
+                isStopParameterUnsupportedError(errorBody)
+              ) {
+                retriedWithoutStopSequences = true;
+                upstream.destroy();
+                iter -= 1;
+                continue;
+              }
+              if (
+                (status === 400 || status === 422) &&
                 (shouldInjectStreamUsage || shouldInjectPromptCacheKey) &&
                 !res.headersSent &&
                 !upstreamOutput &&
@@ -1334,8 +1425,15 @@ export async function runCustomModelRequest(
               ) {
                 const mentionsStreamOptions = /\bstream_options\b|include_usage/i.test(errorBody);
                 const mentionsPromptCacheKey = /\bprompt_cache_key\b/i.test(errorBody);
+                const repeatedStopRejection =
+                  retriedWithoutStopSequences &&
+                  !mentionsStreamOptions &&
+                  !mentionsPromptCacheKey &&
+                  isStopParameterUnsupportedError(errorBody);
                 let strippedCompatField = false;
-                if (shouldInjectPromptCacheKey && mentionsPromptCacheKey && !mentionsStreamOptions) {
+                if (repeatedStopRejection) {
+                  strippedCompatField = false;
+                } else if (shouldInjectPromptCacheKey && mentionsPromptCacheKey && !mentionsStreamOptions) {
                   retriedWithoutPromptCacheKey = true;
                   strippedCompatField = true;
                 } else if (shouldInjectStreamUsage && mentionsStreamOptions && !mentionsPromptCacheKey) {
@@ -1363,7 +1461,12 @@ export async function runCustomModelRequest(
                 cloudCode && isGoogleQuotaFailure(status, errorBody)
                   ? classifyGoogleRateLimit(errorBody, upstream.headers['retry-after'])
                   : undefined;
-              const retryAfter = decision?.retryAfterMs ?? parseRetryAfter(upstream.headers['retry-after']);
+              const retryAfter = resolveUpstreamRetryAfterMs(
+                status,
+                upstream.headers['retry-after'],
+                errorBody,
+                decision,
+              );
               upstream.destroy();
               throw classifyUpstreamFailure(status, errorBody, {
                 cloudCode,
@@ -1383,6 +1486,9 @@ export async function runCustomModelRequest(
             }
             if (retriedWithoutCacheTtl) {
               markCompatFieldUnsupported(anthropicCacheTtlOptOut, optOutKey);
+            }
+            if (retriedWithoutStopSequences) {
+              markCompatFieldUnsupported(stopSequencesOptOut, optOutKey);
             }
 
             const createUpstreamError = (

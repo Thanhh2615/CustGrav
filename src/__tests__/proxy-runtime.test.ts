@@ -3,7 +3,13 @@ import * as http from 'node:http';
 import * as zlib from 'node:zlib';
 import { randomUUID } from 'node:crypto';
 import type { CustomModel } from '../proxy';
-import { buildFallbackChain, getProxyMetrics, runCustomModelRequest, stopCustomRequests } from '../proxy/customRequest';
+import {
+  buildFallbackChain,
+  getProxyMetrics,
+  parseBodyRetryAfterMs,
+  runCustomModelRequest,
+  stopCustomRequests,
+} from '../proxy/customRequest';
 import { stopCleanupInterval } from '../proxy/shared';
 import { CircuitBreaker } from '../proxy/circuitBreaker';
 import { applyRequestOptions, parseRetryAfter, trimContext } from '../proxy/requestOptions';
@@ -3393,6 +3399,585 @@ describe('customRequest parity: RPC errors, decompression, lifecycle, and header
         { type: 'text', text: 'Checking file.' },
         { type: 'tool_use', id: 'toolu_retry_ok', name: 'view_file', input: { path: '/a.ts' } },
       ]);
+    });
+  });
+
+  describe('C4: 400/422 stop_sequences/stop retry opt-out and body retry_after fallback', () => {
+    function isPlainObject(value: unknown): value is Record<string, unknown> {
+      return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+    }
+
+    async function readJsonRecord(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+      const parsed: unknown = await body(req);
+      if (!isPlainObject(parsed)) throw new Error('Expected JSON object request body');
+      return parsed;
+    }
+
+    function sendAnthropicText(res: http.ServerResponse, text: string): void {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          id: 'msg_c4_ok',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-sonnet-5-5',
+          content: [{ type: 'text', text }],
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 10, output_tokens: 4 },
+        }),
+      );
+    }
+
+    function sendOpenAiSseText(res: http.ServerResponse, text: string): void {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      sse(res, { id: 'chatcmpl_c4', choices: [{ index: 0, delta: { content: text }, finish_reason: null }] });
+      sse(res, {
+        id: 'chatcmpl_c4',
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 8, completion_tokens: 2, total_tokens: 10 },
+      });
+      res.write('data: [DONE]\n\n');
+      res.end();
+    }
+
+    it('retries Anthropic once without stop_sequences on HTTP 400/422, caches opt-out per (apiUrl, externalModelName), and clears on stopCustomRequests()', async () => {
+      const seen: Array<{ statusCode: number; payload: Record<string, unknown> }> = [];
+      let rejectStatus = 400;
+      const upstream = await serve(async (req, res) => {
+        const payload = await readJsonRecord(req);
+        if (Object.prototype.hasOwnProperty.call(payload, 'stop_sequences')) {
+          seen.push({ statusCode: rejectStatus, payload });
+          res.writeHead(rejectStatus, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'stop_sequences: Extra inputs are not permitted' } }));
+          return;
+        }
+        seen.push({ statusCode: 200, payload });
+        sendAnthropicText(res, 'anthropic-stop-recovered');
+      });
+
+      const primary = model(`${upstream}/v1/messages`, {
+        provider: 'anthropic',
+        apiFormat: 'anthropic',
+        externalModelName: 'c2a/claude-sonnet-5-5',
+        maxRetries: 0,
+      });
+      const sibling = model(`${upstream}/v1/messages`, {
+        provider: 'anthropic',
+        apiFormat: 'anthropic',
+        externalModelName: 'c2a/claude-sonnet-5-5-sibling',
+        maxRetries: 0,
+      });
+      const reqBody: GeminiBody = {
+        contents: [{ role: 'user', parts: [{ text: 'Say hi' }] }],
+        generationConfig: { stopSequences: ['STOP_HERE'] },
+      };
+      const primaryProxy = await serve((_req, res) => {
+        void runCustomModelRequest(res, primary, reqBody, false, [primary], false);
+      });
+      const siblingProxy = await serve((_req, res) => {
+        void runCustomModelRequest(res, sibling, reqBody, false, [sibling], false);
+      });
+
+      // Request 1 (HTTP 400 exact c2a e2e_07 payload): sends stop_sequences -> retries once without it -> 200.
+      const res1 = await fetch(primaryProxy);
+      expect(res1.status).toBe(200);
+      expect(await res1.text()).toContain('anthropic-stop-recovered');
+      expect(seen).toHaveLength(2);
+      expect(seen[0].payload.stop_sequences).toEqual(['STOP_HERE']);
+      expect(Object.prototype.hasOwnProperty.call(seen[1].payload, 'stop_sequences')).toBe(false);
+
+      // Request 2: cached opt-out omits stop_sequences immediately (single upstream attempt).
+      const res2 = await fetch(primaryProxy);
+      expect(res2.status).toBe(200);
+      expect(seen).toHaveLength(3);
+      expect(Object.prototype.hasOwnProperty.call(seen[2].payload, 'stop_sequences')).toBe(false);
+
+      // Sibling model with HTTP 422 is not opted out yet, retries once without stop_sequences, and caches opt-out.
+      rejectStatus = 422;
+      const sibRes1 = await fetch(siblingProxy);
+      expect(sibRes1.status).toBe(200);
+      expect(seen).toHaveLength(5);
+      expect(seen[3].payload.stop_sequences).toEqual(['STOP_HERE']);
+      expect(Object.prototype.hasOwnProperty.call(seen[4].payload, 'stop_sequences')).toBe(false);
+
+      const sibRes2 = await fetch(siblingProxy);
+      expect(sibRes2.status).toBe(200);
+      expect(seen).toHaveLength(6);
+      expect(Object.prototype.hasOwnProperty.call(seen[5].payload, 'stop_sequences')).toBe(false);
+
+      // stopCustomRequests() clears stopSequencesOptOut.
+      stopCustomRequests();
+      rejectStatus = 400;
+      const res3 = await fetch(primaryProxy);
+      expect(res3.status).toBe(200);
+      expect(seen).toHaveLength(8);
+      expect(seen[6].payload.stop_sequences).toEqual(['STOP_HERE']);
+      expect(Object.prototype.hasOwnProperty.call(seen[7].payload, 'stop_sequences')).toBe(false);
+    });
+
+    it('retries OpenAI once without stop on HTTP 400 (c2a stop_sequences message) and HTTP 422 (stop message), preserves stream_options/prompt_cache_key, and caches opt-out', async () => {
+      const seen: Record<string, unknown>[] = [];
+      let rejectStatus = 400;
+      let rejectMessage = 'stop_sequences: Extra inputs are not permitted';
+      const upstream = await serve(async (req, res) => {
+        const payload = await readJsonRecord(req);
+        seen.push(payload);
+        if (Object.prototype.hasOwnProperty.call(payload, 'stop')) {
+          res.writeHead(rejectStatus, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: rejectMessage } }));
+          return;
+        }
+        if (payload.stream === true) {
+          sendOpenAiSseText(res, 'openai-stream-recovered');
+          return;
+        }
+        success(res, 'openai-json-recovered');
+      });
+
+      const streamModel = model(`${upstream}/v1/chat/completions`, {
+        provider: 'openai',
+        apiFormat: 'openai',
+        externalModelName: 'c2a/claude-sonnet-5-5',
+        maxRetries: 0,
+      });
+      const jsonModel = model(`${upstream}/v1/chat/completions`, {
+        provider: 'openai',
+        apiFormat: 'openai',
+        externalModelName: 'strict-openai-422',
+        maxRetries: 0,
+      });
+      const reqBody: GeminiBody = {
+        contents: [{ role: 'user', parts: [{ text: 'Hello OpenAI' }] }],
+        generationConfig: { stopSequences: ['END'] },
+      };
+      const streamProxy = await serve((_req, res) => {
+        void runCustomModelRequest(res, streamModel, reqBody, true, [streamModel], false);
+      });
+      const jsonProxy = await serve((_req, res) => {
+        void runCustomModelRequest(res, jsonModel, reqBody, false, [jsonModel], false);
+      });
+
+      // Exact c2a e2e_08 payload: OpenAI endpoint rejects stop with "stop_sequences: Extra inputs are not permitted".
+      const s1 = await fetch(streamProxy);
+      expect(s1.status).toBe(200);
+      expect(await s1.text()).toContain('openai-stream-recovered');
+      expect(seen).toHaveLength(2);
+      expect(seen[0].stop).toEqual(['END']);
+      expect(seen[0].stream_options).toEqual({ include_usage: true });
+      expect(typeof seen[0].prompt_cache_key).toBe('string');
+      expect(Object.prototype.hasOwnProperty.call(seen[1], 'stop')).toBe(false);
+      expect(seen[1].stream_options).toEqual({ include_usage: true });
+      expect(seen[1].prompt_cache_key).toBe(seen[0].prompt_cache_key);
+
+      // Cached opt-out omits stop on next request without poisoning stream_options/prompt_cache_key.
+      const s2 = await fetch(streamProxy);
+      expect(s2.status).toBe(200);
+      expect(seen).toHaveLength(3);
+      expect(Object.prototype.hasOwnProperty.call(seen[2], 'stop')).toBe(false);
+      expect(seen[2].stream_options).toEqual({ include_usage: true });
+      expect(seen[2].prompt_cache_key).toBe(seen[0].prompt_cache_key);
+
+      // Separate model on HTTP 422 mentioning "Unknown parameter: 'stop'".
+      rejectStatus = 422;
+      rejectMessage = "Unknown parameter: 'stop'";
+      const j1 = await fetch(jsonProxy);
+      expect(j1.status).toBe(200);
+      expect(await j1.text()).toContain('openai-json-recovered');
+      expect(seen).toHaveLength(5);
+      expect(seen[3].stop).toEqual(['END']);
+      expect(Object.prototype.hasOwnProperty.call(seen[4], 'stop')).toBe(false);
+      expect(typeof seen[4].prompt_cache_key).toBe('string');
+
+      const j2 = await fetch(jsonProxy);
+      expect(j2.status).toBe(200);
+      expect(seen).toHaveLength(6);
+      expect(Object.prototype.hasOwnProperty.call(seen[5], 'stop')).toBe(false);
+    });
+
+    it('does not poison stopSequencesOptOut when retry fails with 400 or 500, and skips unrelated stop validation errors', async () => {
+      type Mode = 'double-400' | '400-then-500' | 'non-unknown-400' | 'prompt-cache-key-stop-word' | 'ok';
+      let mode: Mode = 'double-400';
+      let attemptInCase = 0;
+      const anthPayloads: Record<string, unknown>[] = [];
+      const openAiPayloads: Record<string, unknown>[] = [];
+
+      const upstream = await serve(async (req, res) => {
+        const payload = await readJsonRecord(req);
+        const isAnthropic = req.url?.includes('/messages') === true;
+        if (isAnthropic) anthPayloads.push(payload);
+        else openAiPayloads.push(payload);
+        attemptInCase += 1;
+
+        if (mode === 'double-400') {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              error: {
+                message: isAnthropic
+                  ? 'stop_sequences: Extra inputs are not permitted'
+                  : 'stop: Extra inputs are not permitted',
+              },
+            }),
+          );
+          return;
+        }
+        if (mode === '400-then-500') {
+          if (attemptInCase === 1) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'stop_sequences: Extra inputs are not permitted' } }));
+            return;
+          }
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'backend exploded' } }));
+          return;
+        }
+        if (mode === 'non-unknown-400') {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'stop_sequences must contain at most 4 items' } }));
+          return;
+        }
+        if (mode === 'prompt-cache-key-stop-word' && Object.prototype.hasOwnProperty.call(payload, 'prompt_cache_key')) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'Invalid prompt_cache_key: must not contain stop word' } }));
+          return;
+        }
+        if (isAnthropic) sendAnthropicText(res, 'not-poisoned');
+        else success(res, 'not-poisoned');
+      });
+
+      const anthModel = model(`${upstream}/v1/messages`, {
+        provider: 'anthropic',
+        apiFormat: 'anthropic',
+        externalModelName: 'claude-no-poison',
+        maxRetries: 0,
+      });
+      const openAiModel = model(`${upstream}/v1/chat/completions`, {
+        provider: 'openai',
+        apiFormat: 'openai',
+        externalModelName: 'openai-no-poison',
+        maxRetries: 0,
+      });
+      const reqBody: GeminiBody = {
+        contents: [{ role: 'user', parts: [{ text: 'Check poison guard' }] }],
+        generationConfig: { stopSequences: ['HALT'] },
+      };
+      const anthProxy = await serve((_req, res) => {
+        void runCustomModelRequest(res, anthModel, reqBody, false, [anthModel], false);
+      });
+      const openAiProxy = await serve((_req, res) => {
+        void runCustomModelRequest(res, openAiModel, reqBody, false, [openAiModel], false);
+      });
+
+      // Anthropic 400 -> 400: exactly 2 calls, cache NOT poisoned.
+      mode = 'double-400';
+      attemptInCase = 0;
+      expect((await fetch(anthProxy)).status).toBe(400);
+      expect(anthPayloads).toHaveLength(2);
+      expect(anthPayloads[0].stop_sequences).toEqual(['HALT']);
+      expect(Object.prototype.hasOwnProperty.call(anthPayloads[1], 'stop_sequences')).toBe(false);
+
+      mode = 'ok';
+      expect((await fetch(anthProxy)).status).toBe(200);
+      expect(anthPayloads).toHaveLength(3);
+      expect(anthPayloads[2].stop_sequences).toEqual(['HALT']);
+
+      // Anthropic 400 -> 500: exactly 2 calls, cache NOT poisoned.
+      mode = '400-then-500';
+      attemptInCase = 0;
+      expect((await fetch(anthProxy)).status).toBe(500);
+      expect(anthPayloads).toHaveLength(5);
+
+      mode = 'ok';
+      expect((await fetch(anthProxy)).status).toBe(200);
+      expect(anthPayloads).toHaveLength(6);
+      expect(anthPayloads[5].stop_sequences).toEqual(['HALT']);
+
+      // Anthropic non-unknown-parameter 400: 1 call (no retry).
+      mode = 'non-unknown-400';
+      expect((await fetch(anthProxy)).status).toBe(400);
+      expect(anthPayloads).toHaveLength(7);
+
+      // OpenAI 400 -> 400: exactly 2 calls (no spurious prompt_cache_key retry), cache NOT poisoned.
+      mode = 'double-400';
+      attemptInCase = 0;
+      expect((await fetch(openAiProxy)).status).toBe(400);
+      expect(openAiPayloads).toHaveLength(2);
+      expect(openAiPayloads[0].stop).toEqual(['HALT']);
+      expect(Object.prototype.hasOwnProperty.call(openAiPayloads[1], 'stop')).toBe(false);
+
+      mode = 'ok';
+      expect((await fetch(openAiProxy)).status).toBe(200);
+      expect(openAiPayloads).toHaveLength(3);
+      expect(openAiPayloads[2].stop).toEqual(['HALT']);
+
+      // OpenAI 400 -> 500: exactly 2 calls, cache NOT poisoned.
+      mode = '400-then-500';
+      attemptInCase = 0;
+      expect((await fetch(openAiProxy)).status).toBe(500);
+      expect(openAiPayloads).toHaveLength(5);
+
+      mode = 'ok';
+      expect((await fetch(openAiProxy)).status).toBe(200);
+      expect(openAiPayloads).toHaveLength(6);
+      expect(openAiPayloads[5].stop).toEqual(['HALT']);
+
+      // OpenAI prompt_cache_key error containing English word "stop" strips prompt_cache_key, NOT stop.
+      mode = 'prompt-cache-key-stop-word';
+      expect((await fetch(openAiProxy)).status).toBe(200);
+      expect(openAiPayloads).toHaveLength(8);
+      expect(openAiPayloads[6].stop).toEqual(['HALT']);
+      expect(typeof openAiPayloads[6].prompt_cache_key).toBe('string');
+      expect(openAiPayloads[7].stop).toEqual(['HALT']);
+      expect(Object.prototype.hasOwnProperty.call(openAiPayloads[7], 'prompt_cache_key')).toBe(false);
+    });
+
+    it('evicts the least-recently-used stopSequencesOptOut entry beyond COMPAT_OPT_OUT_MAX (256)', async () => {
+      const seenStopByModel = new Map<string, boolean[]>();
+      const upstream = await serve(async (req, res) => {
+        const payload = await readJsonRecord(req);
+        const modelId = typeof payload.model === 'string' ? payload.model : '';
+        const hasStop = Object.prototype.hasOwnProperty.call(payload, 'stop_sequences');
+        const history = seenStopByModel.get(modelId) ?? [];
+        history.push(hasStop);
+        seenStopByModel.set(modelId, history);
+        if (hasStop) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'stop_sequences: Extra inputs are not permitted' } }));
+          return;
+        }
+        sendAnthropicText(res, 'ok');
+      });
+
+      const reqBody: GeminiBody = {
+        contents: [{ role: 'user', parts: [{ text: 'lru' }] }],
+        generationConfig: { stopSequences: ['END'] },
+      };
+      const lruProxy = await serve((req, res) => {
+        const externalModelName = (req.url ?? '/m-0').slice(1);
+        const configured = model(`${upstream}/v1/messages`, {
+          provider: 'anthropic',
+          apiFormat: 'anthropic',
+          externalModelName,
+          maxRetries: 0,
+        });
+        void runCustomModelRequest(res, configured, reqBody, false, [configured], false);
+      });
+
+      // Insert m-0 (oldest) and m-1 (second oldest) strictly sequentially, then fill m-2..m-255 in bounded batches.
+      for (const id of ['m-0', 'm-1']) {
+        const response = await fetch(`${lruProxy}/${id}`);
+        expect(response.status).toBe(200);
+        await response.text();
+      }
+      for (let start = 2; start < 256; start += 16) {
+        const batch: Promise<void>[] = [];
+        const end = Math.min(256, start + 16);
+        for (let idx = start; idx < end; idx += 1) {
+          batch.push(
+            fetch(`${lruProxy}/m-${idx}`).then(async (response) => {
+              expect(response.status).toBe(200);
+              await response.text();
+            }),
+          );
+        }
+        await Promise.all(batch);
+      }
+      // Touch m-0 so m-1 becomes the least-recently-used key.
+      const touchRes = await fetch(`${lruProxy}/m-0`);
+      expect(touchRes.status).toBe(200);
+      await touchRes.text();
+      expect(seenStopByModel.get('m-0')).toEqual([true, false, false]);
+
+      // Insert 257th model (m-256) -> evicts m-1, keeps m-0.
+      const overflowRes = await fetch(`${lruProxy}/m-256`);
+      expect(overflowRes.status).toBe(200);
+      await overflowRes.text();
+
+      const keptRes = await fetch(`${lruProxy}/m-0`);
+      expect(keptRes.status).toBe(200);
+      await keptRes.text();
+      expect(seenStopByModel.get('m-0')).toEqual([true, false, false, false]);
+
+      const evictedRes = await fetch(`${lruProxy}/m-1`);
+      expect(evictedRes.status).toBe(200);
+      await evictedRes.text();
+      expect(seenStopByModel.get('m-1')).toEqual([true, false, true, false]);
+    });
+
+    it('parses JSON retry_after and reset after <N>s text hints with positive finite coercion and MAX_DELAY_MS cap', () => {
+      const maxDelayMs = 31 * 24 * 60 * 60 * 1000;
+      expect(parseBodyRetryAfterMs('Provider returned empty content (reset after 6s)')).toBe(6_000);
+      expect(
+        parseBodyRetryAfterMs(
+          JSON.stringify({ error: { message: 'Provider returned empty content (reset after 6s)' } }),
+        ),
+      ).toBe(6_000);
+      expect(parseBodyRetryAfterMs('Reset after 2.5s')).toBe(2_500);
+      expect(parseBodyRetryAfterMs('reset   after   6 s')).toBe(6_000);
+      expect(parseBodyRetryAfterMs('Provider returned empty content (reset after 1.25 s)')).toBe(1_250);
+      expect(parseBodyRetryAfterMs(JSON.stringify({ retry_after: 6 }))).toBe(6_000);
+      expect(parseBodyRetryAfterMs(JSON.stringify({ retry_after: ' 4.5 ' }))).toBe(4_500);
+      expect(parseBodyRetryAfterMs(JSON.stringify({ error: { message: 'busy', retry_after: 12 } }))).toBe(12_000);
+      expect(parseBodyRetryAfterMs('{"error":{"message":"truncated (reset after 9s)')).toBe(9_000);
+      // Capped strictly at MAX_DELAY_MS (31 days).
+      expect(parseBodyRetryAfterMs(JSON.stringify({ retry_after: 99_999_999 }))).toBe(maxDelayMs);
+      expect(parseBodyRetryAfterMs('Provider returned empty content (reset after 99999999s)')).toBe(maxDelayMs);
+      expect(parseBodyRetryAfterMs(JSON.stringify({ retry_after: '2678401' }))).toBe(maxDelayMs);
+      // Zero, negative, non-finite, wrong-unit, and empty inputs return 0.
+      expect(parseBodyRetryAfterMs('')).toBe(0);
+      expect(parseBodyRetryAfterMs('   ')).toBe(0);
+      expect(parseBodyRetryAfterMs(JSON.stringify({ retry_after: 0 }))).toBe(0);
+      expect(parseBodyRetryAfterMs(JSON.stringify({ retry_after: -5 }))).toBe(0);
+      expect(parseBodyRetryAfterMs(JSON.stringify({ retry_after: '0' }))).toBe(0);
+      expect(parseBodyRetryAfterMs(JSON.stringify({ retry_after: '-5' }))).toBe(0);
+      expect(parseBodyRetryAfterMs(JSON.stringify({ retry_after: 'abc' }))).toBe(0);
+      expect(parseBodyRetryAfterMs(JSON.stringify({ retry_after: '6s' }))).toBe(0);
+      expect(parseBodyRetryAfterMs(JSON.stringify({ retry_after: null }))).toBe(0);
+      expect(parseBodyRetryAfterMs(JSON.stringify({ retry_after: true }))).toBe(0);
+      expect(parseBodyRetryAfterMs('{"retry_after": 1e309}')).toBe(0);
+      expect(parseBodyRetryAfterMs('reset after 0s')).toBe(0);
+      expect(parseBodyRetryAfterMs('reset after 0.0s')).toBe(0);
+      expect(parseBodyRetryAfterMs('reset after -6s')).toBe(0);
+      expect(parseBodyRetryAfterMs('reset after 6ms')).toBe(0);
+      expect(parseBodyRetryAfterMs('reset after 6m')).toBe(0);
+      expect(parseBodyRetryAfterMs('preset after 6s')).toBe(0);
+      expect(parseBodyRetryAfterMs(`reset after ${'9'.repeat(400)}s`)).toBe(0);
+    });
+
+    it('uses HTTP 502 body reset-after hint (6000ms) only when Retry-After header is absent, bounded by request deadline', async () => {
+      const originalSetTimeout = globalThis.setTimeout;
+      let awaitingBackoff = false;
+      const backoffDelays: number[] = [];
+      const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delayMs, ...args) => {
+        if (awaitingBackoff && typeof delayMs === 'number' && delayMs !== 1_000 && delayMs < 15_000) {
+          backoffDelays.push(delayMs);
+          awaitingBackoff = false;
+          return originalSetTimeout(callback, 5, ...args);
+        }
+        return originalSetTimeout(callback, delayMs, ...args);
+      });
+
+      try {
+        let attempt = 0;
+        let responseBody = 'Provider returned empty content (reset after 6s)';
+        let retryAfterHeader: string | undefined;
+        const upstream = await serve((_req, res) => {
+          attempt += 1;
+          if (attempt === 1) {
+            awaitingBackoff = true;
+            const headers: http.OutgoingHttpHeaders = { 'Content-Type': 'text/plain' };
+            if (retryAfterHeader !== undefined) headers['Retry-After'] = retryAfterHeader;
+            res.writeHead(502, headers);
+            res.end(responseBody);
+            return;
+          }
+          awaitingBackoff = false;
+          success(res, 'recovered-502');
+        });
+
+        const runCase = async (retryBudgetMs: number): Promise<number> => {
+          attempt = 0;
+          awaitingBackoff = false;
+          backoffDelays.length = 0;
+          const configured = model(upstream, { maxRetries: 1, timeout: 15_000, retryBudgetMs });
+          const p = await proxy([configured], false, false);
+          const response = await fetch(p);
+          expect(response.status).toBe(200);
+          expect(await response.text()).toContain('recovered-502');
+          expect(attempt).toBe(2);
+          expect(backoffDelays).toHaveLength(1);
+          return backoffDelays[0];
+        };
+
+        // 1. Exact c2a HTTP 502 plain body without Retry-After header -> 6000ms backoff.
+        retryAfterHeader = undefined;
+        responseBody = 'Provider returned empty content (reset after 6s)';
+        expect(await runCase(20_000)).toBe(6_000);
+
+        // 2. Bounded by request deadline (retryBudgetMs = 2500 caps 6000ms -> <= 2500ms).
+        const deadlineCapped6s = await runCase(2_500);
+        expect(deadlineCapped6s).toBeGreaterThan(1_000);
+        expect(deadlineCapped6s).toBeLessThanOrEqual(2_500);
+
+        // 3. Body value exceeding MAX_DELAY_MS is also bounded by MAX_DELAY_MS & request deadline.
+        responseBody = 'Provider returned empty content (reset after 99999999s)';
+        const deadlineCappedHuge = await runCase(2_500);
+        expect(deadlineCappedHuge).toBeGreaterThan(1_000);
+        expect(deadlineCappedHuge).toBeLessThanOrEqual(2_500);
+
+        // 4. Explicit HTTP Retry-After header takes precedence over body reset-after hint.
+        retryAfterHeader = '2';
+        responseBody = 'Provider returned empty content (reset after 12s)';
+        expect(await runCase(20_000)).toBe(2_000);
+      } finally {
+        timeoutSpy.mockRestore();
+      }
+    });
+
+    it('propagates body retry_after capped at MAX_DELAY_MS on 429/503 when header is absent, preserves header precedence, and skips non-retryable 400', async () => {
+      let status = 503;
+      let headers: http.OutgoingHttpHeaders = { 'Content-Type': 'application/json' };
+      let payload = JSON.stringify({ error: { message: 'Provider returned empty content (reset after 6s)' } });
+      const upstream = await serve((_req, res) => {
+        res.writeHead(status, headers);
+        res.end(payload);
+      });
+      const configured = model(upstream, { maxRetries: 0, circuitBreaker: { failureThreshold: 10 } });
+      const p = await proxy([configured], false, false);
+
+      // 503 without Retry-After header -> body reset after 6s -> Retry-After: 6 & RetryInfo 6s.
+      const res503 = await fetch(p);
+      expect(res503.status).toBe(503);
+      expect(res503.headers.get('retry-after')).toBe('6');
+      expect(await res503.json()).toMatchObject({
+        error: {
+          details: expect.arrayContaining([
+            expect.objectContaining({ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '6s' }),
+          ]),
+        },
+      });
+
+      // 429 without Retry-After header + retry_after > MAX_DELAY_MS -> capped to 31 days (2678400s).
+      status = 429;
+      headers = { 'Content-Type': 'application/json' };
+      payload = JSON.stringify({ retry_after: 99_999_999 });
+      const res429Cap = await fetch(p);
+      expect(res429Cap.status).toBe(429);
+      expect(res429Cap.headers.get('retry-after')).toBe('2678400');
+      expect(await res429Cap.json()).toMatchObject({
+        error: {
+          details: expect.arrayContaining([
+            expect.objectContaining({ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '2678400s' }),
+          ]),
+        },
+      });
+
+      // 429 WITH Retry-After header -> header takes precedence over body retry_after.
+      status = 429;
+      headers = { 'Content-Type': 'application/json', 'Retry-After': '3' };
+      payload = JSON.stringify({ retry_after: 25, error: { message: 'reset after 25s' } });
+      const res429Header = await fetch(p);
+      expect(res429Header.status).toBe(429);
+      expect(res429Header.headers.get('retry-after')).toBe('3');
+      await res429Header.text();
+
+      // 429 WITH explicit Retry-After: 0 header -> header is present so body fallback is NOT used.
+      status = 429;
+      headers = { 'Content-Type': 'application/json', 'Retry-After': '0' };
+      payload = JSON.stringify({ retry_after: 25 });
+      const res429Zero = await fetch(p);
+      expect(res429Zero.status).toBe(429);
+      expect(res429Zero.headers.get('retry-after')).toBe('1');
+      await res429Zero.text();
+
+      // 400 non-retryable without header -> body retry_after ignored, no Retry-After emitted.
+      status = 400;
+      headers = { 'Content-Type': 'application/json' };
+      payload = JSON.stringify({ retry_after: 25 });
+      const res400 = await fetch(p);
+      expect(res400.status).toBe(400);
+      expect(res400.headers.get('retry-after')).toBeNull();
+      await res400.text();
     });
   });
 });
