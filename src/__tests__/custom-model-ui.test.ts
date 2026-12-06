@@ -1,13 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { runInContext } from 'node:vm';
 import { JSDOM } from 'jsdom';
-import ts from 'typescript';
+import { buildPreloadSource } from '../../scripts/bundle-preload.mjs';
 
-const preload = ts.transpileModule(readFileSync(resolve('src/customPreload.ts'), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-}).outputText;
+const preload = buildPreloadSource();
 const model = {
   name: 'models/primary',
   displayName: 'Primary',
@@ -195,7 +191,7 @@ async function fixture(
     'storage:google-link-account': () => ({ success: true }),
     'storage:google-select-account': ({ modelName, accountId }) => {
       const entry = models.find((model) => model.name === modelName)!;
-      const pool = { ...(entry.googlePool as Record<string, unknown> || {}) };
+      const pool = { ...((entry.googlePool as Record<string, unknown>) || {}) };
       if (accountId) pool.preferredAccountId = accountId;
       else delete pool.preferredAccountId;
       entry.googlePool = pool;
@@ -203,7 +199,9 @@ async function fixture(
     },
     'storage:google-remove-account': ({ modelName, accountId }) => {
       const entry = models.find((model) => model.name === modelName)!;
-      const accounts = (entry.googleAccounts as { id: string; enabled?: boolean }[]).filter((account) => account.id !== accountId);
+      const accounts = (entry.googleAccounts as { id: string; enabled?: boolean }[]).filter(
+        (account) => account.id !== accountId,
+      );
       entry.googleAccounts = accounts;
       if (!accounts.some((account) => account.enabled !== false)) entry.enabled = false;
       const pool = entry.googlePool as { preferredAccountId?: string } | undefined;
@@ -226,7 +224,9 @@ async function fixture(
     Response,
     Request,
   });
-  const nativeFetch = vi.fn(async () => new Response('{"models":{}}', { headers: { 'content-type': 'application/json' } }));
+  const nativeFetch = vi.fn(
+    async () => new Response('{"models":{}}', { headers: { 'content-type': 'application/json' } }),
+  );
   Object.assign(dom.window, {
     nativeStorage: vendorStorage,
     fetch: nativeFetch,
@@ -336,8 +336,10 @@ describe('custom model settings in the preserved vendor preload', () => {
   });
 
   it('preserves document and nested scroll when deleting and focuses the adjacent surviving row without scrolling', async () => {
-    const f = await fixture('<div id="nested" style="overflow:auto"><section id="settings"><h2>Models &amp; Usage</h2></section></div>',
-      [model, { ...model, name: 'models/next', displayName: 'Next' }]);
+    const f = await fixture(
+      '<div id="nested" style="overflow:auto"><section id="settings"><h2>Models &amp; Usage</h2></section></div>',
+      [model, { ...model, name: 'models/next', displayName: 'Next' }],
+    );
     const nested = f.document.getElementById('nested')!;
     const documentScroll = f.document.documentElement;
     nested.scrollTop = 640;
@@ -370,7 +372,9 @@ describe('custom model settings in the preserved vendor preload', () => {
 
   it('restores cancel and final deletion focus without scrolling the page', async () => {
     const f = await fixture();
-    const removeButton = [...f.document.querySelectorAll<HTMLButtonElement>('button')].find((node) => node.textContent === 'Delete')!;
+    const removeButton = [...f.document.querySelectorAll<HTMLButtonElement>('button')].find(
+      (node) => node.textContent === 'Delete',
+    )!;
     removeButton.focus();
     const restoreFocus = vi.spyOn(removeButton, 'focus');
     await f.click('Delete');
@@ -384,10 +388,15 @@ describe('custom model settings in the preserved vendor preload', () => {
   });
 
   it('does not steal focus if the user moves to the native prompt while the model list refreshes', async () => {
-    const f = await fixture('<section id="settings"><h2>Models &amp; Usage</h2></section><textarea id="native-prompt"></textarea>');
+    const f = await fixture(
+      '<section id="settings"><h2>Models &amp; Usage</h2></section><textarea id="native-prompt"></textarea>',
+    );
     const read = f.handlers['storage:get-custom-models'];
     let finish!: () => void;
-    f.handlers['storage:get-custom-models'] = () => new Promise((resolve) => { finish = () => resolve(read()); });
+    f.handlers['storage:get-custom-models'] = () =>
+      new Promise((resolve) => {
+        finish = () => resolve(read());
+      });
     await f.click('Delete');
     await f.click('Delete model', f.document.querySelector('[role="dialog"]')!);
     const prompt = f.document.getElementById('native-prompt')!;
@@ -402,9 +411,10 @@ describe('custom model settings in the preserved vendor preload', () => {
     const f = await fixture();
     const remove = f.handlers['storage:delete-custom-model'];
     let finish!: () => void;
-    f.handlers['storage:delete-custom-model'] = (name) => new Promise((resolve) => {
-      finish = () => resolve(remove(name));
-    });
+    f.handlers['storage:delete-custom-model'] = (name) =>
+      new Promise((resolve) => {
+        finish = () => resolve(remove(name));
+      });
     await f.click('Delete');
     await f.click('Delete model', f.document.querySelector('[role="dialog"]')!);
     await f.click('Close', f.document.querySelector('[role="dialog"]')!);
@@ -527,10 +537,15 @@ describe('custom model settings in the preserved vendor preload', () => {
   });
 
   it('round-trips the optional native compaction threshold without changing model limits or effort', async () => {
-    const f = await fixture(undefined, [{
-      ...model, contextWindow: 85000, maxOutputTokens: 8192,
-      reasoningEffort: 'xhigh', compactionReasoningEffort: 'low',
-    }]);
+    const f = await fixture(undefined, [
+      {
+        ...model,
+        contextWindow: 85000,
+        maxOutputTokens: 8192,
+        reasoningEffort: 'xhigh',
+        compactionReasoningEffort: 'low',
+      },
+    ]);
     await f.click('Edit', f.document.getElementById('agy-custom-models-content')!);
     expect(f.input('agy-compaction-threshold').value).toBe('');
     expect(f.input('agy-compaction-threshold').min).toBe('10');
@@ -538,15 +553,22 @@ describe('custom model settings in the preserved vendor preload', () => {
     f.input('agy-compaction-threshold', '80');
     await f.click('Save model');
     expect(f.getModels()[0]).toMatchObject({
-      compactionThresholdPercent: 80, contextWindow: 85000, maxOutputTokens: 8192,
-      reasoningEffort: 'xhigh', compactionReasoningEffort: 'low',
+      compactionThresholdPercent: 80,
+      contextWindow: 85000,
+      maxOutputTokens: 8192,
+      reasoningEffort: 'xhigh',
+      compactionReasoningEffort: 'low',
     });
     await f.click('Edit', f.document.getElementById('agy-custom-models-content')!);
     expect(f.input('agy-compaction-threshold').value).toBe('80');
     f.input('agy-compaction-threshold', '');
     await f.click('Save model');
     expect(f.getModels()[0].compactionThresholdPercent).toBeUndefined();
-    expect(f.getModels()[0]).toMatchObject({ contextWindow: 85000, maxOutputTokens: 8192, compactionReasoningEffort: 'low' });
+    expect(f.getModels()[0]).toMatchObject({
+      contextWindow: 85000,
+      maxOutputTokens: 8192,
+      compactionReasoningEffort: 'low',
+    });
   });
 
   it.each(['9', '91', '50.5'])('rejects out-of-range or fractional native compaction thresholds: %s', async (value) => {
@@ -555,7 +577,9 @@ describe('custom model settings in the preserved vendor preload', () => {
     f.input('agy-compaction-threshold', value);
     await f.click('Save model');
     expect(f.invoke.mock.calls.filter(([channel]) => channel === 'storage:save-custom-model')).toHaveLength(0);
-    expect(f.document.querySelector('[role="dialog"]')!.textContent).toMatch(/IDE compaction threshold (?:must|cannot)/);
+    expect(f.document.querySelector('[role="dialog"]')!.textContent).toMatch(
+      /IDE compaction threshold (?:must|cannot)/,
+    );
   });
 
   it('requires the real context window before saving a native threshold', async () => {
@@ -890,11 +914,19 @@ describe('custom model settings in the preserved vendor preload', () => {
   it('filters disabled models from picker cache and leaves window.fetch untouched', async () => {
     const f = await fixture(undefined, [
       { ...model, contextWindow: 32000, maxOutputTokens: 2048 },
-      { ...model, name: 'models/disabled', displayName: 'Disabled Model', externalModelName: 'disabled', enabled: false },
+      {
+        ...model,
+        name: 'models/disabled',
+        displayName: 'Disabled Model',
+        externalModelName: 'disabled',
+        enabled: false,
+      },
     ]);
     await settle();
     expect(f.dom.window.fetch).toBe(f.nativeFetch);
-    const cached = JSON.parse(f.dom.window.sessionStorage.getItem('agy_custom_models_picker_cache_v1') || '[]') as Array<{ name: string }>;
+    const cached = JSON.parse(
+      f.dom.window.sessionStorage.getItem('agy_custom_models_picker_cache_v1') || '[]',
+    ) as Array<{ name: string }>;
     expect(cached.map((entry) => entry.name)).toEqual([model.name]);
   });
 
@@ -1271,25 +1303,50 @@ describe('custom model settings in the preserved vendor preload', () => {
 });
 
 describe('Google fleet and native picker search', () => {
-  const pool = (name: string, id: string) => ({ ...model, name, provider:'google-cloudcode', googleAccounts:[{id,email:`${id}@example.com`,authMode:'antigravity'}] });
+  const pool = (name: string, id: string) => ({
+    ...model,
+    name,
+    provider: 'google-cloudcode',
+    googleAccounts: [{ id, email: `${id}@example.com`, authMode: 'antigravity' }],
+  });
   const member = (document: Document, modelName: string, id?: string) =>
-    [...document.querySelectorAll<HTMLElement>('.agy-fleet-pool')].find((node) =>
-      node.dataset.modelName === modelName && (!id || node.dataset.accountId === id))!;
+    [...document.querySelectorAll<HTMLElement>('.agy-fleet-pool')].find(
+      (node) => node.dataset.modelName === modelName && (!id || node.dataset.accountId === id),
+    )!;
   const card = (document: Document, email: string) =>
-    [...document.querySelectorAll<HTMLElement>('.agy-fleet-table tbody > tr')].find((node) =>
-      node.dataset.accountIdentity === email)!;
+    [...document.querySelectorAll<HTMLElement>('.agy-fleet-table tbody > tr')].find(
+      (node) => node.dataset.accountIdentity === email,
+    )!;
 
   it('keeps quota requests and visible measurements scoped to each project even for matching IDs', async () => {
-    const entries = ['one', 'two'].map((name) => ({ ...pool(`models/${name}`, 'shared'), googleAccounts: [{
-      id: 'shared', email: 'shared@example.com', project: `project-${name}`, authMode: 'antigravity',
-    }] }));
+    const entries = ['one', 'two'].map((name) => ({
+      ...pool(`models/${name}`, 'shared'),
+      googleAccounts: [
+        {
+          id: 'shared',
+          email: 'shared@example.com',
+          project: `project-${name}`,
+          authMode: 'antigravity',
+        },
+      ],
+    }));
     const f = await fixture(undefined, entries);
     f.invoke.mockClear();
-    f.handlers['storage:google-test-account'] = ({ modelName }) => ({ success: true, quota: {
-      email: 'shared@example.com', planTier: modelName === entries[0].name ? 'Pro' : undefined,
-      buckets: [{ id: 'weekly', groupName: 'Gemini Models', remainingFraction: modelName === entries[0].name ? 0.8 : 0,
-        resetTime: new Date(Date.now() + 7_200_000).toISOString() }],
-    } });
+    f.handlers['storage:google-test-account'] = ({ modelName }) => ({
+      success: true,
+      quota: {
+        email: 'shared@example.com',
+        planTier: modelName === entries[0].name ? 'Pro' : undefined,
+        buckets: [
+          {
+            id: 'weekly',
+            groupName: 'Gemini Models',
+            remainingFraction: modelName === entries[0].name ? 0.8 : 0,
+            resetTime: new Date(Date.now() + 7_200_000).toISOString(),
+          },
+        ],
+      },
+    });
     await f.click('Refresh quotas');
     expect(f.invoke.mock.calls.filter(([channel]) => channel === 'storage:google-test-account')).toHaveLength(2);
     for (const [index, entry] of entries.entries()) {
@@ -1306,30 +1363,51 @@ describe('Google fleet and native picker search', () => {
   });
 
   it('never changes a known account identity using another pool quota response', async () => {
-    const entries = ['one', 'two'].map((name) => ({ ...pool(`models/${name}`, 'shared'), googleAccounts: [{
-      id: 'shared', email: `${name}@example.com`, authMode: 'antigravity',
-    }] }));
+    const entries = ['one', 'two'].map((name) => ({
+      ...pool(`models/${name}`, 'shared'),
+      googleAccounts: [
+        {
+          id: 'shared',
+          email: `${name}@example.com`,
+          authMode: 'antigravity',
+        },
+      ],
+    }));
     const f = await fixture(undefined, entries);
-    f.handlers['storage:google-test-account'] = ({ modelName }) => ({ success: true, quota: {
-      email: `${modelName.split('/')[1]}@example.com`, buckets: [],
-    } });
+    f.handlers['storage:google-test-account'] = ({ modelName }) => ({
+      success: true,
+      quota: {
+        email: `${modelName.split('/')[1]}@example.com`,
+        buckets: [],
+      },
+    });
     await f.click('Refresh quotas');
     expect(f.document.querySelectorAll('.agy-fleet-card')).toHaveLength(2);
     expect(card(f.document, 'one@example.com')).toBeTruthy();
     expect(card(f.document, 'two@example.com')).toBeTruthy();
-    expect(f.invoke).toHaveBeenCalledWith('storage:google-test-account', { modelName: 'models/two', accountId: 'shared' });
+    expect(f.invoke).toHaveBeenCalledWith('storage:google-test-account', {
+      modelName: 'models/two',
+      accountId: 'shared',
+    });
   });
 
   it('keeps a model enabled through its other account and re-enables an empty disabled pool', async () => {
-    const entry = { ...pool('models/multi', 'first'), googleAccounts: [
-      { id: 'first', email: 'first@example.com', enabled: true, project: 'one' },
-      { id: 'second', email: 'second@example.com', enabled: true, project: 'two' },
-    ] };
+    const entry = {
+      ...pool('models/multi', 'first'),
+      googleAccounts: [
+        { id: 'first', email: 'first@example.com', enabled: true, project: 'one' },
+        { id: 'second', email: 'second@example.com', enabled: true, project: 'two' },
+      ],
+    };
     const f = await fixture(undefined, [entry]);
     await f.click('Disable account', card(f.document, 'first@example.com'));
-    expect(f.getModels()[0]).toMatchObject({ enabled: true, googleAccounts: [
-      { id: 'first', enabled: false, project: 'one' }, { id: 'second', enabled: true, project: 'two' },
-    ] });
+    expect(f.getModels()[0]).toMatchObject({
+      enabled: true,
+      googleAccounts: [
+        { id: 'first', enabled: false, project: 'one' },
+        { id: 'second', enabled: true, project: 'two' },
+      ],
+    });
     await f.click('Disable account', card(f.document, 'second@example.com'));
     expect(f.getModels()[0].enabled).toBe(false);
     await f.click('Enable account', card(f.document, 'first@example.com'));
@@ -1339,28 +1417,44 @@ describe('Google fleet and native picker search', () => {
 
   it('edits all verified account labels without copying credentials, projects, IDs or endpoints', async () => {
     const entries = ['one', 'two', 'three'].map((name, index) => ({
-      ...pool(`models/${name}`, index === 2 ? 'different-id' : 'shared-id'), googleAccounts: [{
-        id: index === 2 ? 'different-id' : 'shared-id', email: 'shared@example.com', label: name,
-        project: `project-${name}`, cloudCodeEndpoint: `https://${name}.example`, clientId: `client-${name}`,
-        refreshToken: `refresh-${name}`, accessToken: `access-${name}`, enabled: index !== 1,
-      }],
+      ...pool(`models/${name}`, index === 2 ? 'different-id' : 'shared-id'),
+      googleAccounts: [
+        {
+          id: index === 2 ? 'different-id' : 'shared-id',
+          email: 'shared@example.com',
+          label: name,
+          project: `project-${name}`,
+          cloudCodeEndpoint: `https://${name}.example`,
+          clientId: `client-${name}`,
+          refreshToken: `refresh-${name}`,
+          accessToken: `access-${name}`,
+          enabled: index !== 1,
+        },
+      ],
     }));
     const f = await fixture(undefined, entries);
     await f.click('Edit label', card(f.document, 'shared@example.com'));
     f.input('agy-fleet-account-label', 'New label');
     await f.click('Save account label', f.document.querySelector('[role="dialog"]')!);
-    expect(f.getModels()).toEqual(entries.map((entry) => ({
-      ...entry, googleAccounts: entry.googleAccounts.map((account) => ({ ...account, label: 'New label' })),
-    })));
+    expect(f.getModels()).toEqual(
+      entries.map((entry) => ({
+        ...entry,
+        googleAccounts: entry.googleAccounts.map((account) => ({ ...account, label: 'New label' })),
+      })),
+    );
     expect(card(f.document, 'shared@example.com').textContent).toContain('New label');
   });
 
   it('detaches the selected account memberships without deleting model definitions or other accounts', async () => {
     const entries = [
-      { ...pool('models/one', 'first'), googleAccounts: [
-        { id: 'first', email: 'shared@example.com' }, { id: 'same-email-second', email: 'shared@example.com' },
-        { id: 'standby', email: 'standby@example.com' },
-      ] },
+      {
+        ...pool('models/one', 'first'),
+        googleAccounts: [
+          { id: 'first', email: 'shared@example.com' },
+          { id: 'same-email-second', email: 'shared@example.com' },
+          { id: 'standby', email: 'standby@example.com' },
+        ],
+      },
       { ...pool('models/two', 'last'), googleAccounts: [{ id: 'last', email: 'shared@example.com' }] },
     ];
     const f = await fixture(undefined, entries);
@@ -1368,15 +1462,23 @@ describe('Google fleet and native picker search', () => {
     expect(f.invoke.mock.calls.filter(([channel]) => channel === 'storage:google-remove-account')).toHaveLength(0);
     await f.click('Remove from all pools', f.document.querySelector('[role="dialog"]')!);
     expect(f.getModels()).toHaveLength(2);
-    expect(f.getModels()[0]).toMatchObject({ enabled: true, googleAccounts: [{ id: 'standby', email: 'standby@example.com' }] });
+    expect(f.getModels()[0]).toMatchObject({
+      enabled: true,
+      googleAccounts: [{ id: 'standby', email: 'standby@example.com' }],
+    });
     expect(f.getModels()[1]).toMatchObject({ enabled: false, googleAccounts: [] });
     expect(f.invoke.mock.calls.some(([channel]) => channel === 'storage:delete-custom-model')).toBe(false);
   });
 
   it('reflects stored preference after A to B to A and clears it explicitly', async () => {
-    const entry = { ...pool('models/preferred "quoted"', 'first'), googlePool: { preferredAccountId: 'first' }, googleAccounts: [
-      { id: 'first', email: 'first@example.com' }, { id: 'second', email: 'second@example.com' },
-    ] };
+    const entry = {
+      ...pool('models/preferred "quoted"', 'first'),
+      googlePool: { preferredAccountId: 'first' },
+      googleAccounts: [
+        { id: 'first', email: 'first@example.com' },
+        { id: 'second', email: 'second@example.com' },
+      ],
+    };
     const f = await fixture(undefined, [entry]);
     await f.click('Use preferred', member(f.document, entry.name, 'second'));
     await f.click('Use preferred', member(f.document, entry.name, 'first'));
@@ -1399,10 +1501,13 @@ describe('Google fleet and native picker search', () => {
   });
 
   it('blocks stale model, group and editor actions until a fleet save and reload finish', async () => {
-    const entry = { ...pool('models/race', 'first'), googleAccounts: [
-      { id: 'first', email: 'first@example.com', enabled: true },
-      { id: 'standby', email: 'standby@example.com', enabled: true },
-    ] };
+    const entry = {
+      ...pool('models/race', 'first'),
+      googleAccounts: [
+        { id: 'first', email: 'first@example.com', enabled: true },
+        { id: 'standby', email: 'standby@example.com', enabled: true },
+      ],
+    };
     const f = await fixture(undefined, [entry]);
     const content = f.document.getElementById('agy-custom-models-content')!;
     const controls = [...content.querySelectorAll<HTMLButtonElement>('button')];
@@ -1413,7 +1518,9 @@ describe('Google fleet and native picker search', () => {
     let finishSave!: () => void;
     f.handlers['storage:save-custom-model'] = (record) => {
       const result = save(record); // The main process has saved, but its reply is still pending.
-      return new Promise((resolve) => { finishSave = () => resolve(result); });
+      return new Promise((resolve) => {
+        finishSave = () => resolve(result);
+      });
     };
     await f.click('Disable account', card(f.document, 'first@example.com'));
     for (const control of [modelDisable, groupDisable, edit]) {
@@ -1422,15 +1529,20 @@ describe('Google fleet and native picker search', () => {
     }
     expect(f.document.querySelector('[role="dialog"]')).toBeNull();
     expect(f.invoke.mock.calls.filter(([channel]) => channel === 'storage:save-custom-model')).toHaveLength(1);
-    expect(f.getModels()[0]).toMatchObject({ enabled: true, googleAccounts: [
-      { id: 'first', enabled: false }, { id: 'standby', enabled: true },
-    ] });
+    expect(f.getModels()[0]).toMatchObject({
+      enabled: true,
+      googleAccounts: [
+        { id: 'first', enabled: false },
+        { id: 'standby', enabled: true },
+      ],
+    });
 
     const read = f.handlers['storage:get-custom-models'];
     let finishReload!: () => void;
-    f.handlers['storage:get-custom-models'] = () => new Promise((resolve) => {
-      finishReload = () => resolve(read());
-    });
+    f.handlers['storage:get-custom-models'] = () =>
+      new Promise((resolve) => {
+        finishReload = () => resolve(read());
+      });
     finishSave();
     await settle();
     expect(modelDisable.disabled).toBe(true);
@@ -1443,15 +1555,21 @@ describe('Google fleet and native picker search', () => {
 
     // After reload, the model action uses its new record and retains A's disabled state.
     await f.click('Disable', f.document.getElementById('agy-custom-models-content')!);
-    expect(f.getModels()[0]).toMatchObject({ enabled: false, googleAccounts: [
-      { id: 'first', enabled: false }, { id: 'standby', enabled: true },
-    ] });
+    expect(f.getModels()[0]).toMatchObject({
+      enabled: false,
+      googleAccounts: [
+        { id: 'first', enabled: false },
+        { id: 'standby', enabled: true },
+      ],
+    });
     expect(f.invoke.mock.calls.filter(([channel]) => channel === 'storage:save-custom-model')).toHaveLength(2);
   });
 
   it('preserves nested and document scroll throughout a persisted account change', async () => {
-    const f = await fixture('<div id="nested" style="overflow:auto"><section id="settings"><h2>Models &amp; Usage</h2></section></div>',
-      [pool('models/scroll', 'first')]);
+    const f = await fixture(
+      '<div id="nested" style="overflow:auto"><section id="settings"><h2>Models &amp; Usage</h2></section></div>',
+      [pool('models/scroll', 'first')],
+    );
     const nested = f.document.getElementById('nested')!;
     nested.scrollTop = 520;
     nested.scrollLeft = 18;
@@ -1482,10 +1600,15 @@ describe('Google fleet and native picker search', () => {
     expect(f.dom.window.localStorage.getItem('agy_google_fleet_collapsed')).toBe('true');
     expect(f.document.getElementById('agy-fleet-details')!.hidden).toBe(true);
     let finish!: (value: unknown) => void;
-    f.handlers['storage:google-test-account'] = () => new Promise((resolve) => { finish = resolve; });
+    f.handlers['storage:google-test-account'] = () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
     await f.click('Refresh quotas');
     expect((f.document.getElementById('agy-fleet-refresh') as HTMLButtonElement).disabled).toBe(true);
-    expect(f.document.getElementById('agy-google-account-pool-section')!.textContent).toContain('Checking each model pool');
+    expect(f.document.getElementById('agy-google-account-pool-section')!.textContent).toContain(
+      'Checking each model pool',
+    );
     f.handlers['storage:google-test-account'] = () => ({ success: true, quota: { buckets: [] } });
     finish({ success: true, quota: { buckets: [] } });
     await settle();
@@ -1496,7 +1619,10 @@ describe('Google fleet and native picker search', () => {
 
   it('toggles native fallback without replacing individual pool strategy or project settings', async () => {
     const entries = [
-      { ...pool('models/one', 'first'), googlePool: { strategy: 'quota', preferredAccountId: 'first', nativeFailoverEnabled: true } },
+      {
+        ...pool('models/one', 'first'),
+        googlePool: { strategy: 'quota', preferredAccountId: 'first', nativeFailoverEnabled: true },
+      },
       { ...pool('models/two', 'second'), googlePool: { strategy: 'round-robin', nativeFailoverEnabled: false } },
     ];
     const f = await fixture(undefined, entries);
@@ -1505,59 +1631,120 @@ describe('Google fleet and native picker search', () => {
     toggle.checked = false;
     toggle.dispatchEvent(new f.dom.window.Event('change'));
     await settle();
-    expect(f.getModels()).toEqual(entries.map((entry) => ({ ...entry, googlePool: { ...entry.googlePool, nativeFailoverEnabled: false } })));
+    expect(f.getModels()).toEqual(
+      entries.map((entry) => ({ ...entry, googlePool: { ...entry.googlePool, nativeFailoverEnabled: false } })),
+    );
   });
   it('groups a shared email once while preserving every model account, quota and action scope', async () => {
-    const first = { ...pool('models/one', 'first-id'), displayName: 'First pool', googleAccounts: [
-      { id: 'first-id', email: ' Shared@Example.com ', authMode: 'antigravity', project: 'project-one', cloudCodeEndpoint: 'https://one.example' },
-    ] };
-    const second = { ...pool('models/two', 'second-id'), displayName: 'Second pool', googlePool: { preferredAccountId: 'second-id' }, googleAccounts: [
-      { id: 'second-id', email: 'shared@example.com', authMode: 'antigravity', project: 'project-two', cloudCodeEndpoint: 'https://two.example' },
-    ] };
+    const first = {
+      ...pool('models/one', 'first-id'),
+      displayName: 'First pool',
+      googleAccounts: [
+        {
+          id: 'first-id',
+          email: ' Shared@Example.com ',
+          authMode: 'antigravity',
+          project: 'project-one',
+          cloudCodeEndpoint: 'https://one.example',
+        },
+      ],
+    };
+    const second = {
+      ...pool('models/two', 'second-id'),
+      displayName: 'Second pool',
+      googlePool: { preferredAccountId: 'second-id' },
+      googleAccounts: [
+        {
+          id: 'second-id',
+          email: 'shared@example.com',
+          authMode: 'antigravity',
+          project: 'project-two',
+          cloudCodeEndpoint: 'https://two.example',
+        },
+      ],
+    };
     const f = await fixture(undefined, [first, second]);
-    f.handlers['storage:google-test-account'] = ({ modelName }) => ({ success: true, quota: {
-      buckets: [{ id: modelName === first.name ? 'gemini' : 'claude', remainingFraction: modelName === first.name ? 0.2 : 0.8 }],
-    } });
+    f.handlers['storage:google-test-account'] = ({ modelName }) => ({
+      success: true,
+      quota: {
+        buckets: [
+          {
+            id: modelName === first.name ? 'gemini' : 'claude',
+            remainingFraction: modelName === first.name ? 0.2 : 0.8,
+          },
+        ],
+      },
+    });
     await f.click('Refresh quotas');
     const fleet = f.document.getElementById('agy-google-account-pool-section')!;
     expect(fleet.querySelectorAll('tbody > tr')).toHaveLength(1);
     expect(fleet.textContent).toContain('Google account fleet · 1 account');
     expect(fleet.textContent).toContain('2 model pools');
-    const member = (name: string) => [...fleet.querySelectorAll<HTMLElement>('.agy-fleet-pool')].find((node) => node.dataset.modelName === name)!;
+    const member = (name: string) =>
+      [...fleet.querySelectorAll<HTMLElement>('.agy-fleet-pool')].find((node) => node.dataset.modelName === name)!;
     expect(member(first.name).textContent).toContain('project-one');
     expect(member(second.name).textContent).toContain('project-two');
     expect(member(first.name).querySelector('progress')?.value).toBe(0.2);
     expect(member(second.name).querySelector('progress')?.value).toBe(0.8);
     expect(member(first.name).querySelector('.agy-pool-badge')?.textContent).toBe('Automatic');
     expect(member(second.name).querySelector('.agy-pool-badge')?.textContent).toBe('Preferred');
-    expect(f.invoke).toHaveBeenCalledWith('storage:google-test-account', { modelName: first.name, accountId: 'first-id' });
-    expect(f.invoke).toHaveBeenCalledWith('storage:google-test-account', { modelName: second.name, accountId: 'second-id' });
+    expect(f.invoke).toHaveBeenCalledWith('storage:google-test-account', {
+      modelName: first.name,
+      accountId: 'first-id',
+    });
+    expect(f.invoke).toHaveBeenCalledWith('storage:google-test-account', {
+      modelName: second.name,
+      accountId: 'second-id',
+    });
     await f.click('Automatic', member(second.name));
     expect(f.invoke).toHaveBeenCalledWith('storage:google-select-account', { modelName: second.name });
     await f.click('Reconnect', member(second.name));
-    await vi.waitFor(() => expect(f.invoke).toHaveBeenCalledWith('storage:google-link-account', {
-      modelName: second.name, accountId: 'pending-account', replaceAccountId: 'second-id',
-    }));
+    await vi.waitFor(() =>
+      expect(f.invoke).toHaveBeenCalledWith('storage:google-link-account', {
+        modelName: second.name,
+        accountId: 'pending-account',
+        replaceAccountId: 'second-id',
+      }),
+    );
     await f.click('Remove', member(first.name));
     expect(f.document.querySelector('[role="dialog"]')?.textContent).toContain('from models/one');
     await f.click('Remove account', f.document.querySelector('[role="dialog"]')!);
-    expect(f.invoke).toHaveBeenCalledWith('storage:google-remove-account', { modelName: first.name, accountId: 'first-id' });
-    expect(f.invoke).not.toHaveBeenCalledWith('storage:google-remove-account', { modelName: second.name, accountId: 'first-id' });
+    expect(f.invoke).toHaveBeenCalledWith('storage:google-remove-account', {
+      modelName: first.name,
+      accountId: 'first-id',
+    });
+    expect(f.invoke).not.toHaveBeenCalledWith('storage:google-remove-account', {
+      modelName: second.name,
+      accountId: 'first-id',
+    });
   });
 
   it('keeps distinct known emails separate even when their account IDs match', async () => {
-    const f = await fixture(undefined, ['one', 'two'].map((name) => ({ ...pool(`models/${name}`, 'same-id'),
-      googleAccounts: [{ id: 'same-id', email: `${name}@example.com`, authMode: 'antigravity' }],
-    })));
+    const f = await fixture(
+      undefined,
+      ['one', 'two'].map((name) => ({
+        ...pool(`models/${name}`, 'same-id'),
+        googleAccounts: [{ id: 'same-id', email: `${name}@example.com`, authMode: 'antigravity' }],
+      })),
+    );
     expect(f.document.querySelectorAll('.agy-fleet-table tbody > tr')).toHaveLength(2);
   });
 
   it('keeps unknown identities separate until quota verifies a shared email', async () => {
-    const f = await fixture(undefined, ['one', 'two', 'three'].map((name) => ({ ...pool(`models/${name}`, 'unused'),
-      googleAccounts: [{ id: name === 'three' ? 'third-id' : 'shared-id', label: 'Account', authMode: 'antigravity' }],
-    })));
+    const f = await fixture(
+      undefined,
+      ['one', 'two', 'three'].map((name) => ({
+        ...pool(`models/${name}`, 'unused'),
+        googleAccounts: [
+          { id: name === 'three' ? 'third-id' : 'shared-id', label: 'Account', authMode: 'antigravity' },
+        ],
+      })),
+    );
     expect(f.document.querySelectorAll('.agy-fleet-table tbody > tr')).toHaveLength(3);
-    f.handlers['storage:google-test-account'] = () => ({ success: true, quota: { email: 'verified@example.com', buckets: [] } });
+    f.handlers['storage:google-test-account'] = () => ({
+      success: true,
+      quota: { email: 'verified@example.com', buckets: [] },
+    });
     await f.click('Refresh quotas');
     expect(f.document.querySelectorAll('.agy-fleet-table tbody > tr')).toHaveLength(1);
     expect(f.document.querySelectorAll('.agy-fleet-pool')).toHaveLength(3);
@@ -1566,67 +1753,98 @@ describe('Google fleet and native picker search', () => {
   });
 
   it('clears a deleted preference when editing an account pool', async () => {
-    const configured = { ...pool('models/edit-pool', 'primary'), googlePool: { preferredAccountId: 'primary' }, googleAccounts: [
-      { id: 'primary', accessToken: '********', authMode: 'antigravity' },
-      { id: 'standby', accessToken: '********', authMode: 'antigravity' },
-    ] };
+    const configured = {
+      ...pool('models/edit-pool', 'primary'),
+      googlePool: { preferredAccountId: 'primary' },
+      googleAccounts: [
+        { id: 'primary', accessToken: '********', authMode: 'antigravity' },
+        { id: 'standby', accessToken: '********', authMode: 'antigravity' },
+      ],
+    };
     const f = await fixture(undefined, [configured]);
     await f.click('Edit', f.document.getElementById('agy-custom-models-content')!);
     await f.click('Remove account');
     await f.click('Save model');
     const saved = f.getModels()[0];
     expect((saved.googlePool as { preferredAccountId?: string }).preferredAccountId).toBeUndefined();
-    expect((saved.googleAccounts as { id: string }[]).map(value => value.id)).toEqual(['standby']);
+    expect((saved.googleAccounts as { id: string }[]).map((value) => value.id)).toEqual(['standby']);
   });
   it('queries each account through its owner model and displays missing/error quota honestly', async () => {
-    const f = await fixture(undefined, [pool('models/one','account-one'), pool('models/two','account-two')]);
-    await vi.waitFor(() => expect(f.invoke).toHaveBeenCalledWith('storage:google-test-account', {modelName:'models/two',accountId:'account-two'}));
+    const f = await fixture(undefined, [pool('models/one', 'account-one'), pool('models/two', 'account-two')]);
+    await vi.waitFor(() =>
+      expect(f.invoke).toHaveBeenCalledWith('storage:google-test-account', {
+        modelName: 'models/two',
+        accountId: 'account-two',
+      }),
+    );
     const fleet = f.document.getElementById('agy-google-account-pool-section')!;
     expect(fleet.textContent).toContain('Quota unavailable');
     expect(fleet.textContent).not.toContain('100%');
-    f.handlers['storage:google-test-account'] = () => ({success:false,error:'Quota request denied'});
+    f.handlers['storage:google-test-account'] = () => ({ success: false, error: 'Quota request denied' });
     await f.click('Refresh quotas');
     expect(fleet.textContent).toContain('Quota request denied');
     expect(fleet.textContent).not.toContain('100%');
   });
   it('uses backend preference, reconnect and confirmed deletion actions without masked save loops', async () => {
-    const f = await fixture(undefined, [pool('models/one','saved-account')]);
+    const f = await fixture(undefined, [pool('models/one', 'saved-account')]);
     await f.click('Use preferred');
-    expect(f.invoke).toHaveBeenCalledWith('storage:google-select-account',{modelName:'models/one',accountId:'saved-account'});
+    expect(f.invoke).toHaveBeenCalledWith('storage:google-select-account', {
+      modelName: 'models/one',
+      accountId: 'saved-account',
+    });
     await f.click('Reconnect');
-    await vi.waitFor(() => expect(f.invoke).toHaveBeenCalledWith('storage:google-link-account',{modelName:'models/one',accountId:'pending-account',replaceAccountId:'saved-account'}));
+    await vi.waitFor(() =>
+      expect(f.invoke).toHaveBeenCalledWith('storage:google-link-account', {
+        modelName: 'models/one',
+        accountId: 'pending-account',
+        replaceAccountId: 'saved-account',
+      }),
+    );
     expect(f.invoke.mock.calls.some(([channel]) => channel === 'storage:save-custom-model')).toBe(false);
     await f.click('Remove');
     expect(f.invoke.mock.calls.some(([channel]) => channel === 'storage:google-remove-account')).toBe(false);
     await f.click('Remove account');
-    expect(f.invoke).toHaveBeenCalledWith('storage:google-remove-account',{modelName:'models/one',accountId:'saved-account'});
+    expect(f.invoke).toHaveBeenCalledWith('storage:google-remove-account', {
+      modelName: 'models/one',
+      accountId: 'saved-account',
+    });
   });
   it('filters picker rows, preserves vendor-hidden items, restores on close and reopens cleanly', async () => {
     const f = await fixture();
     const menu = f.document.createElement('div');
-    menu.setAttribute('role','menu');
-    menu.setAttribute('data-state','open');
-    menu.innerHTML='<div>Model</div><button role="menuitem" data-model="gemini">Gemini</button><button role="menuitem" data-model="claude">Claude</button><button role="menuitem" style="display:none">Retired model</button><button role="menuitem">View Usage</button>';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('data-state', 'open');
+    menu.innerHTML =
+      '<div>Model</div><button role="menuitem" data-model="gemini">Gemini</button><button role="menuitem" data-model="claude">Claude</button><button role="menuitem" style="display:none">Retired model</button><button role="menuitem">View Usage</button>';
     f.document.body.append(menu);
     await vi.waitFor(() => expect(menu.querySelector('.agy-model-search-input')).toBeTruthy());
     const input = menu.querySelector<HTMLInputElement>('.agy-model-search-input')!;
-    input.value='claude'; input.dispatchEvent(new f.dom.window.Event('input'));
+    input.value = 'claude';
+    input.dispatchEvent(new f.dom.window.Event('input'));
     expect(menu.querySelector<HTMLElement>('[data-model="gemini"]')?.style.display).toBe('none');
-    let clicked=false; menu.querySelector('[data-model="claude"]')!.addEventListener('click',()=>{clicked=true});
-    input.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+    let clicked = false;
+    menu.querySelector('[data-model="claude"]')!.addEventListener('click', () => {
+      clicked = true;
+    });
+    input.dispatchEvent(new f.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     expect(clicked).toBe(true);
-    menu.setAttribute('data-state','closed');
+    menu.setAttribute('data-state', 'closed');
     await vi.waitFor(() => expect(menu.querySelector('.agy-model-search-input')).toBeNull());
     expect(menu.querySelector<HTMLElement>('[data-model="gemini"]')?.style.display).toBe('');
-    expect([...menu.querySelectorAll('button')].find(node=>node.textContent==='Retired model')?.style.display).toBe('none');
-    menu.setAttribute('data-state','open');
+    expect(
+      [...menu.querySelectorAll('button')].find((node) => node.textContent === 'Retired model')?.style.display,
+    ).toBe('none');
+    menu.setAttribute('data-state', 'open');
     await vi.waitFor(() => expect(menu.querySelector<HTMLInputElement>('.agy-model-search-input')?.value).toBe(''));
   });
   it('does not inject search into a usage submenu', async () => {
-    const f=await fixture();
-    const submenu=f.document.createElement('div'); submenu.setAttribute('role','menu'); submenu.setAttribute('data-radix-menu-sub-content','');
-    submenu.innerHTML='<span>Model</span><button>Gemini</button><button>View Usage</button>';
-    f.document.body.append(submenu); await new Promise(done=>setTimeout(done,250));
+    const f = await fixture();
+    const submenu = f.document.createElement('div');
+    submenu.setAttribute('role', 'menu');
+    submenu.setAttribute('data-radix-menu-sub-content', '');
+    submenu.innerHTML = '<span>Model</span><button>Gemini</button><button>View Usage</button>';
+    f.document.body.append(submenu);
+    await new Promise((done) => setTimeout(done, 250));
     expect(submenu.querySelector('.agy-model-search-input')).toBeNull();
   });
 
@@ -1647,7 +1865,10 @@ describe('Google fleet and native picker search', () => {
       externalModelName: 'deepseek-v4.1-flash',
       reasoningEffort: 'low',
     };
-    const f = await fixture('<section id="settings"><h2>Models &amp; Usage</h2></section>', [codexModel, deepseekModel]);
+    const f = await fixture('<section id="settings"><h2>Models &amp; Usage</h2></section>', [
+      codexModel,
+      deepseekModel,
+    ]);
     await settle();
 
     const menu = f.document.createElement('div');
@@ -1680,10 +1901,15 @@ describe('Google fleet and native picker search', () => {
     f.document.body.append(menu);
 
     // Must mount reasoning controls immediately from warm cache without waiting for 150ms debounce
-    await vi.waitFor(() => {
-      expect(menu.querySelector('[data-model="models/codex-astra"] .agy-reasoning-value')?.textContent).toBe('Low');
-      expect(menu.querySelector('[data-model="models/deepseek-flash"] .agy-reasoning-value')?.textContent).toBe('Low');
-    }, { timeout: 100 });
+    await vi.waitFor(
+      () => {
+        expect(menu.querySelector('[data-model="models/codex-astra"] .agy-reasoning-value')?.textContent).toBe('Low');
+        expect(menu.querySelector('[data-model="models/deepseek-flash"] .agy-reasoning-value')?.textContent).toBe(
+          'Low',
+        );
+      },
+      { timeout: 100 },
+    );
 
     const selectedRow = menu.querySelector<HTMLElement>('[data-model="models/codex-astra"]')!;
     const unselectedRow = menu.querySelector<HTMLElement>('[data-model="models/deepseek-flash"]')!;
@@ -1734,28 +1960,42 @@ describe('Google fleet and native picker search', () => {
     menu.setAttribute('data-state', 'closed');
     await vi.waitFor(() => expect(menu.querySelector('.agy-model-search-input')).toBeNull());
     menu.setAttribute('data-state', 'open');
-    await vi.waitFor(() => {
-      expect(menu.querySelector('[data-model="models/deepseek-flash"] .agy-reasoning-value')?.textContent).toBe('Low');
-    }, { timeout: 100 });
-    menu.querySelector<HTMLElement>('[data-model="models/deepseek-flash"]')!.dispatchEvent(
-      new f.dom.window.MouseEvent('mouseenter', { bubbles: true }),
+    await vi.waitFor(
+      () => {
+        expect(menu.querySelector('[data-model="models/deepseek-flash"] .agy-reasoning-value')?.textContent).toBe(
+          'Low',
+        );
+      },
+      { timeout: 100 },
     );
+    menu
+      .querySelector<HTMLElement>('[data-model="models/deepseek-flash"]')!
+      .dispatchEvent(new f.dom.window.MouseEvent('mouseenter', { bubbles: true }));
     const panelWithNativeCheck = f.document.querySelector<HTMLElement>('.agy-reasoning-panel')!;
-    expect(panelWithNativeCheck.querySelector('.agy-reasoning-check[data-selected="true"] svg')?.classList.contains('native-orchestrator-check')).toBe(true);
+    expect(
+      panelWithNativeCheck
+        .querySelector('.agy-reasoning-check[data-selected="true"] svg')
+        ?.classList.contains('native-orchestrator-check'),
+    ).toBe(true);
     // Restore custom checkmark wrap for remaining assertions
     menu.setAttribute('data-state', 'closed');
     await vi.waitFor(() => expect(menu.querySelector('.agy-model-search-input')).toBeNull());
     selectedRow.append(customCheckWrap);
     menu.setAttribute('data-state', 'open');
-    await vi.waitFor(() => {
-      expect(menu.querySelector('[data-model="models/codex-astra"] [data-agy-effort-accessory]')).toBeTruthy();
-    }, { timeout: 100 });
-    menu.querySelector<HTMLElement>('[data-model="models/codex-astra"]')!.dispatchEvent(
-      new f.dom.window.MouseEvent('mouseenter', { bubbles: true }),
+    await vi.waitFor(
+      () => {
+        expect(menu.querySelector('[data-model="models/codex-astra"] [data-agy-effort-accessory]')).toBeTruthy();
+      },
+      { timeout: 100 },
     );
+    menu
+      .querySelector<HTMLElement>('[data-model="models/codex-astra"]')!
+      .dispatchEvent(new f.dom.window.MouseEvent('mouseenter', { bubbles: true }));
     const activePanelAfterRestore = f.document.querySelector<HTMLElement>('.agy-reasoning-panel')!;
 
-    const optionLabels = [...activePanelAfterRestore.querySelectorAll('.agy-reasoning-option-label')].map((el) => el.textContent);
+    const optionLabels = [...activePanelAfterRestore.querySelectorAll('.agy-reasoning-option-label')].map(
+      (el) => el.textContent,
+    );
     expect(optionLabels).toContain('Extra High');
     expect(optionLabels).not.toContain('XHigh');
 
@@ -1778,9 +2018,12 @@ describe('Google fleet and native picker search', () => {
     menu.setAttribute('data-state', 'closed');
     await vi.waitFor(() => expect(menu.querySelector('.agy-model-search-input')).toBeNull());
     menu.setAttribute('data-state', 'open');
-    await vi.waitFor(() => {
-      expect(menu.querySelector('[data-model="models/codex-astra"] .agy-reasoning-value')?.textContent).toBe('High');
-    }, { timeout: 100 });
+    await vi.waitFor(
+      () => {
+        expect(menu.querySelector('[data-model="models/codex-astra"] .agy-reasoning-value')?.textContent).toBe('High');
+      },
+      { timeout: 100 },
+    );
     const getCallsAfterReopen = f.invoke.mock.calls.filter(([ch]) => ch === 'storage:get-custom-models').length;
     expect(getCallsAfterReopen).toBe(getCallsBeforeSave);
 
@@ -1808,7 +2051,10 @@ describe('Google fleet and native picker search', () => {
       externalModelName: 'deepseek-native',
       reasoningEffort: 'low',
     };
-    const f = await fixture('<section id="settings"><h2>Models &amp; Usage</h2></section>', [codexModel, deepseekModel]);
+    const f = await fixture('<section id="settings"><h2>Models &amp; Usage</h2></section>', [
+      codexModel,
+      deepseekModel,
+    ]);
     await settle();
 
     // 1. Settings UI & styles must use exact extracted Antigravity tokens & primitive classes
@@ -1890,11 +2136,18 @@ describe('Google fleet and native picker search', () => {
     `;
     f.document.body.append(menu);
 
-    await vi.waitFor(() => {
-      expect(menu.querySelector('[data-model="models/deepseek-native"] .agy-reasoning-value')?.textContent).toBe('Low');
-    }, { timeout: 100 });
+    await vi.waitFor(
+      () => {
+        expect(menu.querySelector('[data-model="models/deepseek-native"] .agy-reasoning-value')?.textContent).toBe(
+          'Low',
+        );
+      },
+      { timeout: 100 },
+    );
 
-    const deepseekValue = menu.querySelector<HTMLElement>('[data-model="models/deepseek-native"] .agy-reasoning-value')!;
+    const deepseekValue = menu.querySelector<HTMLElement>(
+      '[data-model="models/deepseek-native"] .agy-reasoning-value',
+    )!;
     expect(deepseekValue.style.opacity).toBe('0.7');
     expect(deepseekValue.style.color).toBe('');
 
@@ -1926,16 +2179,19 @@ describe('Google fleet and native picker search', () => {
       <div role="menuitem">View Usage</div>
     `;
     f.document.body.append(minMenu);
-    await vi.waitFor(() => {
-      expect(minMenu.querySelector('.agy-reasoning-trigger svg')).toBeTruthy();
-    }, { timeout: 100 });
+    await vi.waitFor(
+      () => {
+        expect(minMenu.querySelector('.agy-reasoning-trigger svg')).toBeTruthy();
+      },
+      { timeout: 100 },
+    );
     const fallbackChevron = minMenu.querySelector('.agy-reasoning-trigger svg')!;
     expect(fallbackChevron.getAttribute('viewBox')).toBe('0 -960 960 960');
     expect(fallbackChevron.getAttribute('fill')).toBe('currentColor');
 
-    minMenu.querySelector<HTMLElement>('[data-model="models/deepseek-native"]')!.dispatchEvent(
-      new f.dom.window.MouseEvent('mouseenter', { bubbles: true }),
-    );
+    minMenu
+      .querySelector<HTMLElement>('[data-model="models/deepseek-native"]')!
+      .dispatchEvent(new f.dom.window.MouseEvent('mouseenter', { bubbles: true }));
     const fallbackPanel = f.document.querySelector<HTMLElement>('.agy-reasoning-panel')!;
     const fallbackInfo = fallbackPanel.querySelector('.agy-reasoning-info svg')!;
     const fallbackCheck = fallbackPanel.querySelector('.agy-reasoning-check[data-selected="true"] svg')!;
@@ -2050,9 +2306,9 @@ describe('Google fleet and native picker search', () => {
     `;
     f.document.body.append(menu);
     await vi.waitFor(() => expect(menu.querySelector('.agy-reasoning-value')).toBeTruthy());
-    menu.querySelector<HTMLElement>('[data-model="models/codex-astra"]')!.dispatchEvent(
-      new f.dom.window.MouseEvent('mouseenter', { bubbles: true }),
-    );
+    menu
+      .querySelector<HTMLElement>('[data-model="models/codex-astra"]')!
+      .dispatchEvent(new f.dom.window.MouseEvent('mouseenter', { bubbles: true }));
     const highBtn = [...f.document.querySelectorAll<HTMLButtonElement>('.agy-reasoning-option')].find(
       (btn) => btn.dataset.effort === 'high',
     )!;
@@ -2138,7 +2394,8 @@ describe('Google fleet and native picker search', () => {
     // Also test dynamic selected accessory binding when native check span is added after mount
     const dynamicCheck = f.document.createElement('span');
     dynamicCheck.className = 'ml-auto shrink-0';
-    dynamicCheck.innerHTML = '<svg data-testid="menu-item-check" width="14" height="14" viewBox="0 -960 960 960"><path d="M382-339.38Z"></path></svg>';
+    dynamicCheck.innerHTML =
+      '<svg data-testid="menu-item-check" width="14" height="14" viewBox="0 -960 960 960"><path d="M382-339.38Z"></path></svg>';
     terraRow.append(dynamicCheck);
     await vi.waitFor(() => expect(dynamicCheck.hasAttribute('data-agy-effort-accessory')).toBe(true));
     dynamicCheck.click();
@@ -2231,12 +2488,62 @@ describe('Google fleet and native picker search', () => {
 
   it('supports reasoning effort across OpenAI-compatible, Anthropic, and Google providers with valid default effort options', async () => {
     const models = [
-      { ...model, name: 'models/claude-sonnet', displayName: 'Claude Sonnet', provider: 'anthropic', apiFormat: 'anthropic', externalModelName: 'claude-sonnet-4-6', reasoningEffort: 'max' },
-      { ...model, name: 'models/gemini-pro', displayName: 'Gemini Custom', provider: 'google', apiFormat: 'google', externalModelName: 'gemini-2.5-pro', reasoningEffort: 'high' },
-      { ...model, name: 'models/openrouter-r1', displayName: 'OpenRouter R1', provider: 'openrouter', apiFormat: 'openai', apiUrl: 'https://openrouter.ai/api/v1/chat/completions', externalModelName: 'deepseek/deepseek-r1', reasoningEffort: 'high' },
-      { ...model, name: 'models/ollama-qwen', displayName: 'Ollama Qwen', provider: 'ollama', apiFormat: 'openai', apiUrl: 'http://127.0.0.1:11434/v1', externalModelName: 'qwen3:8b', reasoningEffort: 'medium' },
-      { ...model, name: 'models/openai-gpt', displayName: 'OpenAI GPT', provider: 'openai', apiFormat: 'openai', externalModelName: 'o3', reasoningEffort: 'low' },
-      { ...model, name: 'models/no-think', displayName: 'No Think', provider: 'anthropic', apiFormat: 'anthropic', externalModelName: 'claude-haiku', supportsThinking: false },
+      {
+        ...model,
+        name: 'models/claude-sonnet',
+        displayName: 'Claude Sonnet',
+        provider: 'anthropic',
+        apiFormat: 'anthropic',
+        externalModelName: 'claude-sonnet-4-6',
+        reasoningEffort: 'max',
+      },
+      {
+        ...model,
+        name: 'models/gemini-pro',
+        displayName: 'Gemini Custom',
+        provider: 'google',
+        apiFormat: 'google',
+        externalModelName: 'gemini-2.5-pro',
+        reasoningEffort: 'high',
+      },
+      {
+        ...model,
+        name: 'models/openrouter-r1',
+        displayName: 'OpenRouter R1',
+        provider: 'openrouter',
+        apiFormat: 'openai',
+        apiUrl: 'https://openrouter.ai/api/v1/chat/completions',
+        externalModelName: 'deepseek/deepseek-r1',
+        reasoningEffort: 'high',
+      },
+      {
+        ...model,
+        name: 'models/ollama-qwen',
+        displayName: 'Ollama Qwen',
+        provider: 'ollama',
+        apiFormat: 'openai',
+        apiUrl: 'http://127.0.0.1:11434/v1',
+        externalModelName: 'qwen3:8b',
+        reasoningEffort: 'medium',
+      },
+      {
+        ...model,
+        name: 'models/openai-gpt',
+        displayName: 'OpenAI GPT',
+        provider: 'openai',
+        apiFormat: 'openai',
+        externalModelName: 'o3',
+        reasoningEffort: 'low',
+      },
+      {
+        ...model,
+        name: 'models/no-think',
+        displayName: 'No Think',
+        provider: 'anthropic',
+        apiFormat: 'anthropic',
+        externalModelName: 'claude-haiku',
+        supportsThinking: false,
+      },
     ];
     const f = await fixture(
       `<button type="button" data-testid="model-selector-trigger" data-model-label="Claude Sonnet">
@@ -2275,26 +2582,26 @@ describe('Google fleet and native picker search', () => {
     expect(menu.querySelector('[data-model="models/no-think"] .agy-reasoning-control')).toBeNull();
 
     // OpenAI Chat Completions must NOT show 'max' or 'ultra' by default
-    menu.querySelector<HTMLElement>('[data-model="models/openai-gpt"]')!.dispatchEvent(
-      new f.dom.window.MouseEvent('mouseenter', { bubbles: true }),
-    );
+    menu
+      .querySelector<HTMLElement>('[data-model="models/openai-gpt"]')!
+      .dispatchEvent(new f.dom.window.MouseEvent('mouseenter', { bubbles: true }));
     let panel = f.document.querySelector<HTMLElement>('.agy-reasoning-panel')!;
     let values = [...panel.querySelectorAll<HTMLButtonElement>('.agy-reasoning-option')].map((b) => b.dataset.effort);
     expect(values).not.toContain('max');
     expect(values).not.toContain('ultra');
 
     // Anthropic and OpenRouter allow 'max' (but not 'ultra') when unset
-    menu.querySelector<HTMLElement>('[data-model="models/claude-sonnet"]')!.dispatchEvent(
-      new f.dom.window.MouseEvent('mouseenter', { bubbles: true }),
-    );
+    menu
+      .querySelector<HTMLElement>('[data-model="models/claude-sonnet"]')!
+      .dispatchEvent(new f.dom.window.MouseEvent('mouseenter', { bubbles: true }));
     panel = f.document.querySelector<HTMLElement>('.agy-reasoning-panel')!;
     values = [...panel.querySelectorAll<HTMLButtonElement>('.agy-reasoning-option')].map((b) => b.dataset.effort);
     expect(values).toContain('max');
     expect(values).not.toContain('ultra');
 
-    menu.querySelector<HTMLElement>('[data-model="models/openrouter-r1"]')!.dispatchEvent(
-      new f.dom.window.MouseEvent('mouseenter', { bubbles: true }),
-    );
+    menu
+      .querySelector<HTMLElement>('[data-model="models/openrouter-r1"]')!
+      .dispatchEvent(new f.dom.window.MouseEvent('mouseenter', { bubbles: true }));
     panel = f.document.querySelector<HTMLElement>('.agy-reasoning-panel')!;
     values = [...panel.querySelectorAll<HTMLButtonElement>('.agy-reasoning-option')].map((b) => b.dataset.effort);
     expect(values).toContain('max');
@@ -2342,7 +2649,9 @@ describe('Google fleet and native picker search', () => {
     expect(f.input('agy-supports-thinking').value).toBe('true');
     expect(f.input('agy-default-reasoning-effort').value).toBe('medium');
     expect(
-      [...f.document.querySelectorAll<HTMLInputElement>('#agy-supported-reasoning-efforts input:checked')].map((i) => i.value),
+      [...f.document.querySelectorAll<HTMLInputElement>('#agy-supported-reasoning-efforts input:checked')].map(
+        (i) => i.value,
+      ),
     ).toEqual(['low', 'medium', 'high']);
   });
 
@@ -2384,7 +2693,16 @@ describe('Google fleet and native picker search', () => {
     const f = await fixture(undefined, [modelA]);
     f.handlers['storage:discover-models'] = () => ({
       success: true,
-      models: [{ id: 'model-b', displayName: 'Model B', contextWindow: 128000, maxOutputTokens: 16384, supportsVision: true, supportsThinking: true }],
+      models: [
+        {
+          id: 'model-b',
+          displayName: 'Model B',
+          contextWindow: 128000,
+          maxOutputTokens: 16384,
+          supportsVision: true,
+          supportsThinking: true,
+        },
+      ],
     });
 
     await f.click('Edit', f.document.getElementById('agy-custom-models-content')!);
@@ -2536,8 +2854,12 @@ describe('Google fleet and native picker search', () => {
     await vi.waitFor(() => {
       const rows = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')];
       const nativeBaseRow = rows.find((r) => r.querySelector('span')?.textContent?.trim() === 'Claude Opus 4.5')!;
-      const nativeDisambigRow = rows.find((r) => r.querySelector('span')?.textContent?.trim() === 'Claude Opus 4.5 (my-opus)')!;
-      const customNumberedRow = rows.find((r) => r.querySelector('span')?.textContent?.trim() === 'Claude Opus 4.5 (my-opus #2)')!;
+      const nativeDisambigRow = rows.find(
+        (r) => r.querySelector('span')?.textContent?.trim() === 'Claude Opus 4.5 (my-opus)',
+      )!;
+      const customNumberedRow = rows.find(
+        (r) => r.querySelector('span')?.textContent?.trim() === 'Claude Opus 4.5 (my-opus #2)',
+      )!;
       expect(nativeBaseRow.querySelector('.agy-reasoning-control')).toBeNull();
       expect(nativeDisambigRow.querySelector('.agy-reasoning-control')).toBeNull();
       expect(customNumberedRow.querySelector('.agy-reasoning-value')?.textContent).toBe('High');
@@ -2595,10 +2917,12 @@ describe('Google fleet and native picker search', () => {
             },
           ]),
         );
-        setHandler('storage:get-custom-models', () =>
-          new Promise((resolve) => {
-            pendingLoads.push(() => resolve(structuredClone(getModels())));
-          }),
+        setHandler(
+          'storage:get-custom-models',
+          () =>
+            new Promise((resolve) => {
+              pendingLoads.push(() => resolve(structuredClone(getModels())));
+            }),
         );
       },
     );
@@ -2713,8 +3037,14 @@ describe('Google fleet and native picker search', () => {
     menu.remove();
     const showPopover = vi.fn();
     const hidePopover = vi.fn();
-    Object.defineProperty(f.dom.window.HTMLElement.prototype, 'showPopover', { value: showPopover, configurable: true });
-    Object.defineProperty(f.dom.window.HTMLElement.prototype, 'hidePopover', { value: hidePopover, configurable: true });
+    Object.defineProperty(f.dom.window.HTMLElement.prototype, 'showPopover', {
+      value: showPopover,
+      configurable: true,
+    });
+    Object.defineProperty(f.dom.window.HTMLElement.prototype, 'hidePopover', {
+      value: hidePopover,
+      configurable: true,
+    });
 
     const topMenu = f.document.createElement('div');
     topMenu.setAttribute('role', 'menu');
@@ -2726,9 +3056,9 @@ describe('Google fleet and native picker search', () => {
     `;
     f.document.body.append(topMenu);
     await vi.waitFor(() => expect(topMenu.querySelector('.agy-reasoning-trigger')).toBeTruthy());
-    topMenu.querySelector<HTMLElement>('[data-model="models/primary"]')!.dispatchEvent(
-      new f.dom.window.MouseEvent('mouseenter', { bubbles: true }),
-    );
+    topMenu
+      .querySelector<HTMLElement>('[data-model="models/primary"]')!
+      .dispatchEvent(new f.dom.window.MouseEvent('mouseenter', { bubbles: true }));
     const popoverPanel = topMenu.querySelector<HTMLElement>('.agy-reasoning-panel')!;
     expect(popoverPanel).toBeTruthy();
     expect(popoverPanel.getAttribute('popover')).toBe('manual');
@@ -2825,7 +3155,13 @@ describe('Google fleet and native picker search', () => {
     };
     const rafSpy = vi.fn((cb: FrameRequestCallback) => dom.window.setTimeout(() => cb(Date.now()), 0));
     dom.window.requestAnimationFrame = rafSpy as unknown as typeof dom.window.requestAnimationFrame;
-    const codex = { ...model, name: 'models/codex-opt', displayName: 'Codex Opt', externalModelName: 'codex-opt', reasoningEffort: 'low' };
+    const codex = {
+      ...model,
+      name: 'models/codex-opt',
+      displayName: 'Codex Opt',
+      externalModelName: 'codex-opt',
+      reasoningEffort: 'low',
+    };
     Object.assign(dom.getInternalVMContext(), {
       exports: {},
       require: (id: string) => {
@@ -2853,7 +3189,9 @@ describe('Google fleet and native picker search', () => {
     rafSpy.mockClear();
     dom.window.document.querySelector('[data-agy-powertools-root]')!.append(dom.window.document.createElement('span'));
     dom.window.document.querySelector('[data-markdown-root]')!.append(dom.window.document.createElement('p'));
-    dom.window.document.querySelector('[data-testid="planner-response-text"]')!.append(dom.window.document.createElement('span'));
+    dom.window.document
+      .querySelector('[data-testid="planner-response-text"]')!
+      .append(dom.window.document.createElement('span'));
     dom.window.document.querySelector('[contenteditable="true"]')!.append(dom.window.document.createElement('span'));
     // Re-appending a .agy-trigger-effort span inside trigger must be ignored (no self-trigger loop)
     const triggerSpan = dom.window.document.querySelector('[data-testid="model-selector-trigger"] > span')!;
@@ -2977,9 +3315,9 @@ describe('Google fleet and native picker search', () => {
     expect(updateCard.querySelector('.agy-row-name')?.textContent).toBe('Antigravity Add Model');
     expect(updateCard.textContent).toContain('Thanhh2615/CustGrav');
 
-    const groupNames = Array.from(
-      f.document.querySelectorAll('#agy-custom-models-content .agy-group-name'),
-    ).map((el) => el.textContent);
+    const groupNames = Array.from(f.document.querySelectorAll('#agy-custom-models-content .agy-group-name')).map(
+      (el) => el.textContent,
+    );
     expect(groupNames).toEqual(['Custom Endpoint', 'OpenAI', 'Ollama', 'My Gateway']);
 
     // Active custom row preserves exact .agy-row-title contract and shows crisp effort + role pills
@@ -3013,9 +3351,9 @@ describe('Google fleet and native picker search', () => {
     disabledSwitch.click();
     await settle();
     expect(disabledSwitch.getAttribute('aria-checked')).toBe('false');
-    const visibleGroupNames = Array.from(
-      f.document.querySelectorAll('#agy-custom-models-content .agy-group-name'),
-    ).map((el) => el.textContent);
+    const visibleGroupNames = Array.from(f.document.querySelectorAll('#agy-custom-models-content .agy-group-name')).map(
+      (el) => el.textContent,
+    );
     expect(visibleGroupNames).toEqual(['Custom Endpoint']);
     expect(f.document.getElementById('agy-toggle-disabled-desc')?.textContent).toContain('3 hidden');
 

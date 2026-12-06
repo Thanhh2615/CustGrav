@@ -689,9 +689,9 @@ describe('running-process guard and non-fatal staging cleanup', () => {
       },
     ];
 
-    await expect(
-      deploy({ ...f, patchLanguageServer: true }, { listRunningProcesses: () => running }),
-    ).rejects.toThrow(/APP_RUNNING[\s\S]*6840[\s\S]*language_server\.exe/);
+    await expect(deploy({ ...f, patchLanguageServer: true }, { listRunningProcesses: () => running })).rejects.toThrow(
+      /APP_RUNNING[\s\S]*6840[\s\S]*language_server\.exe/,
+    );
     expect(fs.existsSync(path.join(stateDirectory(f.resources), 'deploy.lock'))).toBe(false);
     expect(fs.readdirSync(f.resources).some((name) => name.startsWith('.antigravity-patch-'))).toBe(false);
     expectNoRestoreData(f.resources);
@@ -727,16 +727,53 @@ describe('running-process guard and non-fatal staging cleanup', () => {
     expect(fs.existsSync(lockPath)).toBe(false);
 
     put(lockPath, `pid=${process.pid}\n`);
-    await expect(deploy({ resources: f.resources, restore: true }, noRunningProcesses)).rejects.toThrow('DEPLOY_LOCKED');
+    await expect(deploy({ resources: f.resources, restore: true }, noRunningProcesses)).rejects.toThrow(
+      'DEPLOY_LOCKED',
+    );
     fs.unlinkSync(lockPath);
 
     put(lockPath, 'corrupt-lock-content');
-    await expect(deploy({ resources: f.resources, restore: true }, noRunningProcesses)).rejects.toThrow('DEPLOY_LOCKED');
+    await expect(deploy({ resources: f.resources, restore: true }, noRunningProcesses)).rejects.toThrow(
+      'DEPLOY_LOCKED',
+    );
     const staleDate = new Date(Date.now() - 6000);
     fs.utimesSync(lockPath, staleDate, staleDate);
 
     await deploy({ resources: f.resources, restore: true }, noRunningProcesses);
     expect(fingerprint(f.resources)).toEqual(original);
     expectNoRestoreData(f.resources);
+  });
+});
+
+describe('preload bundle sandbox and orphan-file invariants', () => {
+  it('bundle-preload emits dist/customPreload.js passing patchPreload AST validation with zero orphaned dist/preload files', async () => {
+    const bundlePath = fileURLToPath(new URL('../../scripts/bundle-preload.mjs', import.meta.url));
+    expect(fs.existsSync(bundlePath)).toBe(true);
+    const { buildPreloadSource } = await import('../../scripts/bundle-preload.mjs');
+    const { planRuntimePatch } = await import('../../scripts/runtime-patch.mjs');
+    const source: string = buildPreloadSource();
+    expect(source).toContain("require('electron')");
+    expect(source).not.toMatch(/require\s*\(\s*['"]\.\//);
+    expect(source).not.toContain('exposeInMainWorld');
+
+    const vendorFiles: Record<string, string> = {
+      'dist/main.js':
+        "const electron_1 = require('electron');\nelectron_1.app.whenReady().then(async () => { /* boot */ });\n",
+      'dist/languageServer.js':
+        "function startLanguageServer(port, csrf, options = {}) { const { headless, wsl } = options; return new Promise((resolve) => { const args = ['--https_server_port', String(port), '--api_server_url', 'https://generativelanguage.googleapis.com', '--cloud_code_endpoint', 'https://daily-cloudcode-pa.googleapis.com']; resolve({ port, args }); }); }\n",
+      'dist/preload.js':
+        "const electron_1 = require('electron');\nelectron_1.contextBridge.exposeInMainWorld('wsl', {});\n",
+    };
+    const buildFiles: Record<string, string> = {
+      'customPreload.js': source,
+      'contextUsagePreload.js': fs.readFileSync(path.resolve('dist/contextUsagePreload.js'), 'utf8'),
+    };
+    const patched = planRuntimePatch(
+      (name: string) => Buffer.from(vendorFiles[name]),
+      (name: string) => Buffer.from(buildFiles[name]),
+      'antigravity',
+    );
+    expect(patched.get('dist/preload.js')).toBeTruthy();
+    expect(fs.existsSync(path.resolve('dist/preload'))).toBe(false);
   });
 });

@@ -6,6 +6,7 @@ import { createModelActions } from '../modelActions';
 import * as path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import { buildPreloadSource } from '../../scripts/bundle-preload.mjs';
 
 const fixtureHomes: string[] = [];
 afterEach(() => {
@@ -17,14 +18,15 @@ type State = { type: string; update?: { version: string } };
 
 // Execute the production CommonJS modules with an explicit Electron boundary.
 // No app, updater, shell or network operation runs here; model files use isolated temporary homes.
-const compiled = new Map(
-  ['updater', 'ipcHandlers', 'customIpc', 'preload', 'customPreload', 'contextUsagePreload'].map((name) => [
+const compiled = new Map([
+  ...['updater', 'ipcHandlers', 'customIpc', 'preload', 'contextUsagePreload'].map((name): [string, string] => [
     name,
     ts.transpileModule(readFileSync(path.resolve('src', `${name}.ts`), 'utf8'), {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
     }).outputText,
   ]),
-);
+  ['customPreload', buildPreloadSource()],
+]);
 
 function loadModule(name: string, dependencies: Record<string, unknown>, globals: Record<string, unknown> = {}) {
   const module = { exports: {} as Record<string, Handler> };
@@ -126,7 +128,12 @@ function createFixture(customOnly = false) {
   const globals = { window: { addEventListener: vi.fn() } };
   const customPreload = loadModule('customPreload', dependencies, globals);
   const contextUsagePreload = loadModule('contextUsagePreload', dependencies, globals);
-  if (!customOnly) loadModule('preload', { ...dependencies, './customPreload': customPreload, './contextUsagePreload': contextUsagePreload }, globals);
+  if (!customOnly)
+    loadModule(
+      'preload',
+      { ...dependencies, './customPreload': customPreload, './contextUsagePreload': contextUsagePreload },
+      globals,
+    );
   return {
     handlers,
     getItems,
@@ -389,24 +396,40 @@ describe('standalone custom model addon', () => {
     await expect(fixture.invoke('storage:save-custom-model', { ...model })).resolves.toEqual({ success: true });
 
     await expect(
-      fixture.invoke('storage:set-model-reasoning-effort', { name: model.name, provider: 'openai', apiUrl: model.apiUrl, externalModelName: model.externalModelName }, 'high'),
+      fixture.invoke(
+        'storage:set-model-reasoning-effort',
+        { name: model.name, provider: 'openai', apiUrl: model.apiUrl, externalModelName: model.externalModelName },
+        'high',
+      ),
     ).resolves.toEqual({ success: true });
     let saved = (await fixture.invoke('storage:get-custom-models')) as Array<typeof model>;
     expect(saved[0].reasoningEffort).toBe('high');
 
     // Standalone JSON HTTP RPC serializes `undefined` as `null` when clearing effort back to Default.
     await expect(
-      fixture.invoke('storage:set-model-reasoning-effort', { name: model.name, provider: 'openai', apiUrl: model.apiUrl, externalModelName: model.externalModelName }, null),
+      fixture.invoke(
+        'storage:set-model-reasoning-effort',
+        { name: model.name, provider: 'openai', apiUrl: model.apiUrl, externalModelName: model.externalModelName },
+        null,
+      ),
     ).resolves.toEqual({ success: true });
     saved = (await fixture.invoke('storage:get-custom-models')) as Array<typeof model>;
     expect(saved[0].reasoningEffort).toBeUndefined();
 
     // Direct Electron IPC passes `undefined` when clearing effort back to Default.
     await expect(
-      fixture.invoke('storage:set-model-reasoning-effort', { name: model.name, provider: 'openai', apiUrl: model.apiUrl, externalModelName: model.externalModelName }, 'medium'),
+      fixture.invoke(
+        'storage:set-model-reasoning-effort',
+        { name: model.name, provider: 'openai', apiUrl: model.apiUrl, externalModelName: model.externalModelName },
+        'medium',
+      ),
     ).resolves.toEqual({ success: true });
     await expect(
-      fixture.invoke('storage:set-model-reasoning-effort', { name: model.name, provider: 'openai', apiUrl: model.apiUrl, externalModelName: model.externalModelName }, undefined),
+      fixture.invoke(
+        'storage:set-model-reasoning-effort',
+        { name: model.name, provider: 'openai', apiUrl: model.apiUrl, externalModelName: model.externalModelName },
+        undefined,
+      ),
     ).resolves.toEqual({ success: true });
     saved = (await fixture.invoke('storage:get-custom-models')) as Array<typeof model>;
     expect(saved[0].reasoningEffort).toBeUndefined();
