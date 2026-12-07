@@ -6,7 +6,7 @@ import { createModelActions } from '../src/catalog/model-actions';
 import * as path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
-import { buildPreloadSource } from '../../../scripts/bundle-preload.mjs';
+import { buildPreloadSource } from '../../cli/build/bundle-overlay.mjs';
 
 const fixtureHomes: string[] = [];
 afterEach(() => {

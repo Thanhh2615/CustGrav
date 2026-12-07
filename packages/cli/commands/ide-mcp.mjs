@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseSettings } from './ide.mjs';
 
 const KEY = 'custom-models';
-const SCRIPT = fileURLToPath(new URL('./model-delegation-mcp.mjs', import.meta.url));
+const SCRIPT = fileURLToPath(new URL('../mcp/delegation.mjs', import.meta.url));
 const MAX_BYTES = 4 * 1024 * 1024;
 const HASH = /^[a-f0-9]{64}$/;
 function fail(code, message) { throw Object.assign(new Error(`${code}: ${message}`), { code }); }

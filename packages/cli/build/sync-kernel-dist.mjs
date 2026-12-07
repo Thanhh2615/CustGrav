@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const REPO_ROOT = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 
 function walkFiles(dir, predicate, acc = []) {
   if (!fs.existsSync(dir)) return acc;

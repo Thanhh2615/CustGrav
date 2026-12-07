@@ -8,10 +8,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as asar from '@electron/asar';
-import { planRuntimePatch } from './runtime-patch.mjs';
-import { planLanguageServerBinary } from './language-server-binary-patch.mjs';
+import { planRuntimePatch } from '../patcher/runtime-patch.mjs';
+import { planLanguageServerBinary } from '../patcher/binary-patch.mjs';
 
-const PROJECT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PROJECT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 // Where 2.0.x and earlier kept restore data: inside the installation. Still read, and moved out.
 const LEGACY_STATE_DIR = '.antigravity-model-patch';
 const STATE_HOME_ENV = 'ANTIGRAVITY_ADDON_STATE_DIR';
@@ -981,7 +981,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     const options = parseArgs(process.argv.slice(2));
     if (options.help)
       console.log(
-        'Usage: node scripts/deploy.mjs [--resources PATH] [--check|--restore] [--patch-language-server]\nClose Antigravity before applying/restoring; reopen it manually afterward.',
+        'Usage: custgrav host [--resources PATH] [--check|--restore] [--patch-language-server]\nClose Antigravity before applying/restoring; reopen it manually afterward.',
       );
     else {
       if (!options.check)

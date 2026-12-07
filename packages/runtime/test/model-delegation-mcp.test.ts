@@ -10,10 +10,10 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createDelegationServer, parseDelegationOptions } from '../../../scripts/model-delegation-mcp.mjs';
+import { createDelegationServer, parseDelegationOptions } from '../../cli/mcp/delegation.mjs';
 
 vi.setConfig({ testTimeout: 15000, hookTimeout: 15000 });
-const script = fileURLToPath(new URL('../../../scripts/model-delegation-mcp.mjs', import.meta.url));
+const script = fileURLToPath(new URL('../../cli/mcp/delegation.mjs', import.meta.url));
 const directories: string[] = [];
 const clients: Client[] = [];
 const servers: http.Server[] = [];

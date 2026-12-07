@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import * as asar from '@electron/asar';
-import { cloneMacApp } from '../../../scripts/macos-clone.mjs';
+import { cloneMacApp } from '../../cli/patcher/macos-clone.mjs';
 
 const roots: string[] = [];
 const MACHO = Buffer.from('cffaedfe0000000000000000', 'hex');

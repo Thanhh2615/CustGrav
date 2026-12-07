@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const API_KEY_FLAG_ERROR =
   'Security: the --api-key flag is not accepted because raw keys leak into shell history and logs. Use --api-key-env <ENV_VAR> instead.';
 const DEFAULT_PROVIDER_URLS = {

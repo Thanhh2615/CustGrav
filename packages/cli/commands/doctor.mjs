@@ -5,9 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { preflight, verifyBuildManifest } from './deploy.mjs';
+import { preflight, verifyBuildManifest } from './host.mjs';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const require = createRequire(import.meta.url);
 
 /** Explain whether the native model picker can reach the local model catalogue. */
@@ -17,7 +17,7 @@ export function languageServerEndpointCheck(mode) {
       name: 'native model picker',
       status: 'warning',
       message:
-        'The recognized Windows language-server binary still targets the remote Cloud Code endpoint. Native model-list requests may bypass the local proxy. If custom models are missing from the native picker, close Antigravity and run `node scripts/deploy.mjs --patch-language-server`; this recognized endpoint patch requires local proxy port 50999.',
+        'The recognized Windows language-server binary still targets the remote Cloud Code endpoint. Native model-list requests may bypass the local proxy. If custom models are missing from the native picker, close Antigravity and run `custgrav host --patch-language-server`; this recognized endpoint patch requires local proxy port 50999.',
     };
   }
   if (mode === 'fixed') {

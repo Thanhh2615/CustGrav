@@ -7,7 +7,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createTelemetryServer, parseTelemetryOptions } from '../../../scripts/telemetry-mcp.mjs';
+import { createTelemetryServer, parseTelemetryOptions } from '../../cli/mcp/telemetry.mjs';
 import { CircuitBreaker } from '../src/engine/circuit-breaker';
 import { clearDiagnostics, getDiagnostics, recordRequest } from '../src/engine/diagnostics';
 import { createModelManager } from '../src/catalog/model-management';

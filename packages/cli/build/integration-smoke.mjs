@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'antigravity-gateway-smoke-'));
 const gatewayData = path.join(temporary, 'gateway');
 const home = path.join(temporary, 'home');

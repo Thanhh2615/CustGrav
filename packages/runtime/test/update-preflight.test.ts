@@ -5,9 +5,9 @@ import path from 'node:path';
 import http from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
 import * as asar from '@electron/asar';
-import { deploy, fingerprint, REQUIRED_BUILD_FILES, stateDirectory, writeDistManifest } from '../../../scripts/deploy.mjs';
-import { configureIde } from '../../../scripts/ide.mjs';
-import { classifyUpdateProcesses, inspectUpdateInstallation, listWindowsProcesses, parseUpdateArgs, probeWindowsMutexes, updatePreflight } from '../../../scripts/update-preflight.mjs';
+import { deploy, fingerprint, REQUIRED_BUILD_FILES, stateDirectory, writeDistManifest } from '../../cli/commands/host.mjs';
+import { configureIde } from '../../cli/commands/ide.mjs';
+import { classifyUpdateProcesses, inspectUpdateInstallation, listWindowsProcesses, parseUpdateArgs, probeWindowsMutexes, updatePreflight } from '../../cli/patcher/update-preflight.mjs';
 
 vi.setConfig({ testTimeout: 20000 });
 const roots: string[] = [];

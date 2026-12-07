@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runInContext } from 'node:vm';
 import { JSDOM } from 'jsdom';
-import { buildPreloadSource } from '../../../scripts/bundle-preload.mjs';
+import { buildPreloadSource } from '../../cli/build/bundle-overlay.mjs';
 
 const preload = buildPreloadSource();
 const model = {

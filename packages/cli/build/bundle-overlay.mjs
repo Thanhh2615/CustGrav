@@ -12,9 +12,9 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
-import { planRuntimePatch, validatePreloadSandboxAst } from './runtime-patch.mjs';
+import { planRuntimePatch, validatePreloadSandboxAst } from '../patcher/runtime-patch.mjs';
 
-const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const REPO_ROOT = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const DEFAULT_PRELOAD_DIR = path.join(REPO_ROOT, 'packages', 'runtime', 'src', 'overlay');
 const DEFAULT_DIST_DIR = path.join(REPO_ROOT, 'packages', 'runtime', 'dist');
 const DEFAULT_OUTPUT_FILE = path.join(DEFAULT_DIST_DIR, 'overlay.js');

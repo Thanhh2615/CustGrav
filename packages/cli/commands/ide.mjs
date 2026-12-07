@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SETTING = 'jetski.cloudCodeUrl';
-const SERVICE = fileURLToPath(new URL('./desktop-service.mjs', import.meta.url));
+const SERVICE = fileURLToPath(new URL('./proxy.mjs', import.meta.url));
 const HASH = /^[a-f0-9]{64}$/;
 const COMMIT_SHA = /^[a-f0-9]{40}$/i;
 const IDE_VERSION = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/;

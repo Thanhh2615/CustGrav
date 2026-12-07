@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { runInNewContext } from 'node:vm';
-import { buildPreloadSource } from '../../../scripts/bundle-preload.mjs';
+import { buildPreloadSource } from '../../cli/build/bundle-overlay.mjs';
 
 const preload = buildPreloadSource();
 const modelsUrl = 'http://localhost:50999/fetchAvailableModels';

@@ -6,9 +6,9 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { resolveResources, inspectForUpdate, deploy } from './deploy.mjs';
-import { configureIde } from './ide.mjs';
-import { serviceCommand } from './desktop-service.mjs';
+import { resolveResources, inspectForUpdate, deploy } from '../commands/host.mjs';
+import { configureIde } from '../commands/ide.mjs';
+import { serviceCommand } from '../commands/proxy.mjs';
 
 const exec = promisify(execFile);
 const usage = 'Use update-preflight.mjs check|prepare --resources PATH [--settings FILE] [--data-dir DIR] [--json]';

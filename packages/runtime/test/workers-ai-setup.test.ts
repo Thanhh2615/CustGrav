@@ -9,7 +9,7 @@ import type { DiscoveredModel } from '../src/catalog/model-management';
 import * as codec from '../src/vault/crypto-store';
 import { cloudflareRequest, expiresOn, isAccountWorkersModel, setupWorkersAi, WorkersAiSetupError } from '../src/catalog/workers-ai-setup';
 import type { CloudflareTransport } from '../src/catalog/workers-ai-setup';
-import { maskedPrompt, parseWorkersAiOptions, readSecretInput, runWorkersAiCli } from '../../../scripts/workers-ai.mjs';
+import { maskedPrompt, parseWorkersAiOptions, readSecretInput, runWorkersAiCli } from '../../cli/commands/workers-ai.mjs';
 
 const account = 'a'.repeat(32);
 const otherAccount = 'b'.repeat(32);

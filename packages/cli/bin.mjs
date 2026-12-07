@@ -1,0 +1,103 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const CLI_DIR = path.dirname(fileURLToPath(import.meta.url));
+const PKG = JSON.parse(fs.readFileSync(path.join(CLI_DIR, 'package.json'), 'utf8'));
+
+export const HELP_TEXT = [
+  `custgrav ${PKG.version} — CustGrav multi-provider proxy, routing hub, and host manager`,
+  '',
+  'Usage:',
+  '  custgrav <command> [args...]',
+  '',
+  'Commands:',
+  '  host [args...]             Patch, check, or restore a desktop Antigravity installation',
+  '  host update <check|prepare>  Inspect or prepare a desktop/IDE update safely',
+  '  host clone-mac [args...]   Clone and patch a macOS .app bundle without altering the original',
+  '  ide <check|apply|restore|status|launch>  Manage IDE host endpoint configuration',
+  '  ide mcp [args...]          Register or remove the CustGrav delegation MCP server in the IDE',
+  '  proxy <start|stop|status>  Run or inspect the standalone loopback proxy service',
+  '  hub [args...]              Run or manage the CustGrav routing hub and web console',
+  '  models [args...]           Inspect or edit configured custom models',
+  '  doctor [--json]            Run read-only diagnostics on build, config, and endpoints',
+  '  workers-ai [args...]       Configure Cloudflare Workers AI credentials and models',
+  '  mcp <telemetry|delegation> Start a stdio MCP server for telemetry or model delegation',
+  '',
+  'Options:',
+  '  -h, --help                 Show this help message',
+  '  -v, --version              Print version number',
+].join('\n');
+
+export function resolveCommand(argv) {
+  const [first, second, ...rest] = argv;
+  if (!first || first === '-h' || first === '--help' || first === 'help') {
+    return { builtin: 'help' };
+  }
+  if (first === '-v' || first === '--version') {
+    return { builtin: 'version' };
+  }
+  if (first === 'host') {
+    if (second === 'update') return { script: 'patcher/update-preflight.mjs', args: rest };
+    if (second === 'clone-mac') return { script: 'patcher/macos-clone.mjs', args: rest };
+    return { script: 'commands/host.mjs', args: argv.slice(1) };
+  }
+  if (first === 'ide') {
+    if (second === 'mcp') return { script: 'commands/ide-mcp.mjs', args: rest };
+    return { script: 'commands/ide.mjs', args: argv.slice(1) };
+  }
+  if (first === 'mcp') {
+    if (second === 'telemetry') return { script: 'mcp/telemetry.mjs', args: rest };
+    if (second === 'delegation') return { script: 'mcp/delegation.mjs', args: rest };
+    return { error: `Unknown mcp server "${second ?? ''}". Expected "telemetry" or "delegation".` };
+  }
+  const topLevel = {
+    proxy: 'commands/proxy.mjs',
+    hub: 'commands/hub.mjs',
+    models: 'commands/models.mjs',
+    doctor: 'commands/doctor.mjs',
+    'workers-ai': 'commands/workers-ai.mjs',
+  };
+  if (topLevel[first]) {
+    return { script: topLevel[first], args: argv.slice(1) };
+  }
+  return { error: `Unknown command "${first}". Run "custgrav --help" for usage.` };
+}
+
+function main(argv) {
+  const target = resolveCommand(argv);
+  if (target.builtin === 'help') {
+    console.log(HELP_TEXT);
+    return;
+  }
+  if (target.builtin === 'version') {
+    console.log(PKG.version);
+    return;
+  }
+  if (target.error) {
+    console.error(target.error);
+    process.exitCode = 1;
+    return;
+  }
+  const scriptPath = path.join(CLI_DIR, target.script);
+  const child = spawn(process.execPath, [scriptPath, ...target.args], {
+    stdio: 'inherit',
+    windowsHide: true,
+  });
+  child.on('error', (error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+  child.on('exit', (code, signal) => {
+    if (signal) process.exitCode = 1;
+    else process.exitCode = code ?? 1;
+  });
+  process.on('SIGINT', () => child.kill('SIGINT'));
+  process.on('SIGTERM', () => child.kill('SIGTERM'));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  main(process.argv.slice(2));
+}

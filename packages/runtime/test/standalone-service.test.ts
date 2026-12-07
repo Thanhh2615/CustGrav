@@ -10,7 +10,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
-import { serviceCommand } from '../../../scripts/desktop-service.mjs';
+import { serviceCommand } from '../../cli/commands/proxy.mjs';
 
 vi.setConfig({ hookTimeout: 20000, testTimeout: 20000 });
 const directories: string[] = [];
@@ -274,7 +274,7 @@ describe('owned Node proxy and management HTTP', () => {
     fs.writeFileSync(path.join(serviceDirectory, 'run.lock'), String(process.pid));
     await expect(serviceCommand(stoppedOptions)).rejects.toThrow(/still alive|still running|could not be verified/);
     expect(fs.readFileSync(path.join(serviceDirectory, 'run.lock'), 'utf8')).toBe(String(process.pid));
-    const cli = fileURLToPath(new URL('../../../scripts/desktop-service.mjs', import.meta.url));
+    const cli = fileURLToPath(new URL('../../cli/commands/proxy.mjs', import.meta.url));
     await expect(promisify(execFile)(process.execPath, [cli, 'stop', '--data-dir', dataDirectory], { windowsHide: true, timeout: 5000 }))
       .rejects.toMatchObject({ code: 1, stdout: '', stderr: expect.stringContaining('shutdown could not be verified') });
   });
@@ -335,7 +335,7 @@ describe('owned Node proxy and management HTTP', () => {
     expect(fs.existsSync(path.join(serviceDirectory, 'run.lock'))).toBe(false);
   });
   it('rejects a second direct run for the same data directory even on a different free port', async () => {
-    const cli = fileURLToPath(new URL('../../../scripts/desktop-service.mjs', import.meta.url));
+    const cli = fileURLToPath(new URL('../../cli/commands/proxy.mjs', import.meta.url));
     const before = fs.readFileSync(path.join(options.dataDirectory, '.ide-proxy/state.json'));
     await expect(promisify(execFile)(process.execPath, [cli, 'run', '--port', String(await unusedPort()), '--data-dir', options.dataDirectory], { windowsHide: true, timeout: 5000 })).rejects.toThrow(/already|progress/);
     expect(fs.readFileSync(path.join(options.dataDirectory, '.ide-proxy/state.json'))).toEqual(before);

@@ -15,7 +15,7 @@ import {
   REQUIRED_BUILD_FILES,
   writeDistManifest,
   stateDirectory,
-} from '../../../scripts/deploy.mjs';
+} from '../../cli/commands/host.mjs';
 import {
   legacySharedLsDefaults,
   legacySharedLsServer,
@@ -28,7 +28,7 @@ import {
 vi.setConfig({ testTimeout: 20000 });
 
 const roots: string[] = [];
-const installer = fileURLToPath(new URL('../../../scripts/deploy.mjs', import.meta.url));
+const installer = fileURLToPath(new URL('../../cli/commands/host.mjs', import.meta.url));
 const endpoint = 'https://daily-cloudcode-pa.googleapis.com';
 const patchedEndpoint = 'http://localhost:50999/v1internal/xxxxxxx';
 const noRunningProcesses = { listRunningProcesses: () => [] };
@@ -782,10 +782,10 @@ describe('running-process guard and non-fatal staging cleanup', () => {
 
 describe('preload bundle sandbox and orphan-file invariants', () => {
   it('bundle-preload emits dist/customPreload.js passing patchPreload AST validation with zero orphaned dist/preload files', async () => {
-    const bundlePath = fileURLToPath(new URL('../../../scripts/bundle-preload.mjs', import.meta.url));
+    const bundlePath = fileURLToPath(new URL('../../cli/build/bundle-overlay.mjs', import.meta.url));
     expect(fs.existsSync(bundlePath)).toBe(true);
-    const { buildPreloadSource } = await import('../../../scripts/bundle-preload.mjs');
-    const { planRuntimePatch } = await import('../../../scripts/runtime-patch.mjs');
+    const { buildPreloadSource } = await import('../../cli/build/bundle-overlay.mjs');
+    const { planRuntimePatch } = await import('../../cli/patcher/runtime-patch.mjs');
     const source: string = buildPreloadSource();
     expect(source).toContain("require('electron')");
     expect(source).not.toMatch(/require\s*\(\s*['"]\.\//);
@@ -814,8 +814,8 @@ describe('preload bundle sandbox and orphan-file invariants', () => {
   });
 
   it('rejects TypeScript type errors and forbidden AST forms in buildPreloadSource and patchPreload', async () => {
-    const { buildPreloadSource } = await import('../../../scripts/bundle-preload.mjs');
-    const { planRuntimePatch } = await import('../../../scripts/runtime-patch.mjs');
+    const { buildPreloadSource } = await import('../../cli/build/bundle-overlay.mjs');
+    const { planRuntimePatch } = await import('../../cli/patcher/runtime-patch.mjs');
 
     // Type-check failure must throw from buildPreloadSource directly
     const typesSrc = fs.readFileSync(path.resolve('packages/runtime/src/overlay/types.ts'), 'utf8');
@@ -887,7 +887,7 @@ describe('preload bundle sandbox and orphan-file invariants', () => {
 
   it('produces byte-identical LF output across LF and CRLF sources, clears failed loader cache entries, and refuses overwriting output before validation', async () => {
     const { buildPreloadSource, emitPreloadBundle, watchPreloadBundle } =
-      await import('../../../scripts/bundle-preload.mjs');
+      await import('../../cli/build/bundle-overlay.mjs');
     const { runInNewContext } = await import('node:vm');
 
     const indexSrc = fs.readFileSync(path.resolve('packages/runtime/src/overlay/index.ts'), 'utf8');
@@ -969,6 +969,6 @@ describe('preload bundle sandbox and orphan-file invariants', () => {
     const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8')) as {
       scripts: Record<string, string>;
     };
-    expect(pkg.scripts.dev).toContain('bundle-preload.mjs');
+    expect(pkg.scripts.dev).toContain('bundle-overlay.mjs');
   });
 });

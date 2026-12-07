@@ -62,7 +62,7 @@ export function parseTelemetryOptions(args) {
     dataDirectory: path.join(os.homedir(), '.gemini', 'antigravity'),
     proxyPort: DEFAULT_PROXY_PORT,
   };
-  const usage = 'Usage: node scripts/telemetry-mcp.mjs [--data-dir DIRECTORY] [--proxy-port PORT]';
+  const usage = 'Usage: custgrav mcp telemetry [--data-dir DIRECTORY] [--proxy-port PORT]';
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (arg === '--data-dir') {

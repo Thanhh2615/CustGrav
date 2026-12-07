@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { configureIde, editSetting, inspectIde, launchIde, parseIdeArgs, parseSettings, proxyEndpoint } from '../../../scripts/ide.mjs';
+import { configureIde, editSetting, inspectIde, launchIde, parseIdeArgs, parseSettings, proxyEndpoint } from '../../cli/commands/ide.mjs';
 
 const roots: string[] = [];
 function put(filename: string, contents: string) {

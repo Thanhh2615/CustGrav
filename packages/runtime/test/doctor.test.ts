@@ -5,7 +5,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawnSync } from 'node:child_process';
 import { AddressInfo } from 'node:net';
-import { diagnose, languageServerEndpointCheck } from '../../../scripts/doctor.mjs';
+import { diagnose, languageServerEndpointCheck } from '../../cli/commands/doctor.mjs';
 
 const directories: string[] = [];
 const servers: http.Server[] = [];
@@ -223,7 +223,7 @@ describe('read-only diagnostics', () => {
 describe('doctor CLI json output', () => {
   it('prints a clean JSON report for --json', async () => {
     const f = await fixture(JSON.stringify({ models: [] }));
-    const script = path.resolve('scripts/doctor.mjs');
+    const script = path.resolve('packages/cli/commands/doctor.mjs');
     const result = spawnSync(
       process.execPath,
       [

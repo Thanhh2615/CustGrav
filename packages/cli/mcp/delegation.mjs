@@ -23,7 +23,7 @@ export function parseDelegationOptions(args) {
   const options = { dataDirectory: path.join(os.homedir(), '.gemini', 'antigravity') };
   for (let i = 0; i < args.length; i++) {
     if (args[i] !== '--data-dir' || !args[i + 1] || args[i + 1].startsWith('--'))
-      throw fail('Usage: node scripts/model-delegation-mcp.mjs [--data-dir DIRECTORY]');
+      throw fail('Usage: custgrav mcp delegation [--data-dir DIRECTORY]');
     options.dataDirectory = path.resolve(args[++i]);
   }
   return options;

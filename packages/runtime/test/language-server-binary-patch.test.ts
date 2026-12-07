@@ -3,7 +3,7 @@ import {
   ORIGINAL_LANGUAGE_SERVER_URL,
   PATCHED_LANGUAGE_SERVER_URL,
   planLanguageServerBinary,
-} from '../../../scripts/language-server-binary-patch.mjs';
+} from '../../cli/patcher/binary-patch.mjs';
 
 function pe(...parts: Buffer[]): Buffer {
   return Buffer.concat([Buffer.from([0x4d, 0x5a, 0]), ...parts]);

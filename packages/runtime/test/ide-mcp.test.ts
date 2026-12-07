@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { configureIdeMcp, parseIdeMcpArgs } from '../../../scripts/ide-mcp.mjs';
+import { configureIdeMcp, parseIdeMcpArgs } from '../../cli/commands/ide-mcp.mjs';
 
 const roots: string[] = [];
 function fixture(source: string | null = '{}\n') {
@@ -45,7 +45,7 @@ describe('IDE MCP delegation configuration', () => {
     expect(installed).toContain(JSON.stringify(process.execPath));
     expect(installed).toContain(JSON.stringify(f.dataDir));
     const server = JSON.parse(read(f.state)).server;
-    expect(server.args).toEqual([expect.stringMatching(/scripts[\\/]model-delegation-mcp\.mjs$/), '--data-dir', f.dataDir]);
+    expect(server.args).toEqual([expect.stringMatching(/packages[\\/]cli[\\/]mcp[\\/]delegation\.mjs$/), '--data-dir', f.dataDir]);
     expect(path.isAbsolute(server.args[0])).toBe(true);
     expect(server.tools).toEqual({ list_custom_models: { eager: true }, delegate_to_model: { eager: true } });
     expect(configureIdeMcp({ ...f, action: 'apply' }).status).toBe('unchanged');

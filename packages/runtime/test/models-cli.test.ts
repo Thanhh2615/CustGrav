@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { parseModelsCliArgs, runModelsCli } from '../../../scripts/models-cli.mjs';
+import { parseModelsCliArgs, runModelsCli } from '../../cli/commands/models.mjs';
 
 const directories: string[] = [];
 const servers: http.Server[] = [];

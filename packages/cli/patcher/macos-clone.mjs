@@ -9,7 +9,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import * as asar from '@electron/asar';
-import { deploy, removeRestoreData, walk } from './deploy.mjs';
+import { deploy, removeRestoreData, walk } from '../commands/host.mjs';
 
 const DEFAULT_SOURCE = '/Applications/Antigravity.app';
 const DEFAULT_TARGET = path.join(os.homedir(), 'Applications', 'Antigravity (add-model).app');
@@ -193,7 +193,7 @@ export async function cloneMacApp(options = {}, operations = {}) {
   }
 }
 
-const USAGE = 'Usage: node scripts/macos-clone.mjs [--source APP] [--target APP]';
+const USAGE = 'Usage: custgrav host clone-mac [--source APP] [--target APP]';
 export function parseArgs(argv) {
   const options = {};
   for (let index = 0; index < argv.length; index++) {

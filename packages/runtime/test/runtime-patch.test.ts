@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { runInNewContext } from 'node:vm';
-import { planRuntimePatch } from '../../../scripts/runtime-patch.mjs';
+import { planRuntimePatch } from '../../cli/patcher/runtime-patch.mjs';
 import {
   legacySharedLsDefaults,
   legacySharedLsServer,
