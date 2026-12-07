@@ -1,201 +1,92 @@
 <p align="center">
-  <img src="brand/logo.png" width="128" height="128" alt="CustGrav logo" style="border-radius: 24px;">
+  <img src="brand/logo.png" alt="CustGrav logo" width="96" height="96">
 </p>
 
 <h1 align="center">CustGrav</h1>
 
 <p align="center">
-  <strong>Custom AI Model Proxy, Multi-Provider Gateway &amp; Model Manager for Antigravity</strong><br>
-  Route OpenAI, Anthropic, Gemini, OpenRouter, Cloudflare Workers AI, and local LLMs cleanly inside Antigravity Desktop &amp; Antigravity IDE.
+  <strong>Independent multi-provider protocol proxy, routing hub, and desktop/IDE host manager for Google Antigravity.</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Thanhh2615/CustGrav/actions/workflows/ci.yml"><img src="https://github.com/Thanhh2615/CustGrav/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="#quick-start"><img src="https://img.shields.io/badge/Node.js-22.13%2B-10B981?logo=nodedotjs&logoColor=white" alt="Node.js 22.13+"></a>
-  <a href="package.json"><img src="https://img.shields.io/badge/TypeScript-5.x-0284C7?logo=typescript&logoColor=white" alt="TypeScript"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-0F766E" alt="Apache License 2.0"></a>
+  <strong>English</strong> · <a href="README.vi.md">Tiếng Việt</a> · <a href="docs/index.md">Documentation</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 <p align="center">
-  <strong>English</strong> · <a href="README.vi.md">Tiếng Việt</a>
-</p>
-
-<p align="center">
-  <a href="#quick-start"><strong>Quick Start</strong></a> ·
-  <a href="#core-features">Core Features</a> ·
-  <a href="#architecture">Architecture</a> ·
-  <a href="#cli--mcp-tooling">CLI &amp; MCP</a> ·
-  <a href="#optional-web-gateway">Gateway</a> ·
-  <a href="#documentation">Docs</a>
+  <code>Node &gt;= 22.13</code> · <code>npm workspaces</code> · <code>Apache-2.0</code> · <code>v2.0.0</code>
 </p>
 
 ---
 
-**CustGrav** is a local translation proxy, model manager, and optional web gateway built in TypeScript for Antigravity Desktop and Antigravity IDE. It lets you configure external API providers and local inference servers alongside native models, manage them from Antigravity's Settings UI or terminal (`models:cli`), and inspect live proxy diagnostics through built-in MCP tooling.
+CustGrav lets you connect **OpenAI Chat Completions**, **OpenAI Responses**, **Anthropic Messages**, **Google Cloud Code / Gemini**, **Ollama**, **Cloudflare Workers AI**, **OpenRouter**, and custom OpenAI/Anthropic-compatible endpoints to Google Antigravity clients with zero third-party telemetry and zero external runtime dependencies beyond the workspace lockfile.
 
-> [!IMPORTANT]
-> **Desktop vs. IDE:** Standalone Antigravity Desktop uses the additive installer (`scripts/deploy.mjs`) with versioned backups and automatic rollback. Antigravity IDE (VS Code-based) uses a reversible settings adapter (`scripts/ide.mjs`) and standalone local proxy. Review [docs/compatibility.md](docs/compatibility.md) before installing.
+## Architecture at a Glance
 
-> [!WARNING]
-> **Terms of Service Notice:** CustGrav is an independent, unofficial tool and is not affiliated with or endorsed by Google. It intercepts local Cloud Code traffic to inject custom models and route external provider requests. Review Google's current terms for Antigravity and use this tool at your own discretion.
-
----
-
-## Core Features
-
-| Module | What CustGrav Provides |
-| --- | --- |
-| **Protocol Translators** | Translates Antigravity's Gemini wire protocol to **OpenAI Chat Completions**, **OpenAI Responses API**, **Anthropic Messages**, and **Gemini-compatible** endpoints with streaming, tool calling, prompt cache key affinity, and vision/image inputs. |
-| **Reasoning &amp; Sanitization** | Multi-turn reasoning replay, reasoning effort routing, thought-signature sanitization (`thoughtSignatureSanitizer.ts`), and AICode Mendel payload normalization. |
-| **Resilience &amp; Security** | Per-model circuit breaker with half-open probe permits, configurable retries &amp; fallback chains, loopback trust boundary (`loopbackSecurity.ts`), file-locked atomic storage, and OS-backed / AES-256-GCM credential encryption. |
-| **Subagent &amp; Role Routing** | Isolated routing for `invoke_subagent` (including `/btw` and forked conversations), opt-in Orchestrator/Executor role injection (`nativeRoles`), and MCP task delegation. |
-| **Discovery &amp; Diagnostics** | Live provider catalog fetching, local server discovery (Ollama, LM Studio, vLLM, llama.cpp), explicit generation probes, and latency/token usage telemetry. |
-| **CLI &amp; MCP Servers** | Terminal model manager (`models:cli`), diagnostics (`doctor`), telemetry MCP (`telemetry:mcp`), and custom-model delegation MCP (`model:mcp`). |
-| **Optional Web Gateway** | Standalone local/remote gateway with browser dashboard, request/session history, replay, fallback chains, and cost estimates. |
-
----
-
-## Architecture
+CustGrav v2 is organized as a four-package `npm` workspace monorepo with strict unidirectional dependencies:
 
 ```mermaid
 flowchart LR
-    Client["Antigravity Desktop / IDE"] --> Proxy["CustGrav Local Proxy"]
-    Proxy --> Translators["Protocol Translators &amp; Sanitizers<br/>(OpenAI Chat/Responses · Anthropic · Gemini)"]
-    Proxy --> Native["Native Google Models (Passthrough)"]
-    Translators --> Cloud["Hosted Providers<br/>(OpenAI · Anthropic · OpenRouter · Workers AI)"]
-    Translators --> Local["Local Inference<br/>(Ollama · LM Studio · vLLM · llama.cpp)"]
-    Proxy --> Gateway["Optional CustGrav Gateway"]
-    Gateway --> Cloud
-    Gateway --> Local
-    Dashboard["Web Dashboard &amp; History"] --- Gateway
-    Tools["CLI (models:cli) &amp; MCP (telemetry:mcp)"] -.-> Proxy
+  CLI["@custgrav/cli<br/>Unified CLI, patcher &amp; MCP"] --> RT["@custgrav/runtime<br/>Proxy engine, vault, fleet &amp; overlay"]
+  CLI --> HUB["@custgrav/hub<br/>HTTP routing hub &amp; Web Console"]
+  RT --> K["@custgrav/kernel<br/>Pure codecs, capabilities &amp; compat cache"]
+  HUB --> K
 ```
 
----
+| Workspace | Role | Output |
+| --- | --- | --- |
+| [`packages/kernel`](packages/kernel/package.json) | Pure, zero-I/O protocol codecs, capability detection, reasoning effort mapping, signature hygiene, usage normalization, and LRU post-2xx compat cache | Dual ESM + CJS (`strict: true`) |
+| [`packages/runtime`](packages/runtime/package.json) | Local Gemini wire proxy, circuit breaker, Google account fleet failover, encrypted model vault, sandboxed renderer overlay, and host hooks | Self-contained `packages/runtime/dist/` + SHA-256 `manifest.json` |
+| [`packages/hub`](packages/hub/package.json) | Authenticated multi-provider routing hub, SQLite request/session history, replay, cost analytics, and modular offline-first Web Console | `packages/hub/dist/` + `packages/hub/console/` |
+| [`packages/cli`](packages/cli/package.json) | Single `custgrav` command dispatcher, transactional ASAR patcher, IDE configurator, diagnostics, and stdio MCP servers | `packages/cli/bin.mjs` |
+
+## Key Capabilities
+
+- **Multi-Protocol Wire Translation:** Full streaming and JSON translation across Gemini/Cloud Code, OpenAI Chat Completions, OpenAI Responses, Anthropic Messages (adaptive thinking, `output_config.effort`, prompt caching, PDF/image blocks), and Ollama.
+- **Reasoning & Signature Hygiene:** Signed `thinking` / `redacted_thinking` replay, bounded per-block signature buffering, unsigned inline `<think>` filtering, and independent compaction reasoning effort overrides.
+- **Resilience & Security by Default:** Per-model circuit breakers, retry/fallback chains, bounded streaming/error decompression, loopback host/origin validation, encrypted credential vault (`crypto-store`), and SSRF-safe DNS-pinned webhooks.
+- **Transactional Host Integration:** Verifies `packages/runtime/dist/manifest.json` SHA-256 checksums before patching, maintains verified external restore backups under `CUSTGRAV_STATE_DIR`, supports macOS `.app` cloning, and rejects symlinks/path traversal.
+- **Modular Offline-First Web Console:** Manage provider keys, model alias matrices, reasoning effort, failover chains, live SSE logs, SQLite history replay, and cost estimates locally with zero external font CDNs.
+- **Built-in MCP Servers:** Exposes `custgrav mcp telemetry` (proxy metrics and usage) and `custgrav mcp delegation` (`list_custom_models`, `delegate_to_model`).
 
 ## Quick Start
 
-### Prerequisites
-- **Node.js 22.13+** and **Git**
-- **Antigravity Desktop** (standalone Electron app) or **Antigravity IDE**
-
-### 1. Clone &amp; Build
-
-```sh
-git clone https://github.com/Thanhh2615/CustGrav.git
-cd CustGrav
+```bash
+# 1. Install workspace dependencies (requires Node.js >= 22.13)
 npm ci --ignore-scripts
+
+# 2. Build kernel, self-contained runtime (+ manifest.json), and routing hub
 npm run build
+npm run hub:build
+
+# 3. Inspect CLI commands and run read-only diagnostics
+node packages/cli/bin.mjs --help
+node packages/cli/bin.mjs doctor
 ```
 
-### 2. Standalone Antigravity Desktop
+Next steps:
+- **Desktop app host:** `node packages/cli/bin.mjs host --check` then close the app and run `node packages/cli/bin.mjs host` ([guide](docs/start/desktop-host.md)).
+- **IDE host:** `node packages/cli/bin.mjs ide apply` and `node packages/cli/bin.mjs proxy start` ([guide](docs/start/ide-host.md)).
+- **Centralized Hub + Web Console:** `node packages/cli/bin.mjs hub start --foreground` ([guide](docs/start/remote-hub.md)).
 
-Close Antigravity and its language server first, then verify compatibility and deploy:
+## Verification
 
-```sh
-node scripts/deploy.mjs --check
-node scripts/deploy.mjs
+```bash
+npm test                 # Vitest suite (@custgrav/kernel + @custgrav/runtime)
+npm run hub:test         # Isolated Node test suite (@custgrav/hub)
+npm run lint             # ESLint across packages/{kernel,runtime}
+npm run test:integration # End-to-end proxy -> hub -> provider smoke test
 ```
 
-Pass `--resources "/path/to/Antigravity/resources"` if automatic detection cannot locate your installation. Platform wrappers (`./deploy.ps1`, `bash deploy.sh`, `bash deploy_linux.sh`) accept the same flags.
+## Documentation Hub
 
-### 3. Antigravity IDE (VS Code-based)
+| Section | English | Tiếng Việt |
+| --- | --- | --- |
+| Start here | [docs/index.md](docs/index.md) · [Quickstart](docs/start/quickstart.md) | [docs/vi/index.md](docs/vi/index.md) · [Bắt đầu nhanh](docs/vi/start/quickstart.md) |
+| Host setup | [Desktop](docs/start/desktop-host.md) · [IDE](docs/start/ide-host.md) · [Remote Hub](docs/start/remote-hub.md) | [Desktop](docs/vi/start/desktop-host.md) · [IDE](docs/vi/start/ide-host.md) · [Hub từ xa](docs/vi/start/remote-hub.md) |
+| How-to guides | [Providers](docs/guides/providers-and-models.md) · [Reasoning & Cache](docs/guides/reasoning-and-cache.md) · [Google Fleet](docs/guides/google-fleet.md) · [Workers AI](docs/guides/workers-ai.md) · [Upgrading to v2](docs/guides/upgrading-to-v2.md) | [Nhà cung cấp](docs/vi/guides/providers-and-models.md) · [Reasoning & Cache](docs/vi/guides/reasoning-and-cache.md) · [Google Fleet](docs/vi/guides/google-fleet.md) · [Workers AI](docs/vi/guides/workers-ai.md) · [Nâng cấp lên v2](docs/vi/guides/upgrading-to-v2.md) |
+| Architecture | [Overview](docs/architecture/overview.md) · [Wire Protocols](docs/architecture/wire-protocols.md) · [Host Seam](docs/architecture/host-injection-seam.md) · [Security](docs/architecture/security-model.md) | [Tổng quan](docs/vi/architecture/overview.md) · [Giao thức wire](docs/vi/architecture/wire-protocols.md) · [Điểm ghép host](docs/vi/architecture/host-injection-seam.md) · [Bảo mật](docs/vi/architecture/security-model.md) |
+| Reference | [CLI](docs/reference/cli.md) · [Config Schema](docs/reference/config-schema.md) · [MCP Tools](docs/reference/mcp-tools.md) · [Compatibility](docs/reference/compatibility-matrix.md) | [CLI](docs/vi/reference/cli.md) · [Schema cấu hình](docs/vi/reference/config-schema.md) · [Công cụ MCP](docs/vi/reference/mcp-tools.md) · [Tương thích](docs/vi/reference/compatibility-matrix.md) |
 
-```sh
-npm run ide:check -- --resources "/path/to/Antigravity IDE/resources"
-npm run ide:apply -- --resources "/path/to/Antigravity IDE/resources"
-npm run proxy:start -- --open
-npm run ide:launch -- --resources "/path/to/Antigravity IDE/resources"
-```
+## License & Attribution
 
-Using the VS Code extension instead? See [docs/vscode.md](docs/vscode.md).
-
----
-
-## Supported Providers
-
-| Category | Built-in Presets (`src/providers.ts`) |
-| --- | --- |
-| **Multi-Model Routers** | OpenRouter, Together AI, Hugging Face Inference Providers, Fireworks AI, SiliconFlow, Novita AI |
-| **Hosted APIs** | OpenAI (Chat &amp; Responses), Anthropic, Google Gemini, DeepSeek, Groq, Mistral, xAI, Cerebras, SambaNova, Alibaba Cloud Model Studio, NVIDIA NIM, Cloudflare Workers AI |
-| **Local Servers** | Ollama, LM Studio, llama.cpp, vLLM, LocalAI, TabbyAPI, Text Generation WebUI |
-| **Custom Endpoints** | LiteLLM, custom OpenAI/Anthropic-compatible APIs, or CustGrav Gateway |
-
----
-
-## CLI &amp; MCP Tooling
-
-| Command | Description |
-| --- | --- |
-| `npm run doctor` | Check build status, model store integrity, and local services (`--json` supported) |
-| `npm run models:cli` | Manage saved custom models directly from the terminal |
-| `npm run telemetry:mcp` | Start the MCP server for proxy diagnostics and token usage overview |
-| `npm run model:mcp` | Start the MCP server for delegating tasks to custom models |
-| `npm run workers-ai:setup -- wizard` | Interactive Cloudflare Workers AI token &amp; model setup |
-| `npm run patch:check` / `npm run patch:restore` | Verify installation compatibility or restore original backups |
-| `npm run update:check` / `npm run update:prepare` | Preflight checks and clean teardown before updating Antigravity |
-| `npm run proxy:start` / `proxy:stop` / `proxy:status` | Control the local proxy background service |
-
----
-
-## Optional Web Gateway
-
-Run the standalone gateway when you want centralized routing, a browser dashboard, request history, or remote access over SSH:
-
-```sh
-npm run gateway:install
-npm run gateway:build
-npm run gateway -- setup --non-interactive
-npm run gateway -- start
-```
-
-Open **http://127.0.0.1:51001** to configure providers and model aliases, then connect Desktop's **Remote gateway** settings to `http://127.0.0.1:51000` using the token printed during setup. See [gateway/README.md](gateway/README.md) for SSH tunneling and lifecycle commands.
-
----
-
-## Security &amp; Data Storage
-
-- **Atomic Model Store:** Stored in `~/.gemini/antigravity/custom_models.json` with file-level locking to prevent concurrent write corruption.
-- **Encrypted Credentials:** API keys, custom headers, gateway tokens, and OAuth credentials use OS-backed encryption with AES-256-GCM fallback (`~/.gemini/antigravity/.model-credentials-key`).
-- **Secret-Free Exports:** Exported configurations automatically omit all stored credentials so presets can be shared safely.
-- **Safe Recovery:** Run `npm run patch:restore -- --resources "/path/to/Resources"` at any time to restore the original Antigravity backup.
-
----
-
-## Documentation
-
-| Guide | Topic |
-| --- | --- |
-| [docs/configuration.md](docs/configuration.md) | Model configuration fields, reasoning/compaction controls, and credential handling |
-| [docs/providers.md](docs/providers.md) | Provider presets, model discovery, and fallback chains |
-| [docs/ide.md](docs/ide.md) | Antigravity IDE integration, MCP delegation, and recovery |
-| [docs/compatibility.md](docs/compatibility.md) | Supported app layouts, updates, backups, and troubleshooting |
-| [docs/workers-ai-setup.md](docs/workers-ai-setup.md) | Cloudflare Workers AI setup wizard and token rotation |
-| [gateway/README.md](gateway/README.md) | Gateway setup, web dashboard, and remote access |
-| [CHANGELOG.md](CHANGELOG.md) | Release notes |
-
----
-
-## Development &amp; Testing
-
-```sh
-npm ci --ignore-scripts
-npm run build
-npm test
-npm run lint
-```
-
-For gateway and integration smoke tests:
-
-```sh
-npm run gateway:install
-npm run gateway:build
-npm run gateway:test
-npm run test:integration
-```
-
----
-
-## License
-
-Licensed under the **[Apache License 2.0](LICENSE)**. Third-party components retain their [MIT Licenses](THIRD_PARTY_LICENSES/antigravity-proxy.MIT) and [attribution notices](NOTICE).
+Licensed under the **Apache License 2.0** ([LICENSE](LICENSE)). Third-party component attributions and bundled MIT license texts are documented in [NOTICE](NOTICE) and `THIRD_PARTY_LICENSES/`.

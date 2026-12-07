@@ -1,156 +1,92 @@
 <p align="center">
-  <img src="brand/logo.png" width="128" height="128" alt="Logo CustGrav" style="border-radius: 24px;">
+  <img src="brand/logo.png" alt="Logo CustGrav" width="96" height="96">
 </p>
 
 <h1 align="center">CustGrav</h1>
 
 <p align="center">
-  <strong>Proxy Model AI Tùy Biến, Multi-Provider Gateway &amp; Trình Quản Lý Model cho Antigravity</strong><br>
-  Kết nối OpenAI, Anthropic, Gemini, OpenRouter, Cloudflare Workers AI và LLM cục bộ trực tiếp vào Antigravity Desktop &amp; Antigravity IDE.
+  <strong>Proxy giao thức đa nhà cung cấp, hub định tuyến và trình quản lý host desktop/IDE độc lập cho Google Antigravity.</strong>
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <strong>Tiếng Việt</strong>
+  <a href="README.md">English</a> · <strong>Tiếng Việt</strong> · <a href="docs/vi/index.md">Tài liệu</a> · <a href="CHANGELOG.md">Nhật ký thay đổi</a>
 </p>
 
 <p align="center">
-  <a href="#bắt-đầu-nhanh"><strong>Bắt đầu nhanh</strong></a> ·
-  <a href="#tính-năng-cốt-lõi">Tính năng</a> ·
-  <a href="#kiến-trúc">Kiến trúc</a> ·
-  <a href="#công-cụ-cli--mcp">CLI &amp; MCP</a> ·
-  <a href="#web-gateway-tùy-chọn">Gateway</a> ·
-  <a href="#tài-liệu">Tài liệu</a>
+  <code>Node &gt;= 22.13</code> · <code>npm workspaces</code> · <code>Apache-2.0</code> · <code>v2.0.0</code>
 </p>
 
 ---
 
-**CustGrav** là proxy chuyển đổi giao thức cục bộ, trình quản lý model và web gateway tùy chọn viết bằng TypeScript dành cho Antigravity Desktop và Antigravity IDE. Bạn có thể thêm các nhà cung cấp API bên ngoài hoặc server chạy model nội bộ song song với model mặc định, quản lý ngay trong Settings hoặc qua terminal (`models:cli`), và theo dõi hiệu năng/token qua máy chủ MCP tích hợp.
+CustGrav kết nối **OpenAI Chat Completions**, **OpenAI Responses**, **Anthropic Messages**, **Google Cloud Code / Gemini**, **Ollama**, **Cloudflare Workers AI**, **OpenRouter** và các endpoint tương thích OpenAI/Anthropic vào client Google Antigravity — không gửi telemetry bên thứ ba và không thêm phụ thuộc runtime ngoài lockfile workspace duy nhất.
 
-> [!IMPORTANT]
-> **Desktop và IDE:** Bản Antigravity Desktop dùng bộ cài `scripts/deploy.mjs` có sao lưu theo phiên bản và tự rollback khi lỗi. Bản Antigravity IDE (nền VS Code) dùng bộ adapter cấu hình có thể hoàn tác (`scripts/ide.mjs`) kèm proxy độc lập. Xem [docs/compatibility.md](docs/compatibility.md) trước khi cài.
+## Kiến trúc tổng quan
 
-> [!WARNING]
-> **Lưu ý Điều khoản Dịch vụ:** CustGrav là công cụ cộng đồng độc lập, không liên kết hay được Google bảo trợ. Công cụ định tuyến lưu lượng Cloud Code cục bộ để nạp model tùy biến và chuyển tiếp yêu cầu tới provider bên ngoài. Hãy cân nhắc điều khoản sử dụng hiện hành của Antigravity và tự chịu trách nhiệm khi sử dụng.
-
----
-
-## Tính năng cốt lõi
-
-| Phân hệ | Khả năng của CustGrav |
-| --- | --- |
-| **Protocol Translators** | Dịch hai chiều giao thức Gemini của Antigravity sang **OpenAI Chat Completions**, **OpenAI Responses API**, **Anthropic Messages** và **Gemini-compatible** (hỗ trợ streaming, tool calling, prompt cache key affinity, vision/ảnh). |
-| **Reasoning &amp; Sanitization** | Giữ mạch reasoning nhiều lượt, định tuyến effort, làm sạch thought signature (`thoughtSignatureSanitizer.ts`) và chuẩn hóa payload AICode Mendel. |
-| **Độ bền &amp; Bảo mật** | Circuit breaker theo từng model với probe permit, retry &amp; fallback chain, bảo vệ loopback (`loopbackSecurity.ts`), lưu trữ khóa file nguyên tử và mã hóa credential bằng OS keychain / AES-256-GCM. |
-| **Subagent &amp; Role Routing** | Định tuyến cô lập cho `invoke_subagent` (hỗ trợ `/btw` và hội thoại fork), tùy chọn đăng ký vai trò Orchestrator/Executor (`nativeRoles`) và ủy quyền qua MCP. |
-| **Discovery &amp; Diagnostics** | Quét catalog từ provider, tự phát hiện server local (Ollama, LM Studio, vLLM, llama.cpp), probe kiểm thử sinh văn bản và thống kê độ trễ/token. |
-| **CLI &amp; MCP Servers** | Quản lý model qua CLI (`models:cli`), chẩn đoán (`doctor`), MCP theo dõi telemetry (`telemetry:mcp`) và MCP ủy quyền model (`model:mcp`). |
-| **Web Gateway tùy chọn** | Gateway chạy độc lập kèm giao diện web, lịch sử request/session, replay, fallback và ước tính chi phí. |
-
----
-
-## Kiến trúc
+CustGrav v2 được tổ chức dưới dạng monorepo `npm` workspace gồm 4 package với hướng phụ thuộc một chiều chặt chẽ:
 
 ```mermaid
 flowchart LR
-    Client["Antigravity Desktop / IDE"] --> Proxy["CustGrav Local Proxy"]
-    Proxy --> Translators["Translators &amp; Sanitizers<br/>(OpenAI Chat/Responses · Anthropic · Gemini)"]
-    Proxy --> Native["Model Google gốc (Passthrough)"]
-    Translators --> Cloud["API đám mây<br/>(OpenAI · Anthropic · OpenRouter · Workers AI)"]
-    Translators --> Local["Server cục bộ<br/>(Ollama · LM Studio · vLLM · llama.cpp)"]
-    Proxy --> Gateway["CustGrav Gateway (tùy chọn)"]
-    Gateway --> Cloud
-    Gateway --> Local
-    Dashboard["Web Dashboard &amp; Lịch sử"] --- Gateway
-    Tools["CLI (models:cli) &amp; MCP (telemetry:mcp)"] -.-> Proxy
+  CLI["@custgrav/cli<br/>CLI thống nhất, patcher &amp; MCP"] --> RT["@custgrav/runtime<br/>Proxy engine, vault, fleet &amp; overlay"]
+  CLI --> HUB["@custgrav/hub<br/>Hub định tuyến HTTP &amp; Web Console"]
+  RT --> K["@custgrav/kernel<br/>Codec thuần, capability &amp; compat cache"]
+  HUB --> K
 ```
 
----
+| Workspace | Vai trò | Sản phẩm build |
+| --- | --- | --- |
+| [`packages/kernel`](packages/kernel/package.json) | Codec giao thức thuần (không I/O), nhận diện năng lực mô hình, ánh xạ mức reasoning effort, làm sạch chữ ký tư duy, chuẩn hóa usage và LRU compat cache hậu-2xx | Song song ESM + CJS (`strict: true`) |
+| [`packages/runtime`](packages/runtime/package.json) | Proxy wire Gemini nội bộ, circuit breaker, chuyển mạch cụm tài khoản Google, kho lưu cấu hình mã hóa, overlay giao diện chạy trong sandbox và hook host | `packages/runtime/dist/` tự chứa + `manifest.json` SHA-256 |
+| [`packages/hub`](packages/hub/package.json) | Hub định tuyến đa nhà cung cấp có xác thực, lịch sử request/session bằng SQLite, replay, thống kê chi phí và Web Console mô-đun hóa hoạt động offline | `packages/hub/dist/` + `packages/hub/console/` |
+| [`packages/cli`](packages/cli/package.json) | Bộ điều phối lệnh `custgrav` duy nhất, trình patch ASAR dạng giao dịch, cấu hình IDE, chẩn đoán và máy chủ MCP stdio | `packages/cli/bin.mjs` |
+
+## Tính năng nổi bật
+
+- **Dịch giao thức đa chiều:** Hỗ trợ đầy đủ streaming SSE và JSON giữa Gemini/Cloud Code, OpenAI Chat Completions, OpenAI Responses, Anthropic Messages (adaptive thinking, `output_config.effort`, prompt caching, khối PDF/ảnh) và Ollama.
+- **Vệ sinh reasoning & chữ ký tư duy:** Phát lại `thinking` / `redacted_thinking` có chữ ký hợp lệ, gom `signature_delta` theo block index có giới hạn, lọc thẻ `<think>` nội tuyến chưa ký và tách riêng mức effort cho tác vụ compaction.
+- **Bền bỉ & bảo mật mặc định:** Circuit breaker theo từng mô hình, chuỗi retry/fallback, giải nén stream/lỗi có giới hạn dung lượng, kiểm tra host/origin loopback, mã hóa API key (`crypto-store`) và webhook chống SSRF ghim IP DNS.
+- **Tích hợp host dạng giao dịch (transactional):** Kiểm tra SHA-256 của `packages/runtime/dist/manifest.json` trước khi patch, giữ bản sao lưu khôi phục ngoài thư mục cài đặt tại `CUSTGRAV_STATE_DIR`, hỗ trợ nhân bản `.app` trên macOS và từ chối symlink/path traversal.
+- **Web Console mô-đun hóa offline-first:** Quản lý API key nhà cung cấp, ma trận bí danh mô hình, reasoning effort, chuỗi failover, log SSE trực tiếp, replay lịch sử SQLite và ước tính chi phí tại chỗ mà không tải font từ CDN bên ngoài.
+- **Máy chủ MCP tích hợp:** Cung cấp `custgrav mcp telemetry` (chỉ số proxy và usage) cùng `custgrav mcp delegation` (`list_custom_models`, `delegate_to_model`).
 
 ## Bắt đầu nhanh
 
-### Yêu cầu
-- **Node.js 22.13+** và **Git**
-- **Antigravity Desktop** hoặc **Antigravity IDE**
-
-### 1. Clone &amp; Build
-
-```sh
-git clone https://github.com/Thanhh2615/CustGrav.git
-cd CustGrav
+```bash
+# 1. Cài đặt phụ thuộc workspace (yêu cầu Node.js >= 22.13)
 npm ci --ignore-scripts
+
+# 2. Build kernel, runtime tự chứa (+ manifest.json) và hub định tuyến
 npm run build
+npm run hub:build
+
+# 3. Xem danh sách lệnh CLI và chạy chẩn đoán chỉ đọc
+node packages/cli/bin.mjs --help
+node packages/cli/bin.mjs doctor
 ```
 
-### 2. Cài cho Antigravity Desktop
+Bước tiếp theo:
+- **Host ứng dụng Desktop:** `node packages/cli/bin.mjs host --check`, sau đó đóng ứng dụng và chạy `node packages/cli/bin.mjs host` ([hướng dẫn](docs/vi/start/desktop-host.md)).
+- **Host IDE:** `node packages/cli/bin.mjs ide apply` và `node packages/cli/bin.mjs proxy start` ([hướng dẫn](docs/vi/start/ide-host.md)).
+- **Hub tập trung + Web Console:** `node packages/cli/bin.mjs hub start --foreground` ([hướng dẫn](docs/vi/start/remote-hub.md)).
 
-Đóng hoàn toàn Antigravity và language server trước khi chạy:
+## Kiểm chứng
 
-```sh
-node scripts/deploy.mjs --check
-node scripts/deploy.mjs
+```bash
+npm test                 # Bộ test Vitest (@custgrav/kernel + @custgrav/runtime)
+npm run hub:test         # Bộ test Node độc lập (@custgrav/hub)
+npm run lint             # ESLint trên packages/{kernel,runtime}
+npm run test:integration # Smoke test đầu-cuối proxy -> hub -> provider
 ```
 
-Nếu không tự tìm thấy thư mục cài đặt, truyền thêm `--resources "/path/to/Antigravity/resources"`.
+## Trung tâm tài liệu
 
-### 3. Cài cho Antigravity IDE
+| Mục | Tiếng Việt | English |
+| --- | --- | --- |
+| Bắt đầu | [docs/vi/index.md](docs/vi/index.md) · [Bắt đầu nhanh](docs/vi/start/quickstart.md) | [docs/index.md](docs/index.md) · [Quickstart](docs/start/quickstart.md) |
+| Cài đặt host | [Desktop](docs/vi/start/desktop-host.md) · [IDE](docs/vi/start/ide-host.md) · [Hub từ xa](docs/vi/start/remote-hub.md) | [Desktop](docs/start/desktop-host.md) · [IDE](docs/start/ide-host.md) · [Remote Hub](docs/start/remote-hub.md) |
+| Hướng dẫn tác vụ | [Nhà cung cấp](docs/vi/guides/providers-and-models.md) · [Reasoning & Cache](docs/vi/guides/reasoning-and-cache.md) · [Google Fleet](docs/vi/guides/google-fleet.md) · [Workers AI](docs/vi/guides/workers-ai.md) · [Nâng cấp lên v2](docs/vi/guides/upgrading-to-v2.md) | [Providers](docs/guides/providers-and-models.md) · [Reasoning & Cache](docs/guides/reasoning-and-cache.md) · [Google Fleet](docs/guides/google-fleet.md) · [Workers AI](docs/guides/workers-ai.md) · [Upgrading to v2](docs/guides/upgrading-to-v2.md) |
+| Kiến trúc | [Tổng quan](docs/vi/architecture/overview.md) · [Giao thức wire](docs/vi/architecture/wire-protocols.md) · [Điểm ghép host](docs/vi/architecture/host-injection-seam.md) · [Bảo mật](docs/vi/architecture/security-model.md) | [Overview](docs/architecture/overview.md) · [Wire Protocols](docs/architecture/wire-protocols.md) · [Host Seam](docs/architecture/host-injection-seam.md) · [Security](docs/architecture/security-model.md) |
+| Tham chiếu | [CLI](docs/vi/reference/cli.md) · [Schema cấu hình](docs/vi/reference/config-schema.md) · [Công cụ MCP](docs/vi/reference/mcp-tools.md) · [Tương thích](docs/vi/reference/compatibility-matrix.md) | [CLI](docs/reference/cli.md) · [Config Schema](docs/reference/config-schema.md) · [MCP Tools](docs/reference/mcp-tools.md) · [Compatibility](docs/reference/compatibility-matrix.md) |
 
-```sh
-npm run ide:check -- --resources "/path/to/Antigravity IDE/resources"
-npm run ide:apply -- --resources "/path/to/Antigravity IDE/resources"
-npm run proxy:start -- --open
-npm run ide:launch -- --resources "/path/to/Antigravity IDE/resources"
-```
+## Giấy phép & Ghi nhận
 
----
-
-## Công cụ CLI &amp; MCP
-
-| Lệnh | Chức năng |
-| --- | --- |
-| `npm run doctor` | Kiểm tra bản build, file cấu hình model và dịch vụ cục bộ (hỗ trợ `--json`) |
-| `npm run models:cli` | Xem, bật/tắt và quản lý custom model ngay trên terminal |
-| `npm run telemetry:mcp` | Chạy MCP server cung cấp chẩn đoán proxy và tổng quan token |
-| `npm run model:mcp` | Chạy MCP server ủy quyền tác vụ cho custom model |
-| `npm run workers-ai:setup -- wizard` | Trình hướng dẫn cấu hình Cloudflare Workers AI |
-| `npm run patch:check` / `npm run patch:restore` | Kiểm tra tương thích hoặc khôi phục bản sao lưu gốc |
-| `npm run update:check` / `npm run update:prepare` | Kiểm tra và chuẩn bị an toàn trước khi cập nhật Antigravity |
-| `npm run proxy:start` / `proxy:stop` / `proxy:status` | Điều khiển tiến trình proxy nền |
-
----
-
-## Web Gateway tùy chọn
-
-```sh
-npm run gateway:install
-npm run gateway:build
-npm run gateway -- setup --non-interactive
-npm run gateway -- start
-```
-
-Mở **http://127.0.0.1:51001** để quản lý provider và alias model, sau đó kết nối Desktop tới `http://127.0.0.1:51000` bằng token sinh ra khi setup. Xem chi tiết tại [gateway/README.md](gateway/README.md).
-
----
-
-## Bảo mật &amp; Lưu trữ
-
-- **Model Store an toàn:** Lưu tại `~/.gemini/antigravity/custom_models.json` với khóa file ngăn xung đột ghi đồng thời.
-- **Mã hóa Credential:** API key, custom header, gateway token và OAuth credential được mã hóa qua OS keychain hoặc AES-256-GCM (`~/.gemini/antigravity/.model-credentials-key`).
-- **Export không lộ khóa:** Xuất cấu hình tự động loại bỏ toàn bộ secret để chia sẻ an toàn.
-
----
-
-## Tài liệu
-
-- [docs/configuration.md](docs/configuration.md) — Cấu hình model, reasoning, compaction và credential
-- [docs/providers.md](docs/providers.md) — Danh sách provider, discovery và fallback chain
-- [docs/ide.md](docs/ide.md) — Tích hợp Antigravity IDE và MCP delegation
-- [docs/compatibility.md](docs/compatibility.md) — Tương thích phiên bản, backup và khắc phục sự cố
-- [docs/workers-ai-setup.md](docs/workers-ai-setup.md) — Thiết lập Cloudflare Workers AI
-- [gateway/README.md](gateway/README.md) — Hướng dẫn Gateway và truy cập từ xa
-- [CHANGELOG.md](CHANGELOG.md) — Lịch sử phiên bản
-
----
-
-## Giấy phép
-
-Phát hành theo **[Apache License 2.0](LICENSE)**. Các thành phần bên thứ ba giữ nguyên [giấy phép MIT](THIRD_PARTY_LICENSES/antigravity-proxy.MIT) và ghi nhận nguồn tại [NOTICE](NOTICE).
+Phát hành theo **Apache License 2.0** ([LICENSE](LICENSE)). Thông tin ghi nhận thành phần bên thứ ba và toàn văn giấy phép MIT đi kèm nằm trong [NOTICE](NOTICE) và thư mục `THIRD_PARTY_LICENSES/`.
