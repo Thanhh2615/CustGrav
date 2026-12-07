@@ -12,8 +12,6 @@ import * as protobufCodec from '../proxy/protobufCodec';
 import * as catalogInjector from '../proxy/catalogInjector';
 import * as googleForwarder from '../proxy/googleForwarder';
 import * as modelCache from '../proxy/modelCache';
-import * as thoughtSignatureSanitizer from '../proxy/thoughtSignatureSanitizer';
-import * as modelUtils from '../proxy/modelUtils';
 import * as modelIdentity from '../modelIdentity';
 import { validateCustomModel } from '../schemaValidator';
 import { ModelStore, writeJsonAtomic } from '../modelStore';
@@ -99,12 +97,10 @@ async function proxyFixture(
     'electron-log': log,
     './proxy/shared': { startCleanupInterval: vi.fn(), stopCleanupInterval: vi.fn(), recordOfficialQuota: vi.fn() },
     './proxy/modelCache': modelCache,
-    './proxy/modelUtils': modelUtils,
     './proxy/modelCatalog': modelCatalog,
     './proxy/protobufCodec': protobufCodec,
     './proxy/catalogInjector': catalogInjector,
     './proxy/googleForwarder': googleForwarder,
-    './proxy/thoughtSignatureSanitizer': thoughtSignatureSanitizer,
     './modelIdentity': modelIdentity,
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,

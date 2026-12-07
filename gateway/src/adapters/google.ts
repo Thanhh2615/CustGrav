@@ -2,7 +2,7 @@ import { logger } from '../logger.js';
 import type { OpenAIMessage } from '../mapper.js';
 import type { StreamChunk, StreamUsage, ModelAdapter } from './types.js';
 import { poolFetch } from '../http-pool.js';
-import { parseToolArgs } from '../utils/parse-tool-args.js';
+import { parseToolArgs } from '@custgrav/kernel';
 
 export type GeminiThinkingLevel = 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH' | 'MAX';
 

@@ -10,7 +10,7 @@ import {
   resolveNativeModelCapacity,
 } from './modelIdentity';
 import { writeCustomModelCatalog, type CatalogSourceModel } from './modelCatalogManifest';
-import { nativeCatalogCapabilities, nativeModelExperiments, type CustomModelConfig } from './proxy/modelUtils';
+import { nativeCatalogCapabilities, nativeModelExperiments, type CustomModelConfig } from '@custgrav/kernel';
 import { getContextInformation } from './chatContext';
 
 interface OverviewSourceModel {

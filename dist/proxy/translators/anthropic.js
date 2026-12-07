@@ -15,10 +15,7 @@ const electron_log_1 = __importDefault(require("electron-log"));
 const images_1 = require("./images");
 const utils_1 = require("./utils");
 const shared_1 = require("../shared");
-const usageMetadata_1 = require("../usageMetadata");
-const thoughtSignatureSanitizer_1 = require("../thoughtSignatureSanitizer");
-const degradedToolSanitizer_1 = require("./degradedToolSanitizer");
-const inlineThink_1 = require("./inlineThink");
+const kernel_1 = require("../../kernel/index.js");
 const MAX_ANTHROPIC_CACHE_BREAKPOINTS = 4;
 const anthropicStreamStates = new WeakMap();
 const finishedAnthropicStreams = new Set();
@@ -173,9 +170,9 @@ function isValidAnthropicThoughtSignature(signature) {
     const trimmed = signature.trim();
     if (!trimmed)
         return false;
-    if (trimmed === thoughtSignatureSanitizer_1.PLACEHOLDER_THOUGHT_SIGNATURE)
+    if (trimmed === kernel_1.PLACEHOLDER_THOUGHT_SIGNATURE)
         return false;
-    return !(0, thoughtSignatureSanitizer_1.isSyntheticThoughtSignature)(trimmed);
+    return !(0, kernel_1.isSyntheticThoughtSignature)(trimmed);
 }
 function mapAssistantParts(parts, tracker) {
     const blocks = [];
@@ -419,7 +416,7 @@ function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName, optio
     }
     // Anthropic requires tool results before text, even when Gemini splits the results across items.
     flushToolResults();
-    const sanitizedMessages = (0, degradedToolSanitizer_1.sanitizeAnthropicHistory)(messages).messages;
+    const sanitizedMessages = (0, kernel_1.sanitizeAnthropicHistory)(messages).messages;
     const hadConversationContent = Boolean(geminiBody.contents?.some((item) => item.role !== 'system' &&
         item.role !== 'developer' &&
         Array.isArray(item.parts) &&
@@ -544,7 +541,7 @@ function mapAnthropicToGemini(anthRes, modelName, toolSchemas) {
                 parts.push({ text: block.text });
             }
             else {
-                const extracted = (0, inlineThink_1.extractInlineThink)(block.text);
+                const extracted = (0, kernel_1.extractInlineThink)(block.text);
                 if (extracted.reasoning)
                     parts.push({ text: extracted.reasoning, thought: true });
                 if (extracted.cleanText)
@@ -567,7 +564,7 @@ function mapAnthropicToGemini(anthRes, modelName, toolSchemas) {
     }
     const allParts = functionCalls.length > 0 ? [...parts, ...functionCalls] : parts;
     const finishReason = mapAnthropicStopReason(anthRes.stop_reason, functionCalls.length > 0 ? 'STOP' : 'OTHER');
-    const modelVersion = (0, usageMetadata_1.normalizeModelVersion)(anthRes.model, modelName);
+    const modelVersion = (0, kernel_1.normalizeModelVersion)(anthRes.model, modelName);
     return {
         candidates: [{ content: { parts: allParts, role: 'model' }, finishReason, index: 0 }],
         usageMetadata: mapAnthropicUsage(anthRes.usage),
@@ -649,7 +646,7 @@ function emitAnthropicStreamText(context, state, idx, text) {
     }
     let cursor = state.textCursors.get(idx);
     if (!cursor) {
-        cursor = (0, inlineThink_1.createInlineThinkStreamCursor)();
+        cursor = (0, kernel_1.createInlineThinkStreamCursor)();
         state.textCursors.set(idx, cursor);
     }
     const parts = segmentsToGeminiParts(context, cursor.push(text));

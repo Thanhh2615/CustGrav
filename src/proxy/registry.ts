@@ -2,7 +2,8 @@
 import * as openai from './translators/openai';
 import * as openaiResponses from './translators/openaiResponses';
 import * as anthropic from './translators/anthropic';
-import * as google from './translators/google';
+import { getGoogleApiUrl, mapGeminiToGoogle, mapGoogleChunkToGemini, mapGoogleToGemini } from '@custgrav/kernel';
+const google = { getGoogleApiUrl, mapGeminiToGoogle, mapGoogleChunkToGemini, mapGoogleToGemini };
 import * as ollama from './translators/ollama';
 import { ApiFormat, isOpencodeEndpoint, OPENCODE_USER_AGENT, resolveApiFormat } from '../providers';
 import type { ToolSchemas } from './translators/utils';

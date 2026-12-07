@@ -6,7 +6,7 @@ import { config } from './config.js';
 import { getContextWindow } from './context-windows.js';
 import { modelResolver } from './models.js';
 
-import { validateCompactionEffort } from './compaction-options.js';
+import { validateCompactionEffort } from '@custgrav/kernel';
 
 const DEFAULT_THRESHOLD = 0.8;
 const DEFAULT_TAIL_TURNS = 2;

@@ -13,7 +13,7 @@ import {
 import { stopCleanupInterval } from '../proxy/shared';
 import { CircuitBreaker } from '../proxy/circuitBreaker';
 import { applyRequestOptions, parseRetryAfter, trimContext } from '../proxy/requestOptions';
-import { getGoogleApiUrl } from '../proxy/translators/google';
+import { getGoogleApiUrl } from '@custgrav/kernel';
 import { getProviderHeaders, getProviderUrl, getTranslator, translateRequest } from '../proxy/registry';
 import { getProvider, PROVIDERS, resolveApiFormat } from '../providers';
 import { validateCustomModel } from '../schemaValidator';

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { detectModelCapabilities, nativeCatalogCapabilities, nativeCheckpointConfig, nativeModelExperiments } from '../proxy/modelUtils';
+import { detectModelCapabilities, nativeCatalogCapabilities, nativeCheckpointConfig, nativeModelExperiments } from '@custgrav/kernel';
 import { validateCustomModel } from '../schemaValidator';
 
 const model = {

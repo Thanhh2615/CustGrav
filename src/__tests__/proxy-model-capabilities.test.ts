@@ -16,7 +16,7 @@ import {
   detectModelCapabilitiesByName,
   nativeCatalogCapabilities,
   nativeModelExperiments,
-} from '../proxy/modelUtils';
+} from '@custgrav/kernel';
 import { validateCustomModel } from '../schemaValidator';
 import * as modelCache from '../proxy/modelCache';
 import * as modelCatalog from '../proxy/modelCatalog';
@@ -309,7 +309,6 @@ function requestModels(
     'electron-log': { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     './proxy/shared': {},
     './proxy/modelCache': modelCache,
-    './proxy/modelUtils': { detectModelCapabilities, nativeCatalogCapabilities, nativeModelExperiments },
     './proxy/modelCatalog': modelCatalog,
     './proxy/protobufCodec': protobufCodec,
     './proxy/catalogInjector': catalogInjector,

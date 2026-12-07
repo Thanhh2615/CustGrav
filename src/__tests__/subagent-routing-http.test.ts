@@ -16,7 +16,6 @@ import * as protobufCodec from '../proxy/protobufCodec';
 import * as catalogInjector from '../proxy/catalogInjector';
 import * as googleForwarder from '../proxy/googleForwarder';
 import * as modelIdentity from '../modelIdentity';
-import * as modelUtils from '../proxy/modelUtils';
 import * as customRequest from '../proxy/customRequest';
 import * as shared from '../proxy/shared';
 import * as subagentRouting from '../proxy/subagentRouting';
@@ -95,7 +94,6 @@ async function fixture(models: CustomModel[], fallback: string) {
       invalidateCustomModelsCache: () => {},
       getCustomModelsCacheStats: () => ({ hits: 0, misses: 0 }),
     },
-    './proxy/modelUtils': modelUtils,
     './proxy/modelCatalog': modelCatalog,
     './proxy/protobufCodec': protobufCodec,
     './proxy/catalogInjector': catalogInjector,
@@ -1180,7 +1178,6 @@ describe('built-in parent to custom subagent through native Google HTTP forwardi
         invalidateCustomModelsCache: () => {},
         getCustomModelsCacheStats: () => ({ hits: 0, misses: 0 }),
       },
-      './proxy/modelUtils': modelUtils,
       './proxy/modelCatalog': modelCatalog,
       './proxy/protobufCodec': protobufCodec,
       './proxy/catalogInjector': catalogInjector,

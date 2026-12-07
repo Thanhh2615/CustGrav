@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mapGeminiToOpenAI } from '../proxy/translators/openai';
 import { mapGeminiToAnthropic } from '../proxy/translators/anthropic';
 import { omitUnsupportedToolImages } from '../proxy/translators/images';
-import { detectModelCapabilities } from '../proxy/modelUtils';
+import { detectModelCapabilities } from '@custgrav/kernel';
 
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
 type GeminiRequest = Parameters<typeof mapGeminiToOpenAI>[0];

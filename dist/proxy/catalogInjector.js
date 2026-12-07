@@ -12,7 +12,7 @@ exports.detectAicodeMendelFlag = detectAicodeMendelFlag;
 exports.forwardCloudCodeCatalog = forwardCloudCodeCatalog;
 exports.forwardAICodeFetchConfig = forwardAICodeFetchConfig;
 exports.forwardCloudCodeExperiments = forwardCloudCodeExperiments;
-const modelUtils_1 = require("./modelUtils");
+const kernel_1 = require("../kernel/index.js");
 const modelCatalog_1 = require("./modelCatalog");
 const protobufCodec_1 = require("./protobufCodec");
 const googleForwarder_1 = require("./googleForwarder");
@@ -66,7 +66,7 @@ function advertisedMaxTokens(model, cap) {
     return 128000;
 }
 function getAdvertisedModelCapabilities(model) {
-    const cap = (0, modelUtils_1.detectModelCapabilities)(model);
+    const cap = (0, kernel_1.detectModelCapabilities)(model);
     const format = resolveFormatForCatalog(model);
     const supportsPdf = (format === 'anthropic' || format === 'google') && model.supportsPdf !== false;
     const requiresImageOutputOutsideFunctionResponses = format === 'openai';
@@ -76,7 +76,7 @@ function getAdvertisedModelCapabilities(model) {
     const supportsAdaptiveThinking = cap.isThinking &&
         model.reasoningEffort !== 'none' &&
         format === 'anthropic' &&
-        (0, modelUtils_1.isAdaptiveAnthropicModelName)(targetModelName);
+        (0, kernel_1.isAdaptiveAnthropicModelName)(targetModelName);
     const supportsMidConversationDeveloperInstructions = format === 'anthropic' || format === 'openai' || format === 'openai-responses';
     return {
         supportsImages: cap.supportsImages,
@@ -117,7 +117,7 @@ function getAdvertisedModelCapabilities(model) {
     };
 }
 function mapListedCustomModel(model, includeSampling = false) {
-    const cap = (0, modelUtils_1.detectModelCapabilities)(model);
+    const cap = (0, kernel_1.detectModelCapabilities)(model);
     return {
         name: model.name,
         version: '1.0',
@@ -179,9 +179,9 @@ function buildCloudCodeCatalog(models, identities, upstream = {}) {
         .map((model) => {
         const identity = identities.get(model.name);
         const slug = identity.catalogId;
-        const cap = (0, modelUtils_1.detectModelCapabilities)(model);
-        const nativeCap = (0, modelUtils_1.nativeCatalogCapabilities)(model);
-        const modelExperiments = (0, modelUtils_1.nativeModelExperiments)(model);
+        const cap = (0, kernel_1.detectModelCapabilities)(model);
+        const nativeCap = (0, kernel_1.nativeCatalogCapabilities)(model);
+        const modelExperiments = (0, kernel_1.nativeModelExperiments)(model);
         const capabilities = getAdvertisedModelCapabilities(model);
         const maxTokens = (0, protobufCodec_1.toProtoInt32)(model.contextWindow ? nativeCap.maxTokens : advertisedMaxTokens(model, cap), 128000);
         const maxOutputTokens = (0, protobufCodec_1.toProtoInt32)(cap.maxOutputTokens, 16384);

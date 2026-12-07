@@ -1,4 +1,4 @@
-export { PLACEHOLDER_THOUGHT_SIGNATURE, SYNTHETIC_THOUGHT_SIGNATURE_PREFIXES, isSyntheticThoughtSignature, sanitizeOutgoingGoogleRequestBody, } from './thoughtSignatureSanitizer';
+export { PLACEHOLDER_THOUGHT_SIGNATURE, SYNTHETIC_THOUGHT_SIGNATURE_PREFIXES, isSyntheticThoughtSignature, sanitizeOutgoingGoogleRequestBody, } from '@custgrav/kernel';
 export interface CatalogIdentity {
     name: string;
     externalModelName?: string;

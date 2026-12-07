@@ -4,7 +4,7 @@ import type * as https from 'https';
 import type { CustomModel } from '../proxy';
 import type { ApiFormat } from '../providers';
 import type { ModelIdentity } from '../modelIdentity';
-import { type ModelCapabilities } from './modelUtils';
+import { type ModelCapabilities } from '@custgrav/kernel';
 import { type OrchestratorRoleIds } from './modelCatalog';
 export interface CatalogLogger {
     info(...args: unknown[]): void;

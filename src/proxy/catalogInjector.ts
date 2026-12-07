@@ -10,7 +10,7 @@ import {
   nativeCatalogCapabilities,
   nativeModelExperiments,
   type ModelCapabilities,
-} from './modelUtils';
+} from '@custgrav/kernel';
 import {
   catalogDisplayNames,
   mergeAICodeOrchestratorRoles,

@@ -1,6 +1,6 @@
 import { type ToolSchemas } from './utils';
 import { type StreamContext } from '../shared';
-import { type GeminiUsageMetadata } from '../usageMetadata';
+import { type GeminiUsageMetadata } from '@custgrav/kernel';
 interface GeminiFunctionCall {
     id?: string;
     name?: string;

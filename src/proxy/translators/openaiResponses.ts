@@ -31,7 +31,7 @@ import {
   extractOpenAIResponsesUsageMetadata,
   normalizeModelVersion,
   type GeminiUsageMetadata,
-} from '../usageMetadata';
+} from '@custgrav/kernel';
 
 // ─── Types ────────────────────────────────────────────────────────────────
 

@@ -2,6 +2,7 @@
  * Shared translator utility functions.
  * Extracted from proxy.js to avoid duplication across translator modules.
  */
+import { collectToolSchemas, type ToolSchemas } from '@custgrav/kernel';
 export interface GeminiParameterProperties {
     type?: string;
     properties?: GeminiParameterProperties;
@@ -40,7 +41,6 @@ export interface FileListResponse {
     CodeContent?: string;
 }
 export type ToolResponse = string | DirectoryItem[] | MatchResult[] | FileListResponse;
-import { collectToolSchemas, type ToolSchemas } from '@custgrav/kernel';
 export { collectToolSchemas, type ToolSchemas };
 /** Resolve an undeclared OpenCode/CLI tool alias onto its declared Antigravity target tool. */
 export declare function resolveUndeclaredToolAlias(name: string, schemas?: ToolSchemas): string;

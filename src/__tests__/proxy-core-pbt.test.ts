@@ -52,7 +52,7 @@ import {
   nativeCatalogCapabilities,
   nativeCheckpointConfig,
   type CustomModelConfig,
-} from '../proxy/modelUtils';
+} from '@custgrav/kernel';
 
 afterAll(() => {
   fs.rmSync(mockPbtRoot, { recursive: true, force: true });

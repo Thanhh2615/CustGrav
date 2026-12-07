@@ -1,6 +1,6 @@
 import { ImageSource } from './images';
 import { ToolSchemas } from './utils';
-import { type GeminiUsageMetadata } from '../usageMetadata';
+import { type GeminiUsageMetadata } from '@custgrav/kernel';
 export type AnthropicCacheTtl = '5m' | '1h';
 export interface AnthropicCacheControl {
     type: 'ephemeral';

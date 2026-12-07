@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   sanitizeAnthropicHistory,
   stripModelControlMarkup,
-} from '../proxy/translators/degradedToolSanitizer';
+} from '@custgrav/kernel';
 
 describe('degradedToolSanitizer', () => {
   describe('stripModelControlMarkup', () => {

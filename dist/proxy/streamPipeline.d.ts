@@ -8,7 +8,7 @@ import type { GoogleRateLimitDecision } from '../googlePoolPolicy';
 import type { ToolSchemas } from './translators/utils';
 import type { ArtifactContext } from './artifactMetadata';
 import { type SubagentRoutingContext } from './subagentRouting';
-import { type StreamResponseMetadata } from './usageMetadata';
+import { type StreamResponseMetadata } from '@custgrav/kernel';
 export type UpstreamErrorFactory = (message: string, status?: number, retryable?: boolean, retryAfter?: number, mayFallback?: boolean) => Error;
 export type UpstreamFailureClassifier = (status: number, bodyOrObj: unknown, context: {
     cloudCode: boolean;

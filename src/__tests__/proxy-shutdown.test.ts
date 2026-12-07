@@ -26,7 +26,6 @@ const dependencies: Record<string, unknown> = {
   path,
   'electron-log': { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
   './proxy/shared': { startCleanupInterval: vi.fn(), stopCleanupInterval: vi.fn() },
-  './proxy/modelUtils': {},
   './proxy/modelCache': {},
   './proxy/cloudCodeRouting': {},
   './proxy/modelCatalog': {},

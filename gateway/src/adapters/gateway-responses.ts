@@ -12,7 +12,7 @@ import type { OpenAIMessage } from '../mapper.js';
 import type { StreamChunk, StreamUsage, ModelAdapter } from './types.js';
 import { poolFetch } from '../http-pool.js';
 import { logger } from '../logger.js';
-import { parseToolArgs } from '../utils/parse-tool-args.js';
+import { parseToolArgs } from '@custgrav/kernel';
 
 /** Convert OpenAI-style messages to Responses `input` items. */
 export function toResponsesInput(messages: OpenAIMessage[], system?: string): { input: any[]; instructions?: string } {

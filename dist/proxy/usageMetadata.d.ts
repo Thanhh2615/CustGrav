@@ -1,2 +1,0 @@
-export { createStreamTelemetry, extractAnthropicUsageMetadata, extractOpenAIResponsesUsageMetadata, extractOpenAIUsageMetadata, isOpenAIKeepaliveChunk, normalizeModelVersion, safeTokenCount, type GeminiUsageMetadata, type StreamResponseMetadata, } from '@custgrav/kernel';
-//# sourceMappingURL=usageMetadata.d.ts.map

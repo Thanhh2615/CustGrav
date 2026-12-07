@@ -96,7 +96,6 @@ function fixture(fixed = true) {
       modelToolCallIds: new Map(),
       translatedToolCalls: new Map(),
     },
-    './proxy/modelUtils': {},
     './proxy/modelCache': {},
     './proxy/modelCatalog': {},
     './proxy/protobufCodec': protobufCodec,

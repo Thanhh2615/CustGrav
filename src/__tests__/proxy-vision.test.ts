@@ -14,7 +14,6 @@ import ts from 'typescript';
 import type { CustomModel } from '../proxy';
 import * as shared from '../proxy/shared';
 import * as modelCache from '../proxy/modelCache';
-import * as modelUtils from '../proxy/modelUtils';
 import * as modelCatalog from '../proxy/modelCatalog';
 import * as protobufCodec from '../proxy/protobufCodec';
 import * as catalogInjector from '../proxy/catalogInjector';
@@ -79,7 +78,6 @@ async function fixture(models: CustomModel[]) {
     'electron-log': { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
     './proxy/shared': shared,
     './proxy/modelCache': modelCache,
-    './proxy/modelUtils': modelUtils,
     './proxy/modelCatalog': modelCatalog,
     './proxy/protobufCodec': protobufCodec,
     './proxy/catalogInjector': catalogInjector,

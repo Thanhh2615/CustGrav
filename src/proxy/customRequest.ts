@@ -24,11 +24,11 @@ import {
   trimContext,
 } from './requestOptions';
 import { activeStreamContexts, modelToolCallIds, stateTimestamps } from './shared';
-import { sanitizeGoogleRequestObject } from './thoughtSignatureSanitizer';
+import { sanitizeGoogleRequestObject } from '@custgrav/kernel';
 import { collectToolSchemas } from './translators/utils';
 import { collectArtifactContext } from './artifactMetadata';
 import { omitUnsupportedToolImages } from './translators/images';
-import { detectModelCapabilities, hasActiveReasoningEffort } from './modelUtils';
+import { detectModelCapabilities, hasActiveReasoningEffort } from '@custgrav/kernel';
 import { subagentRouting, SubagentRoutingError, type SubagentRoutingContext } from './subagentRouting';
 import { resolveConfiguredSubagentModel } from './subagentModels';
 import { isGoogleQuotaFailure } from './googlePoolFailover';

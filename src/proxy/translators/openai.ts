@@ -4,7 +4,7 @@
  */
 import log from 'electron-log';
 import { assertUserImageParts, getImageSource, localFilePath, nestedFunctionResponseParts, readBoundedLocalFile } from './images';
-import { extractInlineThink, findCodeRanges, isInsideCodeRange, type CodeRange } from './inlineThink';
+import { extractInlineThink, findCodeRanges, isInsideCodeRange, type CodeRange } from '@custgrav/kernel';
 import {
   createToolCallTracker,
   decodeInlineTextData,
@@ -18,7 +18,7 @@ import {
   ToolSchemas,
   translateToolCallToNative,
 } from './utils';
-import { hasNoThinkPrefix } from '../modelUtils';
+import { hasNoThinkPrefix } from '@custgrav/kernel';
 import {
   modelToolCallIds,
   activeStreamContexts,
@@ -32,7 +32,7 @@ import {
   isOpenAIKeepaliveChunk,
   normalizeModelVersion,
   type GeminiUsageMetadata,
-} from '../usageMetadata';
+} from '@custgrav/kernel';
 
 // ─── Types ────────────────────────────────────────────────────────────────
 

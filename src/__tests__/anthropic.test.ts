@@ -11,7 +11,7 @@ import {
   extractInlineThink,
   findCodeRanges,
   isInsideCodeRange,
-} from '../proxy/translators/inlineThink';
+} from '@custgrav/kernel';
 
 const toolArgumentCases: Array<{
   name: string;
@@ -49,8 +49,8 @@ const toolArgumentCases: Array<{
 ];
 
 // Mock detectModelCapabilitiesByName while keeping real helpers for integration tests
-vi.mock('../proxy/modelUtils', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../proxy/modelUtils')>();
+vi.mock('@custgrav/kernel', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@custgrav/kernel')>();
   return {
     ...actual,
     detectModelCapabilitiesByName: vi.fn((name: string) => ({

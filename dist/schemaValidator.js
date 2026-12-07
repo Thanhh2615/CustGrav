@@ -21,7 +21,7 @@ exports.validateGenerateContentRequest = validateGenerateContentRequest;
 exports.validateOpenAiChunk = validateOpenAiChunk;
 exports.validateAnthropicEvent = validateAnthropicEvent;
 const providers_1 = require("./providers");
-const modelUtils_1 = require("./proxy/modelUtils");
+const kernel_1 = require("./kernel/index.js");
 const NORMAL_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const COMPACTION_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
 const ANTHROPIC_BETA_TOKEN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -210,11 +210,11 @@ function validateCustomModel(model) {
         if (m.contextWindow === undefined) {
             return { valid: false, error: 'Set the actual contextWindow before configuring compactionThresholdPercent' };
         }
-        const cap = (0, modelUtils_1.detectModelCapabilities)(m);
-        if (cap.maxTokens - cap.maxOutputTokens - modelUtils_1.COMPACTION_TOKEN_RESERVE < modelUtils_1.NATIVE_DEFAULT_CHECKPOINT_THRESHOLD) {
+        const cap = (0, kernel_1.detectModelCapabilities)(m);
+        if (cap.maxTokens - cap.maxOutputTokens - kernel_1.COMPACTION_TOKEN_RESERVE < kernel_1.NATIVE_DEFAULT_CHECKPOINT_THRESHOLD) {
             return { valid: false, error: 'IDE 2.5.5 requires at least 50000 input tokens after reserving the real model output limit and 1024 extra tokens before it can apply a custom compaction threshold; use the actual provider limits or leave the threshold unset' };
         }
-        const threshold = Math.min(Math.floor(cap.maxTokens * Number(m.compactionThresholdPercent) / 100), cap.maxTokens - cap.maxOutputTokens - modelUtils_1.COMPACTION_TOKEN_RESERVE);
+        const threshold = Math.min(Math.floor(cap.maxTokens * Number(m.compactionThresholdPercent) / 100), cap.maxTokens - cap.maxOutputTokens - kernel_1.COMPACTION_TOKEN_RESERVE);
         if (threshold < 1024) {
             return { valid: false, error: 'Compaction needs at least 1024 input tokens after reserving the model output limit and 1024 extra tokens; increase contextWindow or lower maxOutputTokens to the actual provider limit' };
         }

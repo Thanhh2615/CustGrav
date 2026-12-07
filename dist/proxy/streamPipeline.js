@@ -47,7 +47,7 @@ const string_decoder_1 = require("string_decoder");
 const registry = __importStar(require("./registry"));
 const shared_1 = require("./shared");
 const subagentRouting_1 = require("./subagentRouting");
-const usageMetadata_1 = require("./usageMetadata");
+const kernel_1 = require("../kernel/index.js");
 const toolValidation_1 = require("./toolValidation");
 const TERMINAL_EXPLICIT_FINISH_REASONS = new Set([
     'SAFETY',
@@ -241,7 +241,7 @@ async function consumeSseUpstream(params) {
     const { decoded, res, signal, format, model, effectiveModelName, externalName, stateKey, isStream, cloudCode, cloudEnvelope, opencode, kind, status, headerLatencyMs, upstreamStartedAt, toolSchemas, artifactContext, routingContext, resolveSubagent, accountLease, diagnostic, envelope, writeCandidate, observeReplayCandidate, createUpstreamError, classifyUpstreamFailure, onUpstreamOutput, onFirstToken, onReplayEncryptedItems, } = params;
     const decoder = new string_decoder_1.StringDecoder('utf8');
     const splitter = new SseLineSplitter();
-    const streamTelemetry = (0, usageMetadata_1.createStreamTelemetry)(format, externalName);
+    const streamTelemetry = (0, kernel_1.createStreamTelemetry)(format, externalName);
     let dataLines = [];
     let eventType = '';
     let emitted = false;
@@ -600,7 +600,7 @@ async function consumeJsonUpstream(params) {
         accountLease?.release({ status, latencyMs: headerLatencyMs });
         throw createUpstreamError('The provider did not return generated text. Check the model and test output budget.', 502, false, 0, false);
     }
-    const resolvedModelVersion = (0, usageMetadata_1.normalizeModelVersion)(mapped.modelVersion ?? parsed?.model ?? parsed?.modelVersion, externalName);
+    const resolvedModelVersion = (0, kernel_1.normalizeModelVersion)(mapped.modelVersion ?? parsed?.model ?? parsed?.modelVersion, externalName);
     if (isStream) {
         const outerMeta = {};
         if (mapped.usageMetadata !== undefined)

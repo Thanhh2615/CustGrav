@@ -3,7 +3,7 @@ import type { StreamChunk, StreamUsage, ModelAdapter } from './types.js';
 import { poolFetch } from '../http-pool.js';
 import { getEffortForModel } from '../reasoning-effort.js';
 import { logger } from '../logger.js';
-import { parseToolArgs } from '../utils/parse-tool-args.js';
+import { parseToolArgs } from '@custgrav/kernel';
 import { openAIEndpoint, workersAIBaseUrl } from '../provider-endpoints.js';
 import {
   COMPAT_OPT_OUT_MAX,

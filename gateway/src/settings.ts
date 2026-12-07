@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import dotenv from 'dotenv';
 import { USER_ENV_PATH, migrateUserData, dataFile } from './data-paths.js';
 import { workersAIBaseUrl } from './provider-endpoints.js';
-import { validateCompactionEffort } from './compaction-options.js';
+import { validateCompactionEffort } from '@custgrav/kernel';
 
 /** Validation errors are safe to show; filesystem failures remain generic in the dashboard. */
 export class SettingsValidationError extends Error {}

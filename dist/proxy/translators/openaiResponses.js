@@ -18,7 +18,7 @@ exports.getOpenAIResponsesApiUrl = getOpenAIResponsesApiUrl;
 const images_1 = require("./images");
 const utils_1 = require("./utils");
 const shared_1 = require("../shared");
-const usageMetadata_1 = require("../usageMetadata");
+const kernel_1 = require("../../kernel/index.js");
 // ─── Helpers ──────────────────────────────────────────────────────────────
 function isRecord(value) {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -416,12 +416,12 @@ function mapOpenAIResponsesToGemini(response, modelName, toolSchemas) {
     for (const item of response.output || []) {
         parts.push(...mapCompletedItemParts(item, modelName, toolSchemas));
     }
-    const usageMetadata = (0, usageMetadata_1.extractOpenAIResponsesUsageMetadata)(response.usage) ?? {
+    const usageMetadata = (0, kernel_1.extractOpenAIResponsesUsageMetadata)(response.usage) ?? {
         promptTokenCount: 0,
         candidatesTokenCount: 0,
         totalTokenCount: 0,
     };
-    const modelVersion = (0, usageMetadata_1.normalizeModelVersion)(response.model, modelName);
+    const modelVersion = (0, kernel_1.normalizeModelVersion)(response.model, modelName);
     return {
         candidates: [
             {
@@ -462,8 +462,8 @@ function ensureContext(streamId) {
 }
 function usageAndModel(chunk) {
     const response = isRecord(chunk.response) ? chunk.response : undefined;
-    const usage = (0, usageMetadata_1.extractOpenAIResponsesUsageMetadata)(response?.usage ?? chunk.usage);
-    const modelVersion = (0, usageMetadata_1.normalizeModelVersion)(response?.model ?? chunk.model ?? chunk.modelVersion);
+    const usage = (0, kernel_1.extractOpenAIResponsesUsageMetadata)(response?.usage ?? chunk.usage);
+    const modelVersion = (0, kernel_1.normalizeModelVersion)(response?.model ?? chunk.model ?? chunk.modelVersion);
     return {
         ...(usage ? { usageMetadata: usage } : {}),
         ...(modelVersion ? { modelVersion } : {}),
@@ -646,8 +646,8 @@ function mapOpenAIResponsesChunkToGemini(chunk, modelName, streamKey, toolSchema
                 parts.push(...mapCompletedItemParts(item, modelName, toolSchemas));
             }
         }
-        const usage = (0, usageMetadata_1.extractOpenAIResponsesUsageMetadata)(response?.usage) ?? meta.usageMetadata;
-        const modelVersion = (0, usageMetadata_1.normalizeModelVersion)(response?.model, meta.modelVersion ?? modelName);
+        const usage = (0, kernel_1.extractOpenAIResponsesUsageMetadata)(response?.usage) ?? meta.usageMetadata;
+        const modelVersion = (0, kernel_1.normalizeModelVersion)(response?.model, meta.modelVersion ?? modelName);
         const finishReason = mapFinishReason(response?.status, response?.incomplete_details?.reason);
         shared_1.activeStreamContexts.delete(streamId);
         return {

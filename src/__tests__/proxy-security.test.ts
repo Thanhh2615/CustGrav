@@ -11,7 +11,6 @@ import ts from 'typescript';
 import * as loopbackSecurity from '../proxy/loopbackSecurity';
 import * as shared from '../proxy/shared';
 import * as modelCache from '../proxy/modelCache';
-import * as modelUtils from '../proxy/modelUtils';
 import * as modelCatalog from '../proxy/modelCatalog';
 import * as protobufCodec from '../proxy/protobufCodec';
 import * as catalogInjector from '../proxy/catalogInjector';
@@ -138,7 +137,6 @@ async function fixture(options: ProxyStartOptions = {}, overrides: Record<string
     'electron-log': { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     './proxy/shared': shared,
     './proxy/modelCache': modelCache,
-    './proxy/modelUtils': modelUtils,
     './proxy/modelCatalog': modelCatalog,
     './proxy/protobufCodec': protobufCodec,
     './proxy/catalogInjector': catalogInjector,

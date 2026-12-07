@@ -56,27 +56,27 @@ const registry = __importStar(require("./registry"));
 const circuitBreaker_1 = require("./circuitBreaker");
 const requestOptions_1 = require("./requestOptions");
 const shared_1 = require("./shared");
-const thoughtSignatureSanitizer_1 = require("./thoughtSignatureSanitizer");
+const kernel_1 = require("../kernel/index.js");
 const utils_1 = require("./translators/utils");
 const artifactMetadata_1 = require("./artifactMetadata");
 const images_1 = require("./translators/images");
-const modelUtils_1 = require("./modelUtils");
+const kernel_2 = require("../kernel/index.js");
 const subagentRouting_1 = require("./subagentRouting");
 const subagentModels_1 = require("./subagentModels");
 const googlePoolFailover_1 = require("./googlePoolFailover");
 const reasoningReplay_1 = require("./reasoningReplay");
-const kernel_1 = require("../kernel/index.js");
-Object.defineProperty(exports, "parseBodyRetryAfterMs", { enumerable: true, get: function () { return kernel_1.parseBodyRetryAfterMs; } });
+const kernel_3 = require("../kernel/index.js");
+Object.defineProperty(exports, "parseBodyRetryAfterMs", { enumerable: true, get: function () { return kernel_3.parseBodyRetryAfterMs; } });
 const toolValidation_1 = require("./toolValidation");
 const streamPipeline_1 = require("./streamPipeline");
 const circuits = new circuitBreaker_1.CircuitBreaker();
 const proxyStartedAt = Date.now();
 const controllers = new Set();
-const streamUsageOptOut = new kernel_1.CompatOptOutCache();
-const promptCacheKeyOptOut = new kernel_1.CompatOptOutCache();
-const anthropicBetaOptOut = new kernel_1.CompatOptOutCache();
-const anthropicCacheTtlOptOut = new kernel_1.CompatOptOutCache();
-const stopSequencesOptOut = new kernel_1.CompatOptOutCache();
+const streamUsageOptOut = new kernel_3.CompatOptOutCache();
+const promptCacheKeyOptOut = new kernel_3.CompatOptOutCache();
+const anthropicBetaOptOut = new kernel_3.CompatOptOutCache();
+const anthropicCacheTtlOptOut = new kernel_3.CompatOptOutCache();
+const stopSequencesOptOut = new kernel_3.CompatOptOutCache();
 const PROMPT_CACHE_KEY_DOMAIN = 'antigravity-add-model:openai-prompt-cache-key:v1';
 const FALLBACK_FINGERPRINT_CHAR_LIMIT = 16384;
 const MAX_FINGERPRINT_CONTENTS = 16;
@@ -258,7 +258,7 @@ function resolveUpstreamRetryAfterMs(status, retryAfterHeader, errorBody, decisi
         return (0, requestOptions_1.parseRetryAfter)(retryAfterHeader);
     }
     if (status === 408 || status === 429 || status >= 500) {
-        return (0, kernel_1.parseBodyRetryAfterMs)(errorBody);
+        return (0, kernel_3.parseBodyRetryAfterMs)(errorBody);
     }
     return 0;
 }
@@ -628,10 +628,10 @@ function buildFallbackChain(primary, allModels) {
 function resolveAttemptTimeoutMs(model, isThinking) {
     return model.timeout ?? (isThinking ? 300000 : 120000);
 }
-function isThinkingRequestModel(model, capabilities = (0, modelUtils_1.detectModelCapabilities)(model)) {
+function isThinkingRequestModel(model, capabilities = (0, kernel_2.detectModelCapabilities)(model)) {
     return (capabilities.isThinking ||
         (typeof model.thinkingBudget === 'number' && model.thinkingBudget > 0) ||
-        (0, modelUtils_1.hasActiveReasoningEffort)(model.reasoningEffort));
+        (0, kernel_2.hasActiveReasoningEffort)(model.reasoningEffort));
 }
 function isPlainRecord(value) {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -920,7 +920,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         const format = (0, providers_1.resolveApiFormat)(model.provider, model.apiFormat);
                         currentFormat = format;
                         const externalName = model.externalModelName || model.name.replace(/^models\//, '');
-                        const optOutKey = (0, kernel_1.compatOptOutKey)(model.apiUrl, externalName);
+                        const optOutKey = (0, kernel_3.compatOptOutKey)(model.apiUrl, externalName);
                         const userSetStreamOptions = model.extraBody !== undefined && Object.prototype.hasOwnProperty.call(model.extraBody, 'stream_options');
                         const userSetPromptCacheKey = model.extraBody !== undefined && Object.prototype.hasOwnProperty.call(model.extraBody, 'prompt_cache_key');
                         const shouldInjectStreamUsage = format === 'openai' &&
@@ -969,7 +969,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         let payload;
                         let url;
                         let headers;
-                        const capabilities = (0, modelUtils_1.detectModelCapabilities)(model);
+                        const capabilities = (0, kernel_2.detectModelCapabilities)(model);
                         try {
                             const rawCallerMax = originalBody.generationConfig?.maxOutputTokens;
                             let callerMaxOutput;
@@ -1037,7 +1037,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 }
                             }
                             if (format === 'google') {
-                                payload = (0, thoughtSignatureSanitizer_1.sanitizeGoogleRequestObject)(payload).value;
+                                payload = (0, kernel_1.sanitizeGoogleRequestObject)(payload).value;
                             }
                             const target = cloudCode || model.rawUrl
                                 ? model.apiUrl
@@ -1197,7 +1197,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 !res.headersSent &&
                                 !upstreamOutput &&
                                 !isOverflowError &&
-                                (0, kernel_1.isStopParameterUnsupportedError)(errorBody)) {
+                                (0, kernel_3.isStopParameterUnsupportedError)(errorBody)) {
                                 retriedWithoutStopSequences = true;
                                 upstream.destroy();
                                 iter -= 1;
@@ -1213,7 +1213,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 const repeatedStopRejection = retriedWithoutStopSequences &&
                                     !mentionsStreamOptions &&
                                     !mentionsPromptCacheKey &&
-                                    (0, kernel_1.isStopParameterUnsupportedError)(errorBody);
+                                    (0, kernel_3.isStopParameterUnsupportedError)(errorBody);
                                 let strippedCompatField = false;
                                 if (repeatedStopRejection) {
                                     strippedCompatField = false;
@@ -1234,7 +1234,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 }
                                 else if (shouldInjectPromptCacheKey &&
                                     !mentionsStreamOptions &&
-                                    (0, kernel_1.isUnknownParameterErrorBody)(errorBody)) {
+                                    (0, kernel_3.isUnknownParameterErrorBody)(errorBody)) {
                                     retriedWithoutPromptCacheKey = true;
                                     strippedCompatField = true;
                                 }

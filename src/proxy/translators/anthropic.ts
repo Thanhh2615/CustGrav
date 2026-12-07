@@ -33,15 +33,17 @@ import {
   touchStateTimestamp,
   StreamContext,
 } from '../shared';
-import { normalizeModelVersion, type GeminiUsageMetadata } from '../usageMetadata';
-import { isSyntheticThoughtSignature, PLACEHOLDER_THOUGHT_SIGNATURE } from '../thoughtSignatureSanitizer';
-import { sanitizeAnthropicHistory } from './degradedToolSanitizer';
 import {
   createInlineThinkStreamCursor,
   extractInlineThink,
+  isSyntheticThoughtSignature,
+  normalizeModelVersion,
+  PLACEHOLDER_THOUGHT_SIGNATURE,
+  sanitizeAnthropicHistory,
+  type GeminiUsageMetadata,
   type InlineThinkSegment,
   type InlineThinkStreamCursor,
-} from './inlineThink';
+} from '@custgrav/kernel';
 
 export type AnthropicCacheTtl = '5m' | '1h';
 

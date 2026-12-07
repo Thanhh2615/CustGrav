@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseToolArgs } from '../src/utils/parse-tool-args.js';
+import { parseToolArgs } from '@custgrav/kernel';
 
 describe('parseToolArgs', () => {
   it('should parse valid JSON string', () => {

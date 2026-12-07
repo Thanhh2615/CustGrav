@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, beforeEach } from 'vitest';
 import * as shared from '../proxy/shared';
-import { mapGeminiToGoogle, mapGoogleChunkToGemini, getGoogleApiUrl } from '../proxy/translators/google';
+import { mapGeminiToGoogle, mapGoogleChunkToGemini, getGoogleApiUrl } from '@custgrav/kernel';
 import { getOllamaApiUrl } from '../proxy/translators/ollama';
 import { getProviderHeaders, getProviderUrl, getTranslator } from '../proxy/registry';
 import * as utils from '../proxy/translators/utils';
@@ -14,7 +14,7 @@ import {
   extractInlineThink,
   findCodeRanges,
   isInsideCodeRange,
-} from '../proxy/translators/inlineThink';
+} from '@custgrav/kernel';
 import { mapGeminiToOpenAI, mapOpenAIToGemini, mapOpenAIChunkToGemini } from '../proxy/translators/openai';
 import { ReasoningReplayCache, type ReasoningReplayModel } from '../proxy/reasoningReplay';
 import {

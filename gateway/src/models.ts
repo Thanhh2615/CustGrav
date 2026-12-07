@@ -6,7 +6,7 @@ import { detectModelCapabilities } from './model-capabilities.js';
 import type { ModelCapabilities } from './model-capabilities.js';
 import type { ProviderId } from './adapter.js';
 import { BUILTIN_PROVIDERS } from './provider-catalog.js';
-import { validateCompactionEffort, type CompactionEffort } from './compaction-options.js';
+import { validateCompactionEffort, type HubCompactionEffort as CompactionEffort } from '@custgrav/kernel';
 
 export type RoutingMode = 'priority-chain' | 'per-model-per-provider';
 

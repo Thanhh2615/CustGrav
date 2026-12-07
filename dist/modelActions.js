@@ -40,7 +40,7 @@ const providers_1 = require("./providers");
 const path = __importStar(require("node:path"));
 const modelIdentity_1 = require("./modelIdentity");
 const modelCatalogManifest_1 = require("./modelCatalogManifest");
-const modelUtils_1 = require("./proxy/modelUtils");
+const kernel_1 = require("./kernel/index.js");
 const chatContext_1 = require("./chatContext");
 const stringValue = (value) => typeof value === 'string' && value.trim().length > 0 ? value : undefined;
 const stringList = (value) => Array.isArray(value) ? value.filter((item) => typeof item === 'string' && item.trim().length > 0) : [];
@@ -133,7 +133,7 @@ function createModelActions(manager, options) {
                 if (isFirstOccurrence)
                     assignedNames.add(model.name);
                 const identity = isFirstOccurrence ? byName.get(model.name) : undefined;
-                const capabilities = (0, modelUtils_1.nativeCatalogCapabilities)(model);
+                const capabilities = (0, kernel_1.nativeCatalogCapabilities)(model);
                 return {
                     ...model,
                     nativeCatalogId: identity?.catalogId,
@@ -141,7 +141,7 @@ function createModelActions(manager, options) {
                     nativePickerAvailable: !!identity?.placeholderId,
                     nativeContextWindow: capabilities.maxTokens,
                     nativeMaxOutputTokens: capabilities.maxOutputTokens,
-                    nativeModelExperiments: (0, modelUtils_1.nativeModelExperiments)(model),
+                    nativeModelExperiments: (0, kernel_1.nativeModelExperiments)(model),
                     nativePickerError: identity?.placeholderId
                         ? undefined
                         : !isFirstOccurrence

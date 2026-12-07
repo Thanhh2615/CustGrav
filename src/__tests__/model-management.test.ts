@@ -10,7 +10,7 @@ import { validateCustomModel } from '../schemaValidator';
 import { resolveApiFormat } from '../providers';
 import { GoogleLoginOptions } from '../googleOAuth';
 import { GoogleAccount, acquireGoogleAccount, getGooglePoolStatus, resetGoogleAccountState } from '../googleAccounts';
-import { detectModelCapabilities } from '../proxy/modelUtils';
+import { detectModelCapabilities } from '@custgrav/kernel';
 
 const codec = {
   encryptString: (value: string) => `test:${Buffer.from(value).toString('base64')}`,

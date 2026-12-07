@@ -17,7 +17,7 @@ import {
   createStreamTelemetry,
   extractOpenAIResponsesUsageMetadata,
   extractOpenAIUsageMetadata,
-} from '../proxy/usageMetadata';
+} from '@custgrav/kernel';
 
 vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 

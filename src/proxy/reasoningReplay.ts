@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { resolveApiFormat } from '../providers';
 import type { GeminiBody } from './requestOptions';
-import { isSyntheticThoughtSignature, PLACEHOLDER_THOUGHT_SIGNATURE } from './thoughtSignatureSanitizer';
+import { isSyntheticThoughtSignature, PLACEHOLDER_THOUGHT_SIGNATURE } from '@custgrav/kernel';
 
 export interface ReasoningReplayModel {
   name: string;

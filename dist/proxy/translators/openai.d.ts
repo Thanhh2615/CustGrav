@@ -1,5 +1,5 @@
 import { ToolSchemas } from './utils';
-import { type GeminiUsageMetadata } from '../usageMetadata';
+import { type GeminiUsageMetadata } from '@custgrav/kernel';
 interface GeminiTool {
     functionDeclarations?: GeminiFunctionDeclaration[];
 }

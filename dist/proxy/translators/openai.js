@@ -13,11 +13,11 @@ exports.mapGeminiToolsToOpenAI = mapGeminiToolsToOpenAI;
  */
 const electron_log_1 = __importDefault(require("electron-log"));
 const images_1 = require("./images");
-const inlineThink_1 = require("./inlineThink");
+const kernel_1 = require("../../kernel/index.js");
 const utils_1 = require("./utils");
-const modelUtils_1 = require("../modelUtils");
+const kernel_2 = require("../../kernel/index.js");
 const shared_1 = require("../shared");
-const usageMetadata_1 = require("../usageMetadata");
+const kernel_3 = require("../../kernel/index.js");
 // ─── Shared Helpers ───────────────────────────────────────────────────────
 function mapOpenAIFinishReason(reason, hasToolCalls = false) {
     if (reason === 'length')
@@ -260,7 +260,7 @@ function mapGeminiToOpenAI(geminiBody, modelName, stateKey = modelName) {
             }
         }
     }
-    const isThinkingModel = !(0, modelUtils_1.hasNoThinkPrefix)(lowerName) && /thinking|reasoning/i.test(lowerName);
+    const isThinkingModel = !(0, kernel_2.hasNoThinkPrefix)(lowerName) && /thinking|reasoning/i.test(lowerName);
     const isReasoningModel = /(?:^|\/)o(?:1|3|4)(?:$|-)/i.test(lowerName);
     const is41Model = /(?:^|\/)(?:gpt-)?4\.1(?:$|-)/i.test(lowerName);
     const isGpt5PlusModel = /(?:^|\/)(?:gpt-)?[5-9](?:$|[.-])|(?:^|\/|-)codex(?:$|[.-])/i.test(lowerName);
@@ -350,14 +350,14 @@ function parseDSMLToolCalls(text, startOffset = 0) {
         if (!hasDsmlPrefix(text, startOffset))
             return null;
         let rangeSource = text;
-        let ranges = (0, inlineThink_1.findCodeRanges)(rangeSource);
+        let ranges = (0, kernel_1.findCodeRanges)(rangeSource);
         const invokeRegex = /<[|\uFF5C]?DSML[|\uFF5C]invoke name="([^"]+)">([\s\S]*?)<\/[|\uFF5C]?DSML[|\uFF5C]invoke>/g;
         invokeRegex.lastIndex = startOffset;
         const functionCalls = [];
         const matchedSpans = [];
         let invokeMatch;
         while ((invokeMatch = invokeRegex.exec(text)) !== null) {
-            if ((0, inlineThink_1.isInsideCodeRange)(invokeMatch.index, ranges))
+            if ((0, kernel_1.isInsideCodeRange)(invokeMatch.index, ranges))
                 continue;
             const invokeEnd = invokeMatch.index + invokeMatch[0].length;
             matchedSpans.push({ start: invokeMatch.index, end: invokeEnd });
@@ -366,7 +366,7 @@ function parseDSMLToolCalls(text, startOffset = 0) {
                     rangeSource.slice(0, invokeMatch.index) +
                         invokeMatch[0].replace(/[^\n]/g, ' ') +
                         rangeSource.slice(invokeEnd);
-                ranges = (0, inlineThink_1.findCodeRanges)(rangeSource);
+                ranges = (0, kernel_1.findCodeRanges)(rangeSource);
             }
             const funcName = invokeMatch[1];
             const paramsBlock = invokeMatch[2];
@@ -401,9 +401,9 @@ function parseDSMLToolCalls(text, startOffset = 0) {
         wrapperRegex.lastIndex = startOffset;
         let wrapperMatch;
         const wrapperSpans = [];
-        const cleanRanges = (0, inlineThink_1.findCodeRanges)(cleanText);
+        const cleanRanges = (0, kernel_1.findCodeRanges)(cleanText);
         while ((wrapperMatch = wrapperRegex.exec(cleanText)) !== null) {
-            if (!(0, inlineThink_1.isInsideCodeRange)(wrapperMatch.index, cleanRanges)) {
+            if (!(0, kernel_1.isInsideCodeRange)(wrapperMatch.index, cleanRanges)) {
                 wrapperSpans.push({ start: wrapperMatch.index, end: wrapperMatch.index + wrapperMatch[0].length });
             }
         }
@@ -463,18 +463,18 @@ function mapOpenAIToGemini(openAiRes, modelName, toolSchemas) {
     let reasoning = choice?.message?.reasoning_content || choice?.message?.reasoning || '';
     let contentText = choice?.message?.content || '';
     if (!reasoning.trim() && contentText) {
-        const extracted = (0, inlineThink_1.extractInlineThink)(contentText);
+        const extracted = (0, kernel_1.extractInlineThink)(contentText);
         if (extracted.reasoning) {
             reasoning = reasoning ? reasoning + extracted.reasoning : extracted.reasoning;
             contentText = extracted.cleanText;
         }
     }
-    const usageMetadata = (0, usageMetadata_1.extractOpenAIUsageMetadata)(openAiRes.usage) ?? {
+    const usageMetadata = (0, kernel_3.extractOpenAIUsageMetadata)(openAiRes.usage) ?? {
         promptTokenCount: 0,
         candidatesTokenCount: 0,
         totalTokenCount: 0,
     };
-    const modelVersion = (0, usageMetadata_1.normalizeModelVersion)(openAiRes.model, modelName);
+    const modelVersion = (0, kernel_3.normalizeModelVersion)(openAiRes.model, modelName);
     if (choice?.message?.tool_calls && choice.message.tool_calls.length > 0) {
         const parts = choice.message.tool_calls.map((tc) => buildMappedFunctionCallPart(tc.id, tc.function.name, tc.function.arguments, modelName, toolSchemas));
         if (contentText)
@@ -638,7 +638,7 @@ function takeStreamSegments(context, terminal) {
             cursor.pos = end;
             break;
         }
-        const ranges = (0, inlineThink_1.findCodeRanges)(text);
+        const ranges = (0, kernel_1.findCodeRanges)(text);
         let scan = cursor.pos;
         let stopPos = text.length;
         let enteredThink = false;
@@ -646,7 +646,7 @@ function takeStreamSegments(context, terminal) {
             const lt = text.indexOf('<', scan);
             if (lt < 0)
                 break;
-            if ((0, inlineThink_1.isInsideCodeRange)(lt, ranges)) {
+            if ((0, kernel_1.isInsideCodeRange)(lt, ranges)) {
                 scan = lt + 1;
                 continue;
             }
@@ -709,9 +709,9 @@ function coalesceAdjacentTextParts(parts) {
     return merged;
 }
 function mapOpenAIChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
-    if ((0, usageMetadata_1.isOpenAIKeepaliveChunk)(chunk))
+    if ((0, kernel_3.isOpenAIKeepaliveChunk)(chunk))
         return null;
-    const usageMetadata = (0, usageMetadata_1.extractOpenAIUsageMetadata)(chunk.usage);
+    const usageMetadata = (0, kernel_3.extractOpenAIUsageMetadata)(chunk.usage);
     const modelVersion = typeof chunk.model === 'string' && chunk.model ? chunk.model : undefined;
     const choice = chunk.choices?.[0];
     if (!choice) {
@@ -774,7 +774,7 @@ function mapOpenAIChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
         const dsml = parseDSMLToolCalls(context.accumulatedText, cursor.pos);
         if (dsml && dsml.functionCalls.length > 0) {
             if (dsml.cleanText) {
-                const extracted = cursor.sawExplicitReasoning ? { reasoning: '', cleanText: dsml.cleanText } : (0, inlineThink_1.extractInlineThink)(dsml.cleanText);
+                const extracted = cursor.sawExplicitReasoning ? { reasoning: '', cleanText: dsml.cleanText } : (0, kernel_1.extractInlineThink)(dsml.cleanText);
                 if (extracted.reasoning)
                     completionParts.push({ text: extracted.reasoning, thought: true });
                 if (extracted.cleanText)

@@ -1,6 +1,6 @@
 import type { Content, Part, Tool, GenerationConfig } from './types.js';
 import { logger } from './logger.js';
-import { validateCompactionEffort } from './compaction-options.js';
+import { validateCompactionEffort } from '@custgrav/kernel';
 
 export interface OpenAITextPart {
   type: 'text';

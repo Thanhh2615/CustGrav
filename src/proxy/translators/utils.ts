@@ -6,6 +6,7 @@
 import * as path from 'path';
 import { createHash } from 'node:crypto';
 import log from 'electron-log';
+import { collectToolSchemas, type ToolSchemas } from '@custgrav/kernel';
 import { normalizeBase64Payload } from './images';
 
 // ─── Types ────────────────────────────────────────────────────────────────
@@ -56,7 +57,6 @@ export interface FileListResponse {
 
 export type ToolResponse = string | DirectoryItem[] | MatchResult[] | FileListResponse;
 
-import { collectToolSchemas, type ToolSchemas } from '@custgrav/kernel';
 export { collectToolSchemas, type ToolSchemas };
 
 // ─── Tool Parameter Normalization ──────────────────────────────────────────

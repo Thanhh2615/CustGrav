@@ -13,7 +13,7 @@ import { activeStreamContexts } from './shared';
 import type { ToolSchemas } from './translators/utils';
 import type { ArtifactContext } from './artifactMetadata';
 import { subagentRouting, type SubagentRoutingContext } from './subagentRouting';
-import { createStreamTelemetry, normalizeModelVersion, type StreamResponseMetadata } from './usageMetadata';
+import { createStreamTelemetry, normalizeModelVersion, type StreamResponseMetadata } from '@custgrav/kernel';
 import { validateNonStreamingToolCalls, validateStreamingToolEvent } from './toolValidation';
 
 const TERMINAL_EXPLICIT_FINISH_REASONS = new Set([

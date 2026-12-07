@@ -12,7 +12,7 @@ import {
   trimTrailingReasoningItems,
 } from '../proxy/translators/openaiResponses';
 import { getProviderUrl, getTranslator } from '../proxy/registry';
-import { extractOpenAIResponsesUsageMetadata, createStreamTelemetry } from '../proxy/usageMetadata';
+import { extractOpenAIResponsesUsageMetadata, createStreamTelemetry } from '@custgrav/kernel';
 import { applyRequestOptions } from '../proxy/requestOptions';
 import { ReasoningReplayCache } from '../proxy/reasoningReplay';
 import { getProvider, PROVIDERS, resolveApiFormat } from '../providers';

@@ -56,9 +56,9 @@ exports.decodeInlineTextData = decodeInlineTextData;
 const path = __importStar(require("path"));
 const node_crypto_1 = require("node:crypto");
 const electron_log_1 = __importDefault(require("electron-log"));
-const images_1 = require("./images");
 const kernel_1 = require("../../kernel/index.js");
 Object.defineProperty(exports, "collectToolSchemas", { enumerable: true, get: function () { return kernel_1.collectToolSchemas; } });
+const images_1 = require("./images");
 // ─── Tool Parameter Normalization ──────────────────────────────────────────
 const TOOL_PARAM_NORMALIZATION = {
     view_file: {

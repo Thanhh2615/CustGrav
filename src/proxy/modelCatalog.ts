@@ -5,7 +5,7 @@ export {
   SYNTHETIC_THOUGHT_SIGNATURE_PREFIXES,
   isSyntheticThoughtSignature,
   sanitizeOutgoingGoogleRequestBody,
-} from './thoughtSignatureSanitizer';
+} from '@custgrav/kernel';
 
 export interface CatalogIdentity {
   name: string;

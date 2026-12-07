@@ -6,7 +6,7 @@ exports.observeSignedThoughtPart = observeSignedThoughtPart;
 exports.finalizeSignedThoughtAccumulator = finalizeSignedThoughtAccumulator;
 const node_crypto_1 = require("node:crypto");
 const providers_1 = require("../providers");
-const thoughtSignatureSanitizer_1 = require("./thoughtSignatureSanitizer");
+const kernel_1 = require("../kernel/index.js");
 function normalizeEncryptedItems(value) {
     if (!Array.isArray(value) || value.length === 0)
         return undefined;
@@ -48,9 +48,9 @@ function isValidAnthropicThoughtSignature(signature) {
     const trimmed = signature.trim();
     if (!trimmed)
         return false;
-    if (trimmed === thoughtSignatureSanitizer_1.PLACEHOLDER_THOUGHT_SIGNATURE)
+    if (trimmed === kernel_1.PLACEHOLDER_THOUGHT_SIGNATURE)
         return false;
-    return !(0, thoughtSignatureSanitizer_1.isSyntheticThoughtSignature)(trimmed);
+    return !(0, kernel_1.isSyntheticThoughtSignature)(trimmed);
 }
 function utf8ByteLength(value) {
     return Buffer.byteLength(value, 'utf8');

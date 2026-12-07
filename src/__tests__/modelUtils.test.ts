@@ -4,7 +4,7 @@ import {
   detectModelCapabilitiesByName,
   hasNoThinkPrefix,
   isAdaptiveAnthropicModelName,
-} from '../proxy/modelUtils';
+} from '@custgrav/kernel';
 
 describe('detectModelCapabilities', () => {
   it('detects thinking for anthropic provider', () => {

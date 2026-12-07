@@ -10,14 +10,13 @@ import {
   PLACEHOLDER_THOUGHT_SIGNATURE,
   isSyntheticThoughtSignature,
   sanitizeOutgoingGoogleRequestBody,
-} from '../proxy/thoughtSignatureSanitizer';
-import { mapGeminiToGoogle } from '../proxy/translators/google';
+} from '@custgrav/kernel';
+import { mapGeminiToGoogle } from '@custgrav/kernel';
 import * as modelCatalog from '../proxy/modelCatalog';
 import * as protobufCodec from '../proxy/protobufCodec';
 import * as catalogInjector from '../proxy/catalogInjector';
 import * as googleForwarder from '../proxy/googleForwarder';
 import * as modelCache from '../proxy/modelCache';
-import * as modelUtils from '../proxy/modelUtils';
 import * as modelIdentity from '../modelIdentity';
 import { validateCustomModel } from '../schemaValidator';
 import { writeJsonAtomic } from '../modelStore';
@@ -29,7 +28,6 @@ import * as loopbackSecurity from '../proxy/loopbackSecurity';
 import * as subagentRoutingModule from '../proxy/subagentRouting';
 import * as subagentModels from '../proxy/subagentModels';
 import * as nativeSubagentResponse from '../proxy/nativeSubagentResponse';
-import * as thoughtSignatureSanitizer from '../proxy/thoughtSignatureSanitizer';
 import type { ProxyStartOptions } from '../proxy';
 
 vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
@@ -113,12 +111,10 @@ async function proxyFixture(upstream: string, models: Record<string, unknown>[])
     'electron-log': log,
     './proxy/shared': { startCleanupInterval: vi.fn(), stopCleanupInterval: vi.fn(), recordOfficialQuota: vi.fn() },
     './proxy/modelCache': modelCache,
-    './proxy/modelUtils': modelUtils,
     './proxy/modelCatalog': modelCatalog,
     './proxy/protobufCodec': protobufCodec,
     './proxy/catalogInjector': catalogInjector,
     './proxy/googleForwarder': googleForwarder,
-    './proxy/thoughtSignatureSanitizer': thoughtSignatureSanitizer,
     './modelIdentity': modelIdentity,
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,

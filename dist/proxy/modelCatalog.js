@@ -11,11 +11,11 @@ exports.mergeOrchestratorModelRoles = mergeOrchestratorModelRoles;
 exports.mergeAICodeOrchestratorRoles = mergeAICodeOrchestratorRoles;
 exports.mergeCloudCodeCatalog = mergeCloudCodeCatalog;
 const node_crypto_1 = require("node:crypto");
-var thoughtSignatureSanitizer_1 = require("./thoughtSignatureSanitizer");
-Object.defineProperty(exports, "PLACEHOLDER_THOUGHT_SIGNATURE", { enumerable: true, get: function () { return thoughtSignatureSanitizer_1.PLACEHOLDER_THOUGHT_SIGNATURE; } });
-Object.defineProperty(exports, "SYNTHETIC_THOUGHT_SIGNATURE_PREFIXES", { enumerable: true, get: function () { return thoughtSignatureSanitizer_1.SYNTHETIC_THOUGHT_SIGNATURE_PREFIXES; } });
-Object.defineProperty(exports, "isSyntheticThoughtSignature", { enumerable: true, get: function () { return thoughtSignatureSanitizer_1.isSyntheticThoughtSignature; } });
-Object.defineProperty(exports, "sanitizeOutgoingGoogleRequestBody", { enumerable: true, get: function () { return thoughtSignatureSanitizer_1.sanitizeOutgoingGoogleRequestBody; } });
+var kernel_1 = require("../kernel/index.js");
+Object.defineProperty(exports, "PLACEHOLDER_THOUGHT_SIGNATURE", { enumerable: true, get: function () { return kernel_1.PLACEHOLDER_THOUGHT_SIGNATURE; } });
+Object.defineProperty(exports, "SYNTHETIC_THOUGHT_SIGNATURE_PREFIXES", { enumerable: true, get: function () { return kernel_1.SYNTHETIC_THOUGHT_SIGNATURE_PREFIXES; } });
+Object.defineProperty(exports, "isSyntheticThoughtSignature", { enumerable: true, get: function () { return kernel_1.isSyntheticThoughtSignature; } });
+Object.defineProperty(exports, "sanitizeOutgoingGoogleRequestBody", { enumerable: true, get: function () { return kernel_1.sanitizeOutgoingGoogleRequestBody; } });
 const slugPart = (value) => value
     .replace(/^models\//, '')
     .replace(/[^a-zA-Z0-9]+/g, '-')
