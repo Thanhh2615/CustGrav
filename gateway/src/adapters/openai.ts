@@ -5,11 +5,20 @@ import { getEffortForModel } from '../reasoning-effort.js';
 import { logger } from '../logger.js';
 import { parseToolArgs } from '../utils/parse-tool-args.js';
 import { openAIEndpoint, workersAIBaseUrl } from '../provider-endpoints.js';
+import {
+  COMPAT_OPT_OUT_MAX,
+  CompatOptOutCache,
+  compatOptOutKey,
+  hasNoThinkPrefix,
+  isGatewayUnknownParameterErrorBody,
+  isOpenAIKeepaliveChunk,
+  safeTokenCount,
+} from '@custgrav/kernel';
 
 const OPEN_THINK = '<think>';
 const CLOSE_THINK = '</think>';
 
-export const COMPAT_OPT_OUT_MAX = 256;
+export { COMPAT_OPT_OUT_MAX };
 
 export interface ToolCallBuffer {
   id?: string;
@@ -19,14 +28,6 @@ export interface ToolCallBuffer {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
-}
-
-function safeTokenCount(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
-}
-
-function hasNoThinkPrefix(modelName: string): boolean {
-  return /^(?:no-think|nothink)\//i.test(modelName.trim());
 }
 
 function isReasoningOrModernOpenAIModel(model: string): boolean {
@@ -48,35 +49,6 @@ function createRetryableStreamError(provider: string): Error & { retryable: bool
     retryable: true,
     status: 502,
   });
-}
-
-function isUnknownParameterErrorBody(errorBody: string): boolean {
-  return (
-    /\b(?:unknown|unrecognized|unsupported|unexpected|extraneous|disallowed|forbidden|invalid)\s+(?:parameter|field|argument|property|key|input|keyword|option)/i.test(
-      errorBody,
-    ) ||
-    /extra\s+(?:inputs|fields|parameters|properties)\s+(?:are\s+)?not\s+(?:permitted|allowed)/i.test(errorBody) ||
-    /additional\s+properties\s+(?:are\s+)?not\s+allowed/i.test(errorBody) ||
-    /unrecognized\s+request\s+argument/i.test(errorBody) ||
-    /\bnot\s+(?:supported|permitted|allowed)\b/i.test(errorBody) ||
-    /\bdoes\s+not\s+support\b/i.test(errorBody)
-  );
-}
-
-function hasCompatOptOut(cache: Set<string>, key: string): boolean {
-  if (!cache.has(key)) return false;
-  cache.delete(key);
-  cache.add(key);
-  return true;
-}
-
-function recordCompatOptOut(cache: Set<string>, key: string): void {
-  if (cache.has(key)) cache.delete(key);
-  cache.add(key);
-  if (cache.size > COMPAT_OPT_OUT_MAX) {
-    const oldest = cache.values().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
-  }
 }
 
 function nextToolIndex(buffers: Map<number, ToolCallBuffer>): number {
@@ -117,12 +89,9 @@ export function resolveDeltaToolIndex(
 }
 
 export function isKeepaliveChunk(chunk: unknown): boolean {
+  if (!isOpenAIKeepaliveChunk(chunk)) return false;
   if (!isRecord(chunk)) return false;
-  if (chunk.error || chunk.type === 'error') return false;
-  const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
-  const hasUsage = isRecord(chunk.usage) && Object.keys(chunk.usage).length > 0;
-  if (choices.length > 0 || hasUsage) return false;
-  return chunk.id === 'chatcmpl-keepalive' || chunk.model === 'keepalive';
+  return !(isRecord(chunk.usage) && Object.keys(chunk.usage).length > 0);
 }
 
 function mapOpenAIFinishReason(reason: unknown): string | undefined {
@@ -444,8 +413,8 @@ export class OpenAICompatAdapter implements ModelAdapter {
   protected baseUrl: string;
   protected apiKey: string;
   protected supportsImages: boolean;
-  private streamOptionsOptOut = new Set<string>();
-  private stopOptOut = new Set<string>();
+  private streamOptionsOptOut = new CompatOptOutCache(COMPAT_OPT_OUT_MAX);
+  private stopOptOut = new CompatOptOutCache(COMPAT_OPT_OUT_MAX);
 
   constructor(provider: string, baseUrl: string, apiKey: string) {
     if (provider === 'workers-ai') workersAIBaseUrl(baseUrl);
@@ -800,14 +769,14 @@ export class OpenAICompatAdapter implements ModelAdapter {
   }
 
   protected async fetchWithRetry(body: Record<string, unknown>, signal?: AbortSignal, config?: Record<string, unknown>): Promise<Response> {
-    const cacheKey = `${this.baseUrl}\0${String(body['model'] ?? '')}`;
+    const cacheKey = compatOptOutKey(this.baseUrl, String(body['model'] ?? ''));
     const currentBody: Record<string, unknown> = { ...body };
     let retriedWithoutStreamOptions = false;
     let retriedWithoutStop = false;
-    if ('stream_options' in currentBody && hasCompatOptOut(this.streamOptionsOptOut, cacheKey)) {
+    if ('stream_options' in currentBody && this.streamOptionsOptOut.has(cacheKey)) {
       delete currentBody.stream_options;
     }
-    if ('stop' in currentBody && hasCompatOptOut(this.stopOptOut, cacheKey)) {
+    if ('stop' in currentBody && this.stopOptOut.has(cacheKey)) {
       delete currentBody.stop;
     }
 
@@ -821,12 +790,12 @@ export class OpenAICompatAdapter implements ModelAdapter {
       });
       if (response.ok) {
         // Persist compatibility opt-outs ONLY after a verified 2xx response.
-        if (retriedWithoutStreamOptions) recordCompatOptOut(this.streamOptionsOptOut, cacheKey);
-        if (retriedWithoutStop) recordCompatOptOut(this.stopOptOut, cacheKey);
+        if (retriedWithoutStreamOptions) this.streamOptionsOptOut.mark(cacheKey);
+        if (retriedWithoutStop) this.stopOptOut.mark(cacheKey);
         return response;
       }
       const err = await response.text().catch(() => 'unknown');
-      if ((response.status === 400 || response.status === 422) && isUnknownParameterErrorBody(err)) {
+      if ((response.status === 400 || response.status === 422) && isGatewayUnknownParameterErrorBody(err)) {
         let stripped = false;
         if (
           'stream_options' in currentBody &&

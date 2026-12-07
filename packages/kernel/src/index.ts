@@ -69,3 +69,29 @@ export {
   sanitizeOutgoingGoogleRequestBody,
   SYNTHETIC_THOUGHT_SIGNATURE_PREFIXES,
 } from './signatures.js';
+
+export {
+  createStreamTelemetry,
+  extractAnthropicUsageMetadata,
+  extractOpenAIResponsesUsageMetadata,
+  extractOpenAIUsageMetadata,
+  isOpenAIKeepaliveChunk,
+  normalizeModelVersion,
+  safeTokenCount,
+  type GeminiUsageMetadata,
+  type StreamResponseMetadata,
+} from './usage.js';
+
+export {
+  COMPAT_OPT_OUT_MAX,
+  CompatOptOutCache,
+  compatOptOutKey,
+  DATA_URL_BASE64_PATTERN,
+  hasUnknownParameterPhrase,
+  isGatewayUnknownParameterErrorBody,
+  isStopParameterUnsupportedError,
+  isUnknownParameterErrorBody,
+  MAX_RETRY_DELAY_MS,
+  parseBodyRetryAfterMs,
+  parseRetryAfterHeaderMs,
+} from './compat-cache.js';

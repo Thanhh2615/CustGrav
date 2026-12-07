@@ -528,10 +528,6 @@ function applyRequestOptions(payload, model, format, stream, compactionEffort, o
     return result;
 }
 function parseRetryAfter(value, now = Date.now()) {
-    const raw = (Array.isArray(value) ? value[0] : value)?.trim();
-    if (!raw)
-        return 0;
-    const delay = /^\d+(\.\d+)?$/.test(raw) ? Number(raw) * 1000 : Date.parse(raw) - now;
-    return Number.isFinite(delay) ? Math.max(0, Math.min(delay, 30000)) : 0;
+    return (0, kernel_1.parseRetryAfterHeaderMs)(value, now, 30000);
 }
 //# sourceMappingURL=requestOptions.js.map

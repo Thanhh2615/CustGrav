@@ -4,6 +4,7 @@ import {
   hasNoThinkPrefix,
   isAdaptiveAnthropicModelName,
   isAntigravityCompactionRequest,
+  parseRetryAfterHeaderMs,
   resolveGoogleThinkingLevel,
   RUNTIME_EFFORT_BUDGETS,
   type GeminiBody,
@@ -573,8 +574,5 @@ export function applyRequestOptions(
 }
 
 export function parseRetryAfter(value: string | string[] | undefined, now = Date.now()): number {
-  const raw = (Array.isArray(value) ? value[0] : value)?.trim();
-  if (!raw) return 0;
-  const delay = /^\d+(\.\d+)?$/.test(raw) ? Number(raw) * 1000 : Date.parse(raw) - now;
-  return Number.isFinite(delay) ? Math.max(0, Math.min(delay, 30_000)) : 0;
+  return parseRetryAfterHeaderMs(value, now, 30_000);
 }

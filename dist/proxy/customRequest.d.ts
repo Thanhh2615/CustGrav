@@ -3,13 +3,14 @@ import type { CustomModel } from '../proxy';
 import { CircuitBreaker } from './circuitBreaker';
 import { GeminiBody } from './requestOptions';
 import { type SubagentRoutingContext } from './subagentRouting';
+import { parseBodyRetryAfterMs } from '@custgrav/kernel';
+export { parseBodyRetryAfterMs };
 export interface PreparedSubagentRequestInput {
     body: GeminiBody;
     context: SubagentRoutingContext;
     modelName?: string;
 }
 export declare function deriveOpenAIPromptCacheKey(body: GeminiBody, apiUrl: string, externalModelName: string): string | undefined;
-export declare function parseBodyRetryAfterMs(errorBody: string): number;
 export declare function getProxyMetrics(): {
     circuits: {
         tracked: number;
@@ -48,6 +49,6 @@ export declare function resetCircuitBreakers(): {
 export declare function stopCustomRequests(): void;
 export declare function buildFallbackChain(primary: CustomModel, allModels: CustomModel[]): CustomModel[];
 export declare function resolveAttemptTimeoutMs(model: CustomModel, isThinking: boolean): number;
-export declare function isThinkingRequestModel(model: CustomModel, capabilities?: import("@custgrav/kernel/dist/esm/capabilities").ModelCapabilities): boolean;
+export declare function isThinkingRequestModel(model: CustomModel, capabilities?: import("@custgrav/kernel").ModelCapabilities): boolean;
 export declare function runCustomModelRequest(res: http.ServerResponse, primary: CustomModel, originalBody: GeminiBody, isStream: boolean, allModels: CustomModel[], cloudEnvelope?: boolean, kind?: 'request' | 'generation-test' | 'tool-test', preparedSubagent?: PreparedSubagentRequestInput): Promise<void>;
 //# sourceMappingURL=customRequest.d.ts.map

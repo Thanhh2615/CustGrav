@@ -4,32 +4,30 @@ import type { StreamChunk, StreamUsage, ModelAdapter } from './types.js';
 import { poolFetch } from '../http-pool.js';
 import { parseToolArgs } from '../utils/parse-tool-args.js';
 
+import {
+  COMPAT_OPT_OUT_MAX,
+  CompatOptOutCache,
+  compatOptOutKey,
+  DATA_URL_BASE64_PATTERN,
+  hasNoThinkPrefix,
+  isAdaptiveAnthropicModelName as isAdaptiveAnthropicModel,
+  LEGACY_ANTHROPIC_EFFORT_BUDGETS as LEGACY_EFFORT_BUDGETS,
+  MAX_SIGNATURE_DECODE_CHARS,
+  PLACEHOLDER_THOUGHT_SIGNATURE,
+  SYNTHETIC_THOUGHT_SIGNATURE_PREFIXES,
+} from '@custgrav/kernel';
+
+export { hasNoThinkPrefix, isAdaptiveAnthropicModel };
+
 export const DEFAULT_ANTHROPIC_MAX_TOKENS = 16_000;
-export const ANTHROPIC_COMPAT_OPT_OUT_MAX = 256;
+export const ANTHROPIC_COMPAT_OPT_OUT_MAX = COMPAT_OPT_OUT_MAX;
 
 const MIN_ANTHROPIC_THINKING_BUDGET = 1024;
 const MAX_ANTHROPIC_CACHE_BREAKPOINTS = 4;
-const MAX_SIGNATURE_DECODE_CHARS = 4096;
-const PLACEHOLDER_THOUGHT_SIGNATURE = 'skip_thought_signature_validator';
-const SYNTHETIC_THOUGHT_SIGNATURE_PREFIXES = ['agym-sig-', 'byom-sig-', 'thought_sig_'] as const;
-const NO_THINK_PREFIX_PATTERN = /^no-?think\//i;
-const ADAPTIVE_ANTHROPIC_PATTERN =
-  /(?:^|[/.])(?:(?:claude-)?(?:opus|sonnet|haiku|fable)-|claude-)(?:4[.-][6-9]|[5-9])(?=$|[^0-9])/i;
-const DATA_URL_BASE64_PATTERN = /^data:([^;,]+)(?:;[^;,]*)*;base64,([\s\S]+)$/i;
 const OVERFLOW_ERROR_PATTERN = /context[_ ]length|prompt is too long|too many tokens/i;
 
-const LEGACY_EFFORT_BUDGETS: Readonly<Record<string, number>> = {
-  minimal: 1024,
-  low: 2048,
-  medium: 8192,
-  high: 16384,
-  xhigh: 24576,
-  max: 32768,
-  ultra: 32768,
-};
-
-const cacheControlOptOut = new Set<string>();
-const stopSequencesOptOut = new Set<string>();
+const cacheControlOptOut = new CompatOptOutCache(ANTHROPIC_COMPAT_OPT_OUT_MAX);
+const stopSequencesOptOut = new CompatOptOutCache(ANTHROPIC_COMPAT_OPT_OUT_MAX);
 
 export interface AnthropicStreamChunk extends StreamChunk {
   thoughtSignature?: string;
@@ -106,24 +104,6 @@ function readRecordProp(target: object, key: string): Record<string, unknown> | 
   return isRecord(value) ? value : undefined;
 }
 
-function stripModelsPrefix(modelName: string): string {
-  return modelName.trim().replace(/^models\//i, '');
-}
-
-/** Matches a leading `no-think/` or `nothink/` routing prefix case-insensitively. */
-export function hasNoThinkPrefix(modelName: string): boolean {
-  if (typeof modelName !== 'string') return false;
-  return NO_THINK_PREFIX_PATTERN.test(stripModelsPrefix(modelName));
-}
-
-/** Matches Anthropic models that support adaptive thinking (4.6–4.9, 5.x+, haiku-5-5, fable-5+). */
-export function isAdaptiveAnthropicModel(modelName: string): boolean {
-  if (typeof modelName !== 'string') return false;
-  const stripped = stripModelsPrefix(modelName);
-  if (!stripped || hasNoThinkPrefix(stripped)) return false;
-  return ADAPTIVE_ANTHROPIC_PATTERN.test(stripped);
-}
-
 function startsWithSyntheticPrefix(value: string): boolean {
   return SYNTHETIC_THOUGHT_SIGNATURE_PREFIXES.some((prefix) => value.startsWith(prefix));
 }
@@ -144,26 +124,6 @@ export function isValidAnthropicThoughtSignature(signature: unknown): signature 
 export function clearAnthropicCompatOptOuts(): void {
   cacheControlOptOut.clear();
   stopSequencesOptOut.clear();
-}
-
-function compatOptOutKey(baseUrl: string, model: string): string {
-  return `${baseUrl}\0${model}`;
-}
-
-function hasCompatOptOut(cache: Set<string>, key: string): boolean {
-  if (!cache.has(key)) return false;
-  cache.delete(key);
-  cache.add(key);
-  return true;
-}
-
-function markCompatOptOut(cache: Set<string>, key: string): void {
-  if (cache.has(key)) cache.delete(key);
-  cache.add(key);
-  if (cache.size > ANTHROPIC_COMPAT_OPT_OUT_MAX) {
-    const oldest = cache.values().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
-  }
 }
 
 function parsePositiveInt(value: unknown): number | undefined {
@@ -1130,8 +1090,8 @@ export class AnthropicAdapter implements ModelAdapter {
     config?: Record<string, unknown>,
   ): Record<string, unknown> {
     const optOutKey = compatOptOutKey(this.baseUrl, model);
-    const skipCacheControl = config?.skipCacheControl === true || hasCompatOptOut(cacheControlOptOut, optOutKey);
-    const skipStopSequences = hasCompatOptOut(stopSequencesOptOut, optOutKey);
+    const skipCacheControl = config?.skipCacheControl === true || cacheControlOptOut.has(optOutKey);
+    const skipStopSequences = stopSequencesOptOut.has(optOutKey);
     let breakpoints = 0;
 
     const { system, nonSystemMessages, usedBreakpoint } = buildSystemBlocks(
@@ -1302,10 +1262,10 @@ export class AnthropicAdapter implements ModelAdapter {
     const model = readStringProp(body, 'model') ?? '';
     const optOutKey = compatOptOutKey(this.baseUrl, model);
     let currentBody = body;
-    if (hasCompatOptOut(cacheControlOptOut, optOutKey) && hasAnthropicCacheControl(currentBody)) {
+    if (cacheControlOptOut.has(optOutKey) && hasAnthropicCacheControl(currentBody)) {
       currentBody = stripAnthropicCacheControl(currentBody);
     }
-    if (hasCompatOptOut(stopSequencesOptOut, optOutKey) && hasStopSequences(currentBody)) {
+    if (stopSequencesOptOut.has(optOutKey) && hasStopSequences(currentBody)) {
       currentBody = stripStopSequences(currentBody);
     }
 
@@ -1321,8 +1281,8 @@ export class AnthropicAdapter implements ModelAdapter {
         signal,
       });
       if (response.ok) {
-        if (retriedWithoutCacheControl) markCompatOptOut(cacheControlOptOut, optOutKey);
-        if (retriedWithoutStopSequences) markCompatOptOut(stopSequencesOptOut, optOutKey);
+        if (retriedWithoutCacheControl) cacheControlOptOut.mark(optOutKey);
+        if (retriedWithoutStopSequences) stopSequencesOptOut.mark(optOutKey);
         return response;
       }
 

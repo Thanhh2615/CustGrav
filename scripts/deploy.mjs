@@ -79,6 +79,8 @@ export const REQUIRED_BUILD_FILES = [
   'kernel/reasoning.js',
   'kernel/inline-think.js',
   'kernel/signatures.js',
+  'kernel/usage.js',
+  'kernel/compat-cache.js',
 ];
 
 function fail(code, message) {

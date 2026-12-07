@@ -52,4 +52,36 @@ describe('@custgrav/kernel dual exports and core invariants', () => {
     expect(value.contents[0].parts[0].thoughtSignature).toBeUndefined();
     expect(value.contents[0].parts[1].thoughtSignature).toBe(esmKernel.PLACEHOLDER_THOUGHT_SIGNATURE);
   });
+
+  it('single-counts reasoning tokens and ignores keepalive SSE chunks', () => {
+    expect(
+      esmKernel.extractOpenAIUsageMetadata({
+        prompt_tokens: 100,
+        completion_tokens: 80,
+        completion_tokens_details: { reasoning_tokens: 30 },
+        prompt_tokens_details: { cached_tokens: 20 },
+      }),
+    ).toEqual({
+      promptTokenCount: 100,
+      candidatesTokenCount: 50,
+      totalTokenCount: 180,
+      cachedContentTokenCount: 20,
+      thoughtsTokenCount: 30,
+    });
+    expect(esmKernel.isOpenAIKeepaliveChunk({ id: 'chatcmpl-keepalive', choices: [] })).toBe(true);
+    expect(esmKernel.isOpenAIKeepaliveChunk({ id: 'chatcmpl-keepalive', error: { message: 'boom' }, choices: [] })).toBe(false);
+  });
+
+  it('evicts oldest key from CompatOptOutCache using LRU order', () => {
+    const cache = new esmKernel.CompatOptOutCache(2);
+    cache.mark('a');
+    cache.mark('b');
+    expect(cache.has('a')).toBe(true);
+    cache.mark('c');
+    expect(cache.has('b')).toBe(false);
+    expect(cache.has('a')).toBe(true);
+    expect(cache.has('c')).toBe(true);
+    expect(esmKernel.parseBodyRetryAfterMs('{"retry_after": 2.5}')).toBe(2500);
+    expect(esmKernel.parseRetryAfterHeaderMs('12')).toBe(12000);
+  });
 });

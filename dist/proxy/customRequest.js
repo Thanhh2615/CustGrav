@@ -33,8 +33,8 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.parseBodyRetryAfterMs = void 0;
 exports.deriveOpenAIPromptCacheKey = deriveOpenAIPromptCacheKey;
-exports.parseBodyRetryAfterMs = parseBodyRetryAfterMs;
 exports.getProxyMetrics = getProxyMetrics;
 exports.getProxyUptimeSec = getProxyUptimeSec;
 exports.getCircuitDetails = getCircuitDetails;
@@ -65,18 +65,18 @@ const subagentRouting_1 = require("./subagentRouting");
 const subagentModels_1 = require("./subagentModels");
 const googlePoolFailover_1 = require("./googlePoolFailover");
 const reasoningReplay_1 = require("./reasoningReplay");
+const kernel_1 = require("../kernel/index.js");
+Object.defineProperty(exports, "parseBodyRetryAfterMs", { enumerable: true, get: function () { return kernel_1.parseBodyRetryAfterMs; } });
 const toolValidation_1 = require("./toolValidation");
 const streamPipeline_1 = require("./streamPipeline");
 const circuits = new circuitBreaker_1.CircuitBreaker();
 const proxyStartedAt = Date.now();
 const controllers = new Set();
-const COMPAT_OPT_OUT_MAX = 256;
-const MAX_DELAY_MS = 31 * 24 * 60 * 60 * 1000;
-const streamUsageOptOut = new Set();
-const promptCacheKeyOptOut = new Set();
-const anthropicBetaOptOut = new Set();
-const anthropicCacheTtlOptOut = new Set();
-const stopSequencesOptOut = new Set();
+const streamUsageOptOut = new kernel_1.CompatOptOutCache();
+const promptCacheKeyOptOut = new kernel_1.CompatOptOutCache();
+const anthropicBetaOptOut = new kernel_1.CompatOptOutCache();
+const anthropicCacheTtlOptOut = new kernel_1.CompatOptOutCache();
+const stopSequencesOptOut = new kernel_1.CompatOptOutCache();
 const PROMPT_CACHE_KEY_DOMAIN = 'antigravity-add-model:openai-prompt-cache-key:v1';
 const FALLBACK_FINGERPRINT_CHAR_LIMIT = 16384;
 const MAX_FINGERPRINT_CONTENTS = 16;
@@ -85,26 +85,6 @@ const MAX_FINGERPRINT_DEPTH = 6;
 const MAX_FINGERPRINT_NODES = 128;
 const MAX_MEDIA_MIME_CHARS = 128;
 const MAX_MEDIA_SAMPLE_CHARS = 512;
-function compatOptOutKey(apiUrl, externalModelName) {
-    return `${apiUrl}\0${externalModelName}`;
-}
-function hasCompatFieldUnsupported(cache, key) {
-    if (!cache.has(key))
-        return false;
-    cache.delete(key);
-    cache.add(key);
-    return true;
-}
-function markCompatFieldUnsupported(cache, key) {
-    if (cache.has(key))
-        cache.delete(key);
-    cache.add(key);
-    if (cache.size > COMPAT_OPT_OUT_MAX) {
-        const oldest = cache.values().next().value;
-        if (oldest !== undefined)
-            cache.delete(oldest);
-    }
-}
 function nonEmptyTrimmedString(value) {
     if (typeof value !== 'string')
         return undefined;
@@ -270,61 +250,6 @@ function deriveOpenAIPromptCacheKey(body, apiUrl, externalModelName) {
         .digest();
     return formatUuidV5FromDigest(digest);
 }
-function hasUnknownParameterPhrase(errorBody) {
-    return (/\b(?:unknown|unrecognized|unsupported|unexpected|extraneous|disallowed|forbidden)\s+(?:parameter|field|argument|property|key|input|keyword)/i.test(errorBody) ||
-        /extra\s+(?:inputs|fields|parameters|properties)\s+(?:are\s+)?not\s+(?:permitted|allowed)/i.test(errorBody) ||
-        /additional\s+properties\s+(?:are\s+)?not\s+allowed/i.test(errorBody) ||
-        /unrecognized\s+request\s+argument/i.test(errorBody));
-}
-function isUnknownParameterErrorBody(errorBody) {
-    return /\bprompt_cache_key\b/i.test(errorBody) || hasUnknownParameterPhrase(errorBody);
-}
-function isStopParameterUnsupportedError(errorBody) {
-    return /\b(?:stop_sequences|stop)\b/i.test(errorBody) && hasUnknownParameterPhrase(errorBody);
-}
-function parsePositiveSecondsToMs(raw) {
-    if (typeof raw === 'number') {
-        if (!Number.isFinite(raw) || raw <= 0)
-            return 0;
-        return Math.min(MAX_DELAY_MS, Math.ceil(raw * 1000));
-    }
-    if (typeof raw !== 'string')
-        return 0;
-    const trimmed = raw.trim();
-    if (!/^\d+(?:\.\d+)?$/.test(trimmed))
-        return 0;
-    const seconds = Number(trimmed);
-    if (!Number.isFinite(seconds) || seconds <= 0)
-        return 0;
-    return Math.min(MAX_DELAY_MS, Math.ceil(seconds * 1000));
-}
-function extractJsonRetryAfterMs(trimmed) {
-    if (!trimmed.startsWith('{'))
-        return 0;
-    let parsed;
-    try {
-        parsed = JSON.parse(trimmed);
-    }
-    catch {
-        return 0;
-    }
-    if (!isPlainRecord(parsed))
-        return 0;
-    const topLevelMs = parsePositiveSecondsToMs(parsed.retry_after);
-    if (topLevelMs > 0)
-        return topLevelMs;
-    return isPlainRecord(parsed.error) ? parsePositiveSecondsToMs(parsed.error.retry_after) : 0;
-}
-function parseBodyRetryAfterMs(errorBody) {
-    const trimmed = errorBody.trim();
-    if (!trimmed)
-        return 0;
-    const jsonMs = extractJsonRetryAfterMs(trimmed);
-    if (jsonMs > 0)
-        return jsonMs;
-    const resetMatch = /\breset\s+after\s+(\d+(?:\.\d+)?)\s*s\b/i.exec(trimmed);
-    return resetMatch ? parsePositiveSecondsToMs(resetMatch[1]) : 0;
-}
 function resolveUpstreamRetryAfterMs(status, retryAfterHeader, errorBody, decision) {
     if (decision?.retryAfterMs !== undefined)
         return decision.retryAfterMs;
@@ -333,7 +258,7 @@ function resolveUpstreamRetryAfterMs(status, retryAfterHeader, errorBody, decisi
         return (0, requestOptions_1.parseRetryAfter)(retryAfterHeader);
     }
     if (status === 408 || status === 429 || status >= 500) {
-        return parseBodyRetryAfterMs(errorBody);
+        return (0, kernel_1.parseBodyRetryAfterMs)(errorBody);
     }
     return 0;
 }
@@ -995,19 +920,19 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         const format = (0, providers_1.resolveApiFormat)(model.provider, model.apiFormat);
                         currentFormat = format;
                         const externalName = model.externalModelName || model.name.replace(/^models\//, '');
-                        const optOutKey = compatOptOutKey(model.apiUrl, externalName);
+                        const optOutKey = (0, kernel_1.compatOptOutKey)(model.apiUrl, externalName);
                         const userSetStreamOptions = model.extraBody !== undefined && Object.prototype.hasOwnProperty.call(model.extraBody, 'stream_options');
                         const userSetPromptCacheKey = model.extraBody !== undefined && Object.prototype.hasOwnProperty.call(model.extraBody, 'prompt_cache_key');
                         const shouldInjectStreamUsage = format === 'openai' &&
                             isStream &&
                             !userSetStreamOptions &&
                             !retriedWithoutStreamOptions &&
-                            !hasCompatFieldUnsupported(streamUsageOptOut, optOutKey);
+                            !streamUsageOptOut.has(optOutKey);
                         const derivedPromptCacheKey = format === 'openai' &&
                             !isProbe &&
                             !userSetPromptCacheKey &&
                             !retriedWithoutPromptCacheKey &&
-                            !hasCompatFieldUnsupported(promptCacheKeyOptOut, optOutKey)
+                            !promptCacheKeyOptOut.has(optOutKey)
                             ? deriveOpenAIPromptCacheKey(originalBody, model.apiUrl, externalName)
                             : undefined;
                         const shouldInjectPromptCacheKey = derivedPromptCacheKey !== undefined;
@@ -1016,10 +941,10 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             model.anthropicBetas.some((token) => typeof token === 'string' && token.trim().length > 0);
                         const modelRequestsAnthropicBeta = format === 'anthropic' && (hasConfiguredBetaList || model.anthropicCacheTtl === '1h');
                         const skipAnthropicBeta = modelRequestsAnthropicBeta &&
-                            (retriedWithoutAnthropicBeta || hasCompatFieldUnsupported(anthropicBetaOptOut, optOutKey));
+                            (retriedWithoutAnthropicBeta || anthropicBetaOptOut.has(optOutKey));
                         const skipAnthropicCacheTtl = format === 'anthropic' &&
                             model.anthropicCacheTtl === '1h' &&
-                            (retriedWithoutCacheTtl || hasCompatFieldUnsupported(anthropicCacheTtlOptOut, optOutKey));
+                            (retriedWithoutCacheTtl || anthropicCacheTtlOptOut.has(optOutKey));
                         const suppressAutoCacheTtlBeta = skipAnthropicCacheTtl || retriedWithoutAnthropicCacheControl;
                         const effectiveCacheTtl = format === 'anthropic' &&
                             model.anthropicCacheTtl === '1h' &&
@@ -1101,7 +1026,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             if (format === 'anthropic' || format === 'openai') {
                                 const stopField = format === 'anthropic' ? 'stop_sequences' : 'stop';
                                 if (payload[stopField] !== undefined) {
-                                    if (retriedWithoutStopSequences || hasCompatFieldUnsupported(stopSequencesOptOut, optOutKey)) {
+                                    if (retriedWithoutStopSequences || stopSequencesOptOut.has(optOutKey)) {
                                         const withoutStop = { ...payload };
                                         delete withoutStop[stopField];
                                         payload = withoutStop;
@@ -1272,7 +1197,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 !res.headersSent &&
                                 !upstreamOutput &&
                                 !isOverflowError &&
-                                isStopParameterUnsupportedError(errorBody)) {
+                                (0, kernel_1.isStopParameterUnsupportedError)(errorBody)) {
                                 retriedWithoutStopSequences = true;
                                 upstream.destroy();
                                 iter -= 1;
@@ -1288,7 +1213,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 const repeatedStopRejection = retriedWithoutStopSequences &&
                                     !mentionsStreamOptions &&
                                     !mentionsPromptCacheKey &&
-                                    isStopParameterUnsupportedError(errorBody);
+                                    (0, kernel_1.isStopParameterUnsupportedError)(errorBody);
                                 let strippedCompatField = false;
                                 if (repeatedStopRejection) {
                                     strippedCompatField = false;
@@ -1309,7 +1234,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 }
                                 else if (shouldInjectPromptCacheKey &&
                                     !mentionsStreamOptions &&
-                                    isUnknownParameterErrorBody(errorBody)) {
+                                    (0, kernel_1.isUnknownParameterErrorBody)(errorBody)) {
                                     retriedWithoutPromptCacheKey = true;
                                     strippedCompatField = true;
                                 }
@@ -1332,19 +1257,19 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             });
                         }
                         if (retriedWithoutStreamOptions) {
-                            markCompatFieldUnsupported(streamUsageOptOut, optOutKey);
+                            streamUsageOptOut.mark(optOutKey);
                         }
                         if (retriedWithoutPromptCacheKey) {
-                            markCompatFieldUnsupported(promptCacheKeyOptOut, optOutKey);
+                            promptCacheKeyOptOut.mark(optOutKey);
                         }
                         if (retriedWithoutAnthropicBeta) {
-                            markCompatFieldUnsupported(anthropicBetaOptOut, optOutKey);
+                            anthropicBetaOptOut.mark(optOutKey);
                         }
                         if (retriedWithoutCacheTtl) {
-                            markCompatFieldUnsupported(anthropicCacheTtlOptOut, optOutKey);
+                            anthropicCacheTtlOptOut.mark(optOutKey);
                         }
                         if (retriedWithoutStopSequences) {
-                            markCompatFieldUnsupported(stopSequencesOptOut, optOutKey);
+                            stopSequencesOptOut.mark(optOutKey);
                         }
                         const createUpstreamError = (message, errStatus, retryable, retryAfter, mayFallback) => new UpstreamError(message, errStatus, retryable, retryAfter, mayFallback);
                         const decoded = (0, streamPipeline_1.openDecodedStream)(upstream, createUpstreamError);
