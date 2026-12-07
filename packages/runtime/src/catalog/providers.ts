@@ -82,7 +82,7 @@ export function getProvider(id: string): ProviderPreset | undefined {
 
 // OpenCode documents free chat requests without Authorization and asks external
 // coding agents to identify themselves, rather than impersonating its own CLI.
-export const OPENCODE_USER_AGENT = 'custgrav/1.0.0';
+export const OPENCODE_USER_AGENT = 'custgrav/2.0.0';
 
 export function isOpencodeProvider(provider?: string): boolean {
   return ['opencode', 'zen', 'opencode-go'].includes(provider || '');

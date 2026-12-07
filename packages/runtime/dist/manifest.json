@@ -23,7 +23,7 @@
     },
     {
       "path": "catalog/providers.js",
-      "sha256": "a7c53844f8540f3bcde9db21f652911651d059a232f003193cf2e7c1dabada34"
+      "sha256": "d03539bb928a20527190814594744d67adc5c236cb630f844b076058c5ef581f"
     },
     {
       "path": "catalog/workers-ai-setup.js",

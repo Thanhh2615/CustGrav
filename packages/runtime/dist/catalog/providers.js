@@ -57,7 +57,7 @@ function getProvider(id) {
 }
 // OpenCode documents free chat requests without Authorization and asks external
 // coding agents to identify themselves, rather than impersonating its own CLI.
-exports.OPENCODE_USER_AGENT = 'custgrav/1.0.0';
+exports.OPENCODE_USER_AGENT = 'custgrav/2.0.0';
 function isOpencodeProvider(provider) {
     return ['opencode', 'zen', 'opencode-go'].includes(provider || '');
 }

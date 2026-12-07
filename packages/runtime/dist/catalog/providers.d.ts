@@ -10,7 +10,7 @@ export interface ProviderPreset {
 }
 export declare const PROVIDERS: readonly ProviderPreset[];
 export declare function getProvider(id: string): ProviderPreset | undefined;
-export declare const OPENCODE_USER_AGENT = "custgrav/1.0.0";
+export declare const OPENCODE_USER_AGENT = "custgrav/2.0.0";
 export declare function isOpencodeProvider(provider?: string): boolean;
 /** Explicit providers may use a gateway; automatic detection requires the exact official origin. */
 export declare function isOpencodeEndpoint(apiUrl: string, provider?: string): boolean;

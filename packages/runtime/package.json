@@ -1,6 +1,6 @@
 {
   "name": "@custgrav/runtime",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "description": "CustGrav local proxy engine, credential vault, catalog, Google fleet pool, host hooks, and sandboxed overlay",
   "main": "./dist/host/desktop-hook.js",

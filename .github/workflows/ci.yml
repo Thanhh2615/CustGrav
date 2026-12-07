@@ -28,13 +28,16 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: '24'
+          node-version: '22'
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run build
-      - run: npm run gateway:install
-      - run: npm run gateway:build
-      - run: node --check scripts/deploy.mjs
+      - run: npm run hub:build
+      - run: npm --workspace=@custgrav/kernel run typecheck
+      - run: npm --workspace=@custgrav/runtime run typecheck
+      - run: npm --workspace=@custgrav/hub run typecheck
+      - run: node --check packages/cli/bin.mjs
+      - run: node --check packages/cli/commands/host.mjs
       - name: Unit and fixture deployment tests
         env:
           HTTP_PROXY: http://127.0.0.1:9
@@ -42,12 +45,88 @@ jobs:
           NO_PROXY: 127.0.0.1,localhost
         run: npm test
       - run: npm run lint
-      - name: Gateway and desktop integration
+      - name: Hub and web console tests
         env:
           HTTP_PROXY: http://127.0.0.1:9
           HTTPS_PROXY: http://127.0.0.1:9
           NO_PROXY: 127.0.0.1,localhost
-        run: npm run gateway:test
+        run: npm run hub:test
       - run: npm run test:integration
-      - name: Compiled files must match source
-        run: git diff --exit-code -- dist
+      - name: Compiled runtime must match source
+        run: git diff --exit-code -- packages/runtime/dist
+      - name: Verify runtime dist invariants, bilingual docs parity, and legacy token ban
+        shell: bash
+        run: |
+          node <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { execFileSync } = require('node:child_process');
+
+          function walk(dir, base = dir) {
+            const out = [];
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) out.push(...walk(full, base));
+              else out.push(path.relative(base, full).replace(/\\/g, '/'));
+            }
+            return out.sort();
+          }
+
+          // 1. Runtime dist invariants: LF-only, no dist/overlay/, zero unrewritten @custgrav/kernel requires
+          const distRoot = path.join('packages', 'runtime', 'dist');
+          if (fs.existsSync(path.join(distRoot, 'overlay'))) {
+            throw new Error('Unexpected packages/runtime/dist/overlay directory');
+          }
+          const badRequire = /require\((['"])@custgrav\/kernel/;
+          for (const rel of walk(distRoot)) {
+            if (!rel.endsWith('.js') && !rel.endsWith('.json')) continue;
+            const buf = fs.readFileSync(path.join(distRoot, rel));
+            if (buf.includes(0x0d)) throw new Error(`CRLF byte found in ${distRoot}/${rel}`);
+            if (rel.endsWith('.js') && badRequire.test(buf.toString('utf8'))) {
+              throw new Error(`Unrewritten @custgrav/kernel require in ${distRoot}/${rel}`);
+            }
+          }
+
+          // 2. Bilingual docs 1:1 parity, LF-only, and zero broken relative Markdown links
+          const allDocs = walk('docs').filter((p) => p.endsWith('.md'));
+          const enDocs = allDocs.filter((p) => !p.startsWith('vi/'));
+          const viDocs = allDocs.filter((p) => p.startsWith('vi/')).map((p) => p.slice(3));
+          if (enDocs.length !== viDocs.length || enDocs.some((p, i) => p !== viDocs[i])) {
+            throw new Error(`Docs EN/VI parity mismatch (EN=${enDocs.length}, VI=${viDocs.length})`);
+          }
+          const linkRe = /!?\[[^\]]*\]\(([^)]+)\)/g;
+          for (const file of ['README.md', 'README.vi.md', 'CHANGELOG.md', ...allDocs.map((p) => `docs/${p}`)]) {
+            const buf = fs.readFileSync(file);
+            if (buf.includes(0x0d)) throw new Error(`CRLF byte found in ${file}`);
+            const stripped = buf.toString('utf8').replace(/```[\s\S]*?```/g, '');
+            let m;
+            while ((m = linkRe.exec(stripped)) !== null) {
+              const raw = m[1].trim().split(/\s+/)[0];
+              if (/^(https?:|mailto:|#)/i.test(raw)) continue;
+              const target = raw.split('#')[0];
+              if (target && !fs.existsSync(path.resolve(path.dirname(file), target))) {
+                throw new Error(`Broken link in ${file}: ${raw}`);
+              }
+            }
+          }
+
+          // 3. Clean-break legacy naming guard (zero hits across tracked files)
+          const bannedPattern = [
+            ['antigravity', 'add', 'model'].join('-'),
+            ['antigravity', 'gateway'].join('-'),
+            ['ANTIGRAVITY', 'ADDON', ''].join('_'),
+            ['antigravity', 'addon', ''].join('-'),
+            ['repack', 'ps1'].join('\\.'),
+            ['repatch', 'bat'].join('\\.'),
+            ['deploy', 'linux'].join('_'),
+            ['deploy', 'ps1'].join('\\.'),
+            ['deploy', 'sh'].join('\\.'),
+          ].join('|');
+          try {
+            const hits = execFileSync('git', ['grep', '-n', '-i', '-E', bannedPattern], { encoding: 'utf8' });
+            throw new Error(`Banned legacy references found:\n${hits}`);
+          } catch (err) {
+            if (err.status !== 1) throw err;
+          }
+          console.log(`PASS: dist LF/self-contained, ${enDocs.length} EN + ${viDocs.length} VI docs, 0 legacy tokens.`);
+          EOF
