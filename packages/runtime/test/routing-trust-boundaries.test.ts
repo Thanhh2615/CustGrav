@@ -8,6 +8,8 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import * as modelCatalog from '../src/engine/model-catalog';
 import * as protobufCodec from '../src/engine/protobuf-codec';
+import * as httpHelpers from '../src/engine/http-helpers';
+import * as fileResolver from '../src/engine/file-resolver';
 import * as catalogInjector from '../src/engine/catalog-injector';
 import * as googleForwarder from '../src/engine/google-forwarder';
 import * as modelCache from '../src/engine/model-cache';
@@ -93,6 +95,8 @@ async function proxyFixture(googleUpstream: string, models: Record<string, unkno
     './model-cache': modelCache,
     './model-catalog': modelCatalog,
     './protobuf-codec': protobufCodec,
+  './http-helpers': httpHelpers,
+  './file-resolver': fileResolver,
     './catalog-injector': catalogInjector,
     './google-forwarder': googleForwarder,
     '../catalog/model-identity': modelIdentity,

@@ -5,12 +5,13 @@ import { GeminiBody } from './request-options';
 import { type SubagentRoutingContext } from './subagent-routing';
 import { parseBodyRetryAfterMs } from '@custgrav/kernel';
 export { parseBodyRetryAfterMs };
+import { deriveOpenAIPromptCacheKey } from './prompt-cache';
+export { deriveOpenAIPromptCacheKey };
 export interface PreparedSubagentRequestInput {
     body: GeminiBody;
     context: SubagentRoutingContext;
     modelName?: string;
 }
-export declare function deriveOpenAIPromptCacheKey(body: GeminiBody, apiUrl: string, externalModelName: string): string | undefined;
 export declare function getProxyMetrics(): {
     circuits: {
         tracked: number;

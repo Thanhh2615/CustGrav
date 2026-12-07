@@ -236,119 +236,26 @@ function currentLanguageServerPort(): number | undefined {
 }
 
 import * as cryptoStore from '../vault/crypto-store';
-
-class DecompressedResponseLimitError extends Error {
-  readonly code = 'ERR_DECOMPRESSED_RESPONSE_LIMIT';
-
-  constructor(limitBytes: number) {
-    super(`Decompressed response exceeded ${limitBytes} byte limit`);
-    this.name = 'DecompressedResponseLimitError';
-  }
-}
+import {
+  DecompressedResponseLimitError,
+  decompressBuffer as decompressResponseBuffer,
+  estimateCustomModelTokens,
+  sendJsonErrorResponse,
+} from './http-helpers';
+import { LocalFileValidationError, resolveRequestFileData } from './file-resolver';
 
 function decompressBuffer(
   buffer: Buffer,
   encodingHeader: string | string[] | undefined,
   maxOutputLength = 64 * 1024 * 1024,
 ): Buffer {
-  const rawEncoding = Array.isArray(encodingHeader) ? encodingHeader.join(',') : encodingHeader || '';
-  const encodings = rawEncoding
-    .split(',')
-    .map((entry) => entry.trim().toLowerCase())
-    .filter((entry) => entry && entry !== 'identity')
-    .reverse();
-  if (encodings.length === 0) return buffer;
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const zlib = require('zlib') as typeof import('zlib');
-    let current = buffer;
-    for (const enc of encodings) {
-      if (enc === 'gzip' || enc === 'x-gzip') current = zlib.gunzipSync(current, { maxOutputLength });
-      else if (enc === 'deflate') current = zlib.inflateSync(current, { maxOutputLength });
-      else if (enc === 'br') current = zlib.brotliDecompressSync(current, { maxOutputLength });
-      if (current.length > maxOutputLength) {
-        throw new DecompressedResponseLimitError(maxOutputLength);
-      }
-    }
-    return current;
-  } catch (e) {
-    if (
-      e instanceof DecompressedResponseLimitError ||
-      (e && typeof e === 'object' && 'code' in e && (e as { code?: unknown }).code === 'ERR_BUFFER_TOO_LARGE')
-    ) {
-      throw new DecompressedResponseLimitError(maxOutputLength);
-    }
-    log.error('[Proxy] Response decompression failed:', e);
-    return buffer;
-  }
+  return decompressResponseBuffer(buffer, encodingHeader, maxOutputLength, (e) =>
+    log.error('[Proxy] Response decompression failed:', e),
+  );
 }
-
-function fallbackEstimateTokens(body: GeminiBody): number {
-  let chars = 0;
-  const countParts = (parts: unknown) => {
-    if (!Array.isArray(parts)) return;
-    for (const part of parts) {
-      if (!part || typeof part !== 'object') continue;
-      const obj = part as Record<string, unknown>;
-      if (typeof obj.text === 'string') chars += obj.text.length;
-      else if (obj.functionCall || obj.functionResponse) chars += JSON.stringify(obj).length;
-      else if (obj.inlineData) chars += 256 * 4;
-    }
-  };
-  if (body.systemInstruction && typeof body.systemInstruction === 'object') {
-    countParts((body.systemInstruction as { parts?: unknown[] }).parts);
-  }
-  if (Array.isArray(body.contents)) {
-    for (const item of body.contents) {
-      if (item && typeof item === 'object') countParts((item as { parts?: unknown[] }).parts);
-    }
-  }
-  if (Array.isArray(body.tools) && body.tools.length > 0) chars += JSON.stringify(body.tools).length;
-  return Math.max(1, Math.ceil(chars / 4));
-}
-
-function estimateCustomModelTokens(body: GeminiBody): number {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const requestOptions = require('./request-options') as { estimateRequestTokens?: (b: GeminiBody) => number };
-    if (typeof requestOptions?.estimateRequestTokens === 'function') {
-      return requestOptions.estimateRequestTokens(body);
-    }
-  } catch {
-    // Strict VM sandboxes omit ./proxy/requestOptions; fall back to deterministic estimate.
-  }
-  return fallbackEstimateTokens(body);
-}
-
-const RPC_STATUS_BY_HTTP: Record<number, string> = {
-  400: 'INVALID_ARGUMENT',
-  401: 'UNAUTHENTICATED',
-  403: 'PERMISSION_DENIED',
-  404: 'NOT_FOUND',
-  413: 'INVALID_ARGUMENT',
-  429: 'RESOURCE_EXHAUSTED',
-  500: 'INTERNAL',
-  502: 'UNAVAILABLE',
-  503: 'UNAVAILABLE',
-  504: 'DEADLINE_EXCEEDED',
-};
 
 function writeJsonError(res: http.ServerResponse, status: number, message: string, rpcStatus?: string): void {
-  if (stoppingProxy || res.destroyed || res.writableEnded || res.socket?.destroyed) return;
-  if (res.headersSent) {
-    res.destroy();
-    return;
-  }
-  res.writeHead(status, { 'Content-Type': 'application/json' });
-  res.end(
-    JSON.stringify({
-      error: {
-        code: status,
-        status: rpcStatus || RPC_STATUS_BY_HTTP[status] || 'UNKNOWN',
-        message,
-      },
-    }),
-  );
+  sendJsonErrorResponse(res, status, message, rpcStatus, Boolean(stoppingProxy));
 }
 
 // ─── Model Helpers ────────────────────────────────────────────────────────
@@ -845,126 +752,19 @@ function proxyToGoogle(
 
 // ─── File Data Resolver ────────────────────────────────────────────────────
 
-const MAX_FILE_RESOLVE_BYTES = 20 * 1024 * 1024;
-
-class LocalFileValidationError extends Error {}
-
 export async function resolveFileData(
   body: GeminiRequestBody,
   reqHeaders: Record<string, string | string[] | undefined>,
   downstream: http.ServerResponse,
 ): Promise<void> {
-  const contents = body.contents;
-  if (!Array.isArray(contents)) return;
-  const authHeader = (reqHeaders['authorization'] || reqHeaders['Authorization'] || '') as string;
-  for (const item of contents) {
-    if (!item || typeof item !== 'object' || !Array.isArray(item.parts)) continue;
-    for (let i = 0; i < item.parts.length; i++) {
-      if (stoppingProxy || downstream.destroyed || downstream.writableEnded) return;
-      const p = item.parts[i] as Record<string, unknown> | null | undefined;
-      if (!p || typeof p !== 'object') continue;
-      const fd = p.fileData as { mimeType?: string; fileUri?: string } | undefined;
-      if (!fd || typeof fd !== 'object' || typeof fd.fileUri !== 'string' || !fd.fileUri) continue;
-      // Keep image bytes/URLs intact for the wire-format translator. In particular,
-      // never decode a binary image as UTF-8 or send incoming Google credentials
-      // to an arbitrary image URL. Remote images must be accessible to the provider.
-      const normalizedMime = typeof fd.mimeType === 'string' ? fd.mimeType.split(';')[0].trim().toLowerCase() : '';
-      if (normalizedMime.startsWith('image/') || /^data:image\//i.test(fd.fileUri)) continue;
-      try {
-        const uri = fd.fileUri;
-        let fileContent = '';
-        if (uri.startsWith('file://')) {
-          // Same rule as the translators: local paths only, never a network share.
-          const fp = localFilePath(new URL(uri));
-          if (fs.existsSync(fp)) {
-            const stat = fs.statSync(fp);
-            if (!stat.isFile()) {
-              throw new LocalFileValidationError('Local file URI must point to a regular file');
-            }
-            if (stat.size > MAX_FILE_RESOLVE_BYTES) {
-              throw new LocalFileValidationError('Local file exceeds maximum allowed size');
-            }
-            if (normalizedMime === 'application/pdf') {
-              const rawBytes = fs.readFileSync(fp);
-              (item.parts[i] as Record<string, unknown>) = {
-                inlineData: { mimeType: 'application/pdf', data: rawBytes.toString('base64') },
-              };
-              continue;
-            }
-            fileContent = fs.readFileSync(fp, 'utf-8');
-          }
-        } else if (authHeader && authenticatedGoogleFileUrl(uri)) {
-          fileContent = await downloadFileContent(uri, authHeader);
-        }
-        if (fileContent) {
-          (item.parts[i] as Record<string, unknown>) = { text: '[File content]:\n\n' + fileContent };
-        }
-      } catch (e) {
-        if (e instanceof LocalFileValidationError) throw e;
-        log.warn('[Proxy] File resolve failed:', (e as Error).message);
-      }
-    }
-  }
-}
-
-function downloadFileContent(url: string, authHeader: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const u = authenticatedGoogleFileUrl(url);
-    if (!u) {
-      reject(new Error('Authenticated file downloads require a Google API HTTPS URL'));
-      return;
-    }
-    const request = https.request(
-      {
-        hostname: u.hostname,
-        path: u.pathname + u.search,
-        method: 'GET',
-        headers: { Authorization: authHeader },
-        timeout: 30000,
-      },
-      (res) => {
-        res.on('error', reject);
-        if (res.statusCode !== 200) {
-          res.resume();
-          reject(new Error('HTTP ' + res.statusCode));
-          return;
-        }
-        let decoder: { write(b: Buffer): string; end(): string } | undefined;
-        try {
-          // eslint-disable-next-line @typescript-eslint/no-var-requires
-          const { StringDecoder } = require('string_decoder') as typeof import('string_decoder');
-          decoder = new StringDecoder('utf8');
-        } catch {
-          // Strict VM sandboxes without string_decoder fall back to Buffer.concat.
-        }
-        const rawChunks: Buffer[] = [];
-        let decodedText = '';
-        let totalBytes = 0;
-        let overflowed = false;
-        res.on('data', (c: Buffer) => {
-          if (overflowed) return;
-          const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
-          totalBytes += buf.length;
-          if (totalBytes > MAX_FILE_RESOLVE_BYTES) {
-            overflowed = true;
-            res.destroy();
-            reject(new Error('Downloaded file exceeds maximum allowed size'));
-            return;
-          }
-          if (decoder) decodedText += decoder.write(buf);
-          else rawChunks.push(buf);
-        });
-        res.on('end', () => {
-          if (overflowed) return;
-          if (decoder) resolve(decodedText + decoder.end());
-          else resolve(Buffer.concat(rawChunks).toString('utf8'));
-        });
-      },
-    );
-    request.on('error', reject);
-    request.on('timeout', () => request.destroy(new Error('File download timed out')));
-    trackUpstream(request);
-    request.end();
+  return resolveRequestFileData(body, reqHeaders, downstream, {
+    fs,
+    https,
+    warn: (message, detail) => log.warn(message, detail),
+    isStopping: () => Boolean(stoppingProxy),
+    trackUpstream,
+    localFilePath,
+    authenticatedGoogleFileUrl,
   });
 }
 

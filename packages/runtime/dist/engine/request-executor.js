@@ -33,8 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.parseBodyRetryAfterMs = void 0;
-exports.deriveOpenAIPromptCacheKey = deriveOpenAIPromptCacheKey;
+exports.deriveOpenAIPromptCacheKey = exports.parseBodyRetryAfterMs = void 0;
 exports.getProxyMetrics = getProxyMetrics;
 exports.getProxyUptimeSec = getProxyUptimeSec;
 exports.getCircuitDetails = getCircuitDetails;
@@ -50,7 +49,6 @@ const crypto_1 = require("crypto");
 const providers_1 = require("../catalog/providers");
 const google_accounts_1 = require("../fleet/google-accounts");
 const google_pool_policy_1 = require("../fleet/google-pool-policy");
-const google_access_errors_1 = require("../fleet/google-access-errors");
 const diagnostics_1 = require("./diagnostics");
 const registry = __importStar(require("./registry"));
 const circuit_breaker_1 = require("./circuit-breaker");
@@ -69,6 +67,9 @@ const kernel_3 = require("../kernel/index.js");
 Object.defineProperty(exports, "parseBodyRetryAfterMs", { enumerable: true, get: function () { return kernel_3.parseBodyRetryAfterMs; } });
 const tool_validation_1 = require("./tool-validation");
 const stream_pipeline_1 = require("./stream-pipeline");
+const prompt_cache_1 = require("./prompt-cache");
+Object.defineProperty(exports, "deriveOpenAIPromptCacheKey", { enumerable: true, get: function () { return prompt_cache_1.deriveOpenAIPromptCacheKey; } });
+const upstream_errors_1 = require("./upstream-errors");
 const circuits = new circuit_breaker_1.CircuitBreaker();
 const proxyStartedAt = Date.now();
 const controllers = new Set();
@@ -77,191 +78,6 @@ const promptCacheKeyOptOut = new kernel_3.CompatOptOutCache();
 const anthropicBetaOptOut = new kernel_3.CompatOptOutCache();
 const anthropicCacheTtlOptOut = new kernel_3.CompatOptOutCache();
 const stopSequencesOptOut = new kernel_3.CompatOptOutCache();
-const PROMPT_CACHE_KEY_DOMAIN = 'antigravity-add-model:openai-prompt-cache-key:v1';
-const FALLBACK_FINGERPRINT_CHAR_LIMIT = 16384;
-const MAX_FINGERPRINT_CONTENTS = 16;
-const MAX_FINGERPRINT_PARTS = 64;
-const MAX_FINGERPRINT_DEPTH = 6;
-const MAX_FINGERPRINT_NODES = 128;
-const MAX_MEDIA_MIME_CHARS = 128;
-const MAX_MEDIA_SAMPLE_CHARS = 512;
-function nonEmptyTrimmedString(value) {
-    if (typeof value !== 'string')
-        return undefined;
-    const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : undefined;
-}
-function nonBlankString(value) {
-    return typeof value === 'string' && value.trim().length > 0 ? value : undefined;
-}
-function getLabelCascadeId(body) {
-    const labels = body.labels;
-    if (!labels || typeof labels !== 'object' || Array.isArray(labels))
-        return undefined;
-    return nonEmptyTrimmedString(labels.cascade_id);
-}
-function isInitialUserContent(item) {
-    if (!item || (item.role !== undefined && item.role !== 'user'))
-        return false;
-    return Array.isArray(item.parts) && item.parts.some((part) => part && !part.functionResponse);
-}
-function feedBoundedCustomValue(value, feed, budget, seen, depth) {
-    if (budget.remaining() <= 0 || budget.nodes <= 0 || depth > MAX_FINGERPRINT_DEPTH)
-        return;
-    if (value === null || value === undefined)
-        return;
-    if (typeof value === 'string') {
-        if (value.trim().length > 0)
-            feed('str', value);
-        return;
-    }
-    if (typeof value === 'number' || typeof value === 'boolean') {
-        feed('prim', String(value));
-        return;
-    }
-    if (typeof value !== 'object')
-        return;
-    if (seen.has(value))
-        return;
-    seen.add(value);
-    budget.nodes -= 1;
-    if (Array.isArray(value)) {
-        const limit = Math.min(value.length, MAX_FINGERPRINT_PARTS);
-        for (let i = 0; i < limit && budget.remaining() > 0 && budget.nodes > 0; i++) {
-            feedBoundedCustomValue(value[i], feed, budget, seen, depth + 1);
-        }
-        return;
-    }
-    const record = value;
-    const keys = Object.keys(record).sort();
-    const limit = Math.min(keys.length, MAX_FINGERPRINT_PARTS);
-    for (let i = 0; i < limit && budget.remaining() > 0 && budget.nodes > 0; i++) {
-        const key = keys[i];
-        const entry = record[key];
-        if (entry === undefined)
-            continue;
-        if (typeof entry === 'string' && entry.trim().length === 0)
-            continue;
-        feed('key', key);
-        feedBoundedCustomValue(entry, feed, budget, seen, depth + 1);
-    }
-}
-function fingerprintUserParts(parts) {
-    const hash = (0, crypto_1.createHash)('sha256');
-    let remaining = FALLBACK_FINGERPRINT_CHAR_LIMIT;
-    let hasSignal = false;
-    const feed = (tag, value) => {
-        if (remaining <= 0 || !value)
-            return;
-        const slice = value.slice(0, remaining);
-        remaining -= slice.length;
-        hash.update(tag);
-        hash.update('\0');
-        hash.update(slice);
-        hash.update('\0');
-        hasSignal = true;
-    };
-    const limit = Math.min(parts.length, MAX_FINGERPRINT_PARTS);
-    for (let i = 0; i < limit && remaining > 0; i++) {
-        const rawPart = parts[i];
-        if (!rawPart || typeof rawPart !== 'object' || Array.isArray(rawPart))
-            continue;
-        const part = rawPart;
-        if (typeof part.text === 'string') {
-            if (part.text.trim().length > 0)
-                feed('text', part.text);
-            if (Object.keys(part).every((key) => key === 'text' || key === 'thought'))
-                continue;
-        }
-        if (part.inlineData && typeof part.inlineData === 'object' && !Array.isArray(part.inlineData)) {
-            const inline = part.inlineData;
-            const mime = typeof inline.mimeType === 'string' ? inline.mimeType.slice(0, MAX_MEDIA_MIME_CHARS) : '';
-            const data = typeof inline.data === 'string' ? inline.data : '';
-            if (mime || data)
-                feed('inlineData', `${mime}:${data.length}:${data.slice(0, MAX_MEDIA_SAMPLE_CHARS)}`);
-            continue;
-        }
-        if (part.fileData && typeof part.fileData === 'object' && !Array.isArray(part.fileData)) {
-            const file = part.fileData;
-            const mime = typeof file.mimeType === 'string' ? file.mimeType.slice(0, MAX_MEDIA_MIME_CHARS) : '';
-            const uri = typeof file.fileUri === 'string' ? file.fileUri : '';
-            if (mime || uri)
-                feed('fileData', `${mime}:${uri.length}:${uri.slice(0, MAX_MEDIA_SAMPLE_CHARS)}`);
-            continue;
-        }
-        const budget = { nodes: MAX_FINGERPRINT_NODES, remaining: () => remaining };
-        feedBoundedCustomValue(part, feed, budget, new WeakSet(), 0);
-    }
-    return hasSignal ? hash.digest('hex') : undefined;
-}
-function fingerprintInitialUserMessage(body) {
-    const contents = body.contents;
-    if (!Array.isArray(contents) || contents.length === 0)
-        return undefined;
-    const maxItems = Math.min(contents.length, MAX_FINGERPRINT_CONTENTS);
-    for (let i = 0; i < maxItems; i++) {
-        const item = contents[i];
-        if (!isInitialUserContent(item))
-            continue;
-        const digest = fingerprintUserParts(item.parts || []);
-        if (digest)
-            return digest;
-    }
-    for (let i = 0; i < maxItems; i++) {
-        const item = contents[i];
-        if (!item ||
-            (item.role !== undefined && item.role !== 'user') ||
-            !Array.isArray(item.parts) ||
-            item.parts.length === 0) {
-            continue;
-        }
-        const digest = fingerprintUserParts(item.parts);
-        if (digest)
-            return digest;
-    }
-    return undefined;
-}
-function resolvePromptCacheIdentity(body) {
-    const cascadeId = getLabelCascadeId(body);
-    if (cascadeId)
-        return ['cascade_id', cascadeId];
-    const conversationId = nonEmptyTrimmedString(body.conversationId);
-    if (conversationId)
-        return ['conversationId', conversationId];
-    const sessionId = nonEmptyTrimmedString(body.sessionId);
-    if (sessionId)
-        return ['sessionId', sessionId];
-    const fallback = fingerprintInitialUserMessage(body);
-    return fallback ? ['first_user', fallback] : undefined;
-}
-function formatUuidV5FromDigest(digest) {
-    const bytes = Buffer.from(digest.subarray(0, 16));
-    bytes[6] = (bytes[6] & 0x0f) | 0x50;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    const hex = bytes.toString('hex');
-    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
-}
-function deriveOpenAIPromptCacheKey(body, apiUrl, externalModelName) {
-    const identity = resolvePromptCacheIdentity(body);
-    if (!identity)
-        return undefined;
-    const digest = (0, crypto_1.createHash)('sha256')
-        .update(JSON.stringify([PROMPT_CACHE_KEY_DOMAIN, apiUrl, externalModelName, identity[0], identity[1]]))
-        .digest();
-    return formatUuidV5FromDigest(digest);
-}
-function resolveUpstreamRetryAfterMs(status, retryAfterHeader, errorBody, decision) {
-    if (decision?.retryAfterMs !== undefined)
-        return decision.retryAfterMs;
-    const firstHeader = Array.isArray(retryAfterHeader) ? retryAfterHeader[0] : retryAfterHeader;
-    if (typeof firstHeader === 'string' && firstHeader.trim().length > 0) {
-        return (0, request_options_1.parseRetryAfter)(retryAfterHeader);
-    }
-    if (status === 408 || status === 429 || status >= 500) {
-        return (0, kernel_3.parseBodyRetryAfterMs)(errorBody);
-    }
-    return 0;
-}
 const counts = {
     requests: 0,
     active: 0,
@@ -297,95 +113,6 @@ function stopCustomRequests() {
     anthropicCacheTtlOptOut.clear();
     stopSequencesOptOut.clear();
 }
-function defaultRpcStatus(httpStatus) {
-    if (httpStatus === 400 || httpStatus === 413 || httpStatus === 422)
-        return 'INVALID_ARGUMENT';
-    if (httpStatus === 401)
-        return 'UNAUTHENTICATED';
-    if (httpStatus === 403)
-        return 'PERMISSION_DENIED';
-    if (httpStatus === 404)
-        return 'NOT_FOUND';
-    if (httpStatus === 408 || httpStatus === 504)
-        return 'DEADLINE_EXCEEDED';
-    if (httpStatus === 409)
-        return 'FAILED_PRECONDITION';
-    if (httpStatus === 429)
-        return 'RESOURCE_EXHAUSTED';
-    if (httpStatus === 500)
-        return 'INTERNAL';
-    if (httpStatus === 502 || httpStatus === 503)
-        return 'UNAVAILABLE';
-    return httpStatus >= 500 ? 'UNAVAILABLE' : 'INVALID_ARGUMENT';
-}
-class UpstreamError extends Error {
-    constructor(message, status = 502, retryable = true, retryAfter = 0, mayFallback = true, googleRateLimit, rpcStatus, errorReason) {
-        super(message);
-        this.status = status;
-        this.retryable = retryable;
-        this.retryAfter = retryAfter;
-        this.mayFallback = mayFallback;
-        this.googleRateLimit = googleRateLimit;
-        this.errorReason = errorReason;
-        this.rpcStatus = rpcStatus ?? defaultRpcStatus(status);
-    }
-}
-function rpcErrorDetails(error) {
-    const details = [];
-    if (error.errorReason) {
-        details.push({
-            '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
-            reason: error.errorReason,
-            domain: 'antigravity.local',
-        });
-    }
-    else if (error.status === 429) {
-        details.push({
-            '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
-            reason: error.googleRateLimit?.reason === 'quota-exhausted' ? 'QUOTA_EXHAUSTED' : 'RATE_LIMIT_EXCEEDED',
-            domain: 'antigravity.local',
-        });
-    }
-    else if (error.status === 503) {
-        details.push({
-            '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
-            reason: 'MODEL_CAPACITY_EXHAUSTED',
-            domain: 'antigravity.local',
-        });
-    }
-    if (error.status === 429 || error.status === 503) {
-        const seconds = Math.max(1, Math.ceil((error.retryAfter || 1000) / 1000));
-        details.push({
-            '@type': 'type.googleapis.com/google.rpc.RetryInfo',
-            retryDelay: `${seconds}s`,
-        });
-    }
-    return details;
-}
-function rpcErrorPayload(error) {
-    const details = rpcErrorDetails(error);
-    return {
-        error: {
-            code: error.status,
-            status: error.rpcStatus,
-            message: error.message,
-            ...(details.length ? { details } : {}),
-        },
-    };
-}
-function shouldTripCircuit(error) {
-    return error.status === 408 || error.status === 429 || error.status >= 500;
-}
-function asUpstreamError(error) {
-    if (error instanceof subagent_routing_1.SubagentRoutingError)
-        return new UpstreamError(error.message, error.status, false, 0, false);
-    if (error instanceof tool_validation_1.ToolArgumentValidationError) {
-        return new UpstreamError(error.message, error.status, error.retryable, error.retryAfter, error.mayFallback);
-    }
-    if (error instanceof google_accounts_1.GoogleAccountError)
-        return new UpstreamError(error.message, error.status, false);
-    return error instanceof UpstreamError ? error : new UpstreamError('Upstream connection failed.');
-}
 function clearRequestState(key) {
     shared_1.activeStreamContexts.delete(key);
     shared_1.modelToolCallIds.delete(key);
@@ -395,206 +122,6 @@ function clearRequestState(key) {
 }
 function envelope(value, cloud) {
     return cloud ? { response: value, traceId: '', metadata: {} } : value;
-}
-/** Read only a bounded error body for classification; never expose or persist its contents. */
-async function boundedErrorBody(upstream) {
-    const chunks = [];
-    let size = 0;
-    const limit = 16 * 1024;
-    const timer = setTimeout(() => upstream.destroy(), 1000);
-    timer.unref();
-    try {
-        for await (const chunk of upstream) {
-            const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-            const bounded = bytes.subarray(0, limit - size);
-            chunks.push(bounded);
-            size += bounded.length;
-            if (size >= limit)
-                break;
-        }
-    }
-    catch {
-        // Diagnostics must not replace the original HTTP status on a broken response.
-    }
-    finally {
-        clearTimeout(timer);
-        upstream.destroy();
-    }
-    let raw = Buffer.concat(chunks);
-    try {
-        raw = (0, stream_pipeline_1.decompressBoundedBuffer)(raw, upstream.headers['content-encoding']);
-    }
-    catch {
-        // Fall back to raw bytes when error response is truncated/corrupt compressed data.
-    }
-    return raw.toString('utf8').replace(/^\uFEFF/, '').trim();
-}
-const CONTEXT_OVERFLOW_MESSAGE = 'Request exceeds the model context window: the input token count exceeds the maximum number of tokens allowed.';
-function extractErrorFields(bodyOrObj) {
-    let rawText = '';
-    let parsed;
-    if (typeof bodyOrObj === 'string') {
-        rawText = bodyOrObj;
-        const trimmed = bodyOrObj.trim();
-        if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-            try {
-                const value = JSON.parse(trimmed);
-                if (value && typeof value === 'object' && !Array.isArray(value))
-                    parsed = value;
-            }
-            catch {
-                // Non-JSON error body
-            }
-        }
-    }
-    else if (bodyOrObj && typeof bodyOrObj === 'object' && !Array.isArray(bodyOrObj)) {
-        parsed = bodyOrObj;
-    }
-    const texts = [];
-    const safeIdentifiers = [];
-    let codeNum;
-    let errType;
-    const addId = (value) => {
-        if (typeof value === 'string' && /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(value.trim())) {
-            safeIdentifiers.push(value.trim());
-        }
-    };
-    if (parsed) {
-        const err = parsed.error && typeof parsed.error === 'object' && !Array.isArray(parsed.error)
-            ? parsed.error
-            : parsed;
-        if (typeof parsed.error === 'string')
-            texts.push(parsed.error);
-        if (typeof err.message === 'string')
-            texts.push(err.message);
-        if (typeof parsed.message === 'string')
-            texts.push(parsed.message);
-        if (Array.isArray(parsed.errors)) {
-            for (const item of parsed.errors) {
-                if (item && typeof item === 'object' && typeof item.message === 'string') {
-                    texts.push(item.message);
-                }
-            }
-        }
-        if (typeof err.type === 'string') {
-            errType = err.type.trim().toLowerCase();
-            addId(err.type);
-        }
-        if (typeof err.code === 'string')
-            addId(err.code);
-        if (typeof err.code === 'number' && Number.isInteger(err.code) && err.code >= 400 && err.code <= 599) {
-            codeNum = err.code;
-        }
-        if (typeof err.status === 'string')
-            addId(err.status);
-        if (typeof err.status === 'number' && Number.isInteger(err.status) && err.status >= 400 && err.status <= 599) {
-            codeNum = codeNum ?? err.status;
-        }
-        if (typeof err.param === 'string')
-            addId(err.param);
-    }
-    else if (rawText) {
-        texts.push(rawText);
-    }
-    return { rawText, texts, safeIdentifiers, codeNum, errType };
-}
-function isContextOverflowText(combinedText, identifiers) {
-    if (identifiers.some((id) => /^(?:context_length_exceeded|string_above_max_length|max_tokens_exceeded)$/i.test(id))) {
-        return true;
-    }
-    return (/context_length_exceeded/i.test(combinedText) ||
-        /maximum context length/i.test(combinedText) ||
-        /input token count exceeds the maximum/i.test(combinedText) ||
-        /exceeds the maximum number of tokens/i.test(combinedText) ||
-        /prompt is too long/i.test(combinedText) ||
-        /input is too long/i.test(combinedText) ||
-        /too many tokens/i.test(combinedText) ||
-        /reduce (?:the )?length of (?:the )?messages/i.test(combinedText) ||
-        /exceed(?:s|ed)? (?:the )?(?:n_ctx|context(?:[-_\s]?(?:window|length|size|limit))?|token\s*limit|configured contextwindow)/i.test(combinedText) ||
-        /context (?:window|length|size|limit).{0,40}exceed/i.test(combinedText) ||
-        /\bn_ctx\b/i.test(combinedText));
-}
-/** Classify schema errors without returning provider text, credentials or echoed prompts. */
-function toolSchemaErrorHint(body) {
-    const { texts } = extractErrorFields(body);
-    const message = texts.join('\n');
-    if (!/\b(?:schema|parameters)\b/i.test(message) || !/\b(?:invalid|rejected|not of type|must be)\b/i.test(message))
-        return '';
-    const bounds = [
-        'minLength',
-        'maxLength',
-        'minItems',
-        'maxItems',
-        'minProperties',
-        'maxProperties',
-        'minContains',
-        'maxContains',
-    ].filter((keyword) => new RegExp(`\\b${keyword}\\b`).test(message));
-    return bounds.length
-        ? ` Tool schema rejected; check non-negative integer constraints (${bounds.join(', ')}).`
-        : ' Tool schema rejected; check the declared parameter types and constraints.';
-}
-function classifyUpstreamFailure(rawStatus, bodyOrObj, options) {
-    const fields = extractErrorFields(bodyOrObj);
-    const combinedText = fields.texts.join('\n');
-    if (isContextOverflowText(combinedText, fields.safeIdentifiers)) {
-        return new UpstreamError(CONTEXT_OVERFLOW_MESSAGE, 400, false, 0, false, undefined, 'INVALID_ARGUMENT', 'CONTEXT_LENGTH_EXCEEDED');
-    }
-    let status = rawStatus;
-    if (options.fromStreamOrInline && rawStatus === 200) {
-        if (fields.codeNum)
-            status = fields.codeNum;
-        else if (fields.errType === 'overloaded_error')
-            status = 529;
-        else if (fields.errType === 'rate_limit_error' || fields.safeIdentifiers.includes('rate_limit_exceeded'))
-            status = 429;
-        else if (fields.errType === 'authentication_error' || fields.safeIdentifiers.includes('invalid_api_key'))
-            status = 401;
-        else if (fields.errType === 'permission_error')
-            status = 403;
-        else if (fields.errType === 'not_found_error')
-            status = 404;
-        else if (fields.errType === 'invalid_request_error')
-            status = 400;
-        else
-            status = 502;
-    }
-    if (status === 529 || fields.errType === 'overloaded_error') {
-        return new UpstreamError('Upstream model is temporarily overloaded (HTTP 503).', 503, true, options.retryAfterMs, true, options.decision, 'UNAVAILABLE', 'MODEL_CAPACITY_EXHAUSTED');
-    }
-    const hint = status === 400 || status === 422 ? toolSchemaErrorHint(typeof bodyOrObj === 'string' ? bodyOrObj : '') : '';
-    const safeTag = fields.safeIdentifiers.length > 0 && !options.cloudCode && !options.opencode
-        ? ` [${fields.safeIdentifiers.slice(0, 2).join(', ')}]`
-        : '';
-    if (options.cloudCode) {
-        const message = options.decision && status === 403
-            ? 'Google Cloud Code reported a rate or quota limit (HTTP 403). Respect the provider retry/reset delay; signing in again does not increase quota.'
-            : (0, google_access_errors_1.describeGoogleAccessError)(status).message;
-        return new UpstreamError(`${message}${hint}`, status, !!options.decision || status === 408 || status === 429 || status >= 500, options.retryAfterMs, status !== 400 && status !== 422, options.decision);
-    }
-    if (options.opencode && [401, 403].includes(status)) {
-        return new UpstreamError(`${(0, providers_1.describeOpencodeAccessError)(status, typeof bodyOrObj === 'string' ? bodyOrObj : combinedText)}${hint}`, status, false, options.retryAfterMs, true, options.decision);
-    }
-    let message;
-    if (status === 401)
-        message = `Upstream authentication failed (HTTP 401). Check your API key.${safeTag}`;
-    else if (status === 403)
-        message = `Upstream denied access (HTTP 403). Check permissions or model access.${safeTag}`;
-    else if (status === 404)
-        message = `Upstream model or endpoint not found (HTTP 404). Check externalModelName and apiUrl.${safeTag}`;
-    else if (status === 413)
-        message = `Upstream rejected request payload as too large (HTTP 413).${safeTag}`;
-    else if (status === 429)
-        message = `Upstream rate or quota limit exceeded (HTTP 429).${safeTag}`;
-    else if (status === 503)
-        message = `Upstream service temporarily unavailable (HTTP 503).${safeTag}`;
-    else if (status === 504)
-        message = `Upstream gateway timed out (HTTP 504).${safeTag}`;
-    else if (status >= 500)
-        message = `Upstream service error (HTTP ${status}).${safeTag}`;
-    else
-        message = `Upstream returned HTTP ${status}.${hint}`;
-    return new UpstreamError(message, status, status === 408 || status === 429 || status >= 500, options.retryAfterMs, ![400, 413, 422].includes(status), options.decision, undefined, status === 503 ? 'MODEL_CAPACITY_EXHAUSTED' : undefined);
 }
 function delay(ms, signal) {
     return new Promise((resolve, reject) => {
@@ -633,65 +160,6 @@ function isThinkingRequestModel(model, capabilities = (0, kernel_2.detectModelCa
         (typeof model.thinkingBudget === 'number' && model.thinkingBudget > 0) ||
         (0, kernel_2.hasActiveReasoningEffort)(model.reasoningEffort));
 }
-function isPlainRecord(value) {
-    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-function entryHasCacheControlTtl(entry) {
-    if (!isPlainRecord(entry))
-        return false;
-    const cacheControl = entry.cache_control;
-    return isPlainRecord(cacheControl) && cacheControl.ttl === '1h';
-}
-function hasAnthropicCacheControlTtl(payload) {
-    if (entryHasCacheControlTtl(payload))
-        return true;
-    if (Array.isArray(payload.system) && payload.system.some(entryHasCacheControlTtl))
-        return true;
-    if (Array.isArray(payload.tools) && payload.tools.some(entryHasCacheControlTtl))
-        return true;
-    if (Array.isArray(payload.messages)) {
-        for (const message of payload.messages) {
-            if (entryHasCacheControlTtl(message))
-                return true;
-            if (isPlainRecord(message) && Array.isArray(message.content) && message.content.some(entryHasCacheControlTtl)) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-function omitCacheControl(entry) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry))
-        return entry;
-    const record = entry;
-    if (!('cache_control' in record))
-        return entry;
-    const copy = { ...record };
-    delete copy.cache_control;
-    return copy;
-}
-function stripAnthropicCacheControl(payload) {
-    const next = { ...payload };
-    delete next.cache_control;
-    if (Array.isArray(next.system)) {
-        next.system = next.system.map(omitCacheControl);
-    }
-    if (Array.isArray(next.tools)) {
-        next.tools = next.tools.map(omitCacheControl);
-    }
-    if (Array.isArray(next.messages)) {
-        next.messages = next.messages.map((message) => {
-            if (!message || typeof message !== 'object' || Array.isArray(message))
-                return message;
-            const cleanedMessage = omitCacheControl(message);
-            if (Array.isArray(cleanedMessage.content)) {
-                return { ...cleanedMessage, content: cleanedMessage.content.map(omitCacheControl) };
-            }
-            return cleanedMessage;
-        });
-    }
-    return next;
-}
 async function runCustomModelRequest(res, primary, originalBody, isStream, allModels, cloudEnvelope = true, kind = 'request', preparedSubagent) {
     const resolveSubagent = (selector) => (0, subagent_models_1.resolveConfiguredSubagentModel)(allModels, selector)?.name;
     let prepared;
@@ -708,10 +176,10 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
     }
     catch (error) {
         const routingErr = error instanceof subagent_routing_1.SubagentRoutingError
-            ? new UpstreamError(error.message, error.status, false, 0, false)
-            : new UpstreamError('Invalid subagent routing request.', 400, false, 0, false);
+            ? new upstream_errors_1.UpstreamError(error.message, error.status, false, 0, false)
+            : new upstream_errors_1.UpstreamError('Invalid subagent routing request.', 400, false, 0, false);
         res.writeHead(routingErr.status, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(rpcErrorPayload(routingErr)));
+        res.end(JSON.stringify((0, upstream_errors_1.rpcErrorPayload)(routingErr)));
         return;
     }
     // Resolve once before trimming/translating; retries and fallback providers
@@ -742,12 +210,12 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
     const baseAttemptTimeout = resolveAttemptTimeoutMs(primary, isThinkingRequestModel(primary));
     const defaultBudgetMs = hasRetryOrFallback ? Math.max(baseAttemptTimeout * 2, 240000) : Math.max(baseAttemptTimeout, 120000);
     const deadline = Date.now() + (primary.retryBudgetMs ?? defaultBudgetMs);
-    let failure = new UpstreamError('No configured model is currently available.', 503);
+    let failure = new upstream_errors_1.UpstreamError('No configured model is currently available.', 503);
     let effectiveModel = primary;
     let currentFormat = (0, providers_1.resolveApiFormat)(primary.provider, primary.apiFormat);
-    const rawConversationId = getLabelCascadeId(originalBody) ??
-        nonEmptyTrimmedString(originalBody.conversationId) ??
-        nonEmptyTrimmedString(originalBody.sessionId);
+    const rawConversationId = (0, prompt_cache_1.getLabelCascadeId)(originalBody) ??
+        (0, prompt_cache_1.nonEmptyTrimmedString)(originalBody.conversationId) ??
+        (0, prompt_cache_1.nonEmptyTrimmedString)(originalBody.sessionId);
     const diagnostic = (0, diagnostics_1.beginDiagnosticRequest)({
         model: primary.name,
         provider: primary.provider,
@@ -823,7 +291,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
             if (signal.aborted)
                 break;
             if (Date.now() >= deadline) {
-                failure = new UpstreamError('Request retry budget exhausted.', 504, false);
+                failure = new upstream_errors_1.UpstreamError('Request retry budget exhausted.', 504, false);
                 break;
             }
             // Include transport configuration so editing a broken endpoint does not retain its open circuit.
@@ -912,7 +380,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             break;
                         const remaining = deadline - Date.now();
                         if (remaining <= 0)
-                            throw new UpstreamError('Request retry budget exhausted.', 504, false);
+                            throw new upstream_errors_1.UpstreamError('Request retry budget exhausted.', 504, false);
                         effectiveModel = model;
                         lastHeaderLatencyMs = undefined;
                         lastTtftMs = undefined;
@@ -933,7 +401,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             !userSetPromptCacheKey &&
                             !retriedWithoutPromptCacheKey &&
                             !promptCacheKeyOptOut.has(optOutKey)
-                            ? deriveOpenAIPromptCacheKey(originalBody, model.apiUrl, externalName)
+                            ? (0, prompt_cache_1.deriveOpenAIPromptCacheKey)(originalBody, model.apiUrl, externalName)
                             : undefined;
                         const shouldInjectPromptCacheKey = derivedPromptCacheKey !== undefined;
                         const hasConfiguredBetaList = format === 'anthropic' &&
@@ -959,9 +427,9 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         let sentAnthropicCacheTtl = false;
                         let sentStopSequences = false;
                         if (cloudCode) {
-                            const identity = nonBlankString(originalBody.sessionId) ??
-                                nonBlankString(originalBody.conversationId) ??
-                                getLabelCascadeId(originalBody);
+                            const identity = (0, prompt_cache_1.nonBlankString)(originalBody.sessionId) ??
+                                (0, prompt_cache_1.nonBlankString)(originalBody.conversationId) ??
+                                (0, prompt_cache_1.getLabelCascadeId)(originalBody);
                             accountLease = await (0, google_accounts_1.acquireGoogleAccount)(model.name, model.googleAccounts || [], model.googlePool, identity, externalName.replace(/^models\//, ''), model.apiUrl);
                             if (signal.aborted)
                                 break;
@@ -1019,10 +487,10 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 : undefined;
                             payload = (0, request_options_1.applyRequestOptions)(registry.translateRequest(model.provider, body, externalName, format, stateKey, translateOptions), effectiveBudgetModel, format, isStream, compactionEffort, { includeStreamUsage: shouldInjectStreamUsage, promptCacheKey: derivedPromptCacheKey });
                             if (format === 'anthropic' && retriedWithoutAnthropicCacheControl) {
-                                payload = stripAnthropicCacheControl(payload);
+                                payload = (0, prompt_cache_1.stripAnthropicCacheControl)(payload);
                             }
                             sentAnthropicCacheTtl =
-                                format === 'anthropic' && effectiveCacheTtl === '1h' && hasAnthropicCacheControlTtl(payload);
+                                format === 'anthropic' && effectiveCacheTtl === '1h' && (0, prompt_cache_1.hasAnthropicCacheControlTtl)(payload);
                             if (format === 'anthropic' || format === 'openai') {
                                 const stopField = format === 'anthropic' ? 'stop_sequences' : 'stop';
                                 if (payload[stopField] !== undefined) {
@@ -1082,18 +550,18 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 payload = { model: externalName, ...(project ? { project } : {}), request: payload };
                             }
                             if (opencode) {
-                                const identity = nonBlankString(originalBody.sessionId) ??
-                                    nonBlankString(originalBody.conversationId) ??
-                                    getLabelCascadeId(originalBody);
+                                const identity = (0, prompt_cache_1.nonBlankString)(originalBody.sessionId) ??
+                                    (0, prompt_cache_1.nonBlankString)(originalBody.conversationId) ??
+                                    (0, prompt_cache_1.getLabelCascadeId)(originalBody);
                                 // Preserve conversation affinity without putting arbitrary Unicode or control characters in a header.
                                 headers['x-opencode-session'] = identity
                                     ? (0, crypto_1.createHash)('sha256').update(identity).digest('hex')
                                     : requestId;
                             }
                             if (model.gateway) {
-                                const identity = nonBlankString(originalBody.conversationId) ??
-                                    nonBlankString(originalBody.sessionId) ??
-                                    getLabelCascadeId(originalBody);
+                                const identity = (0, prompt_cache_1.nonBlankString)(originalBody.conversationId) ??
+                                    (0, prompt_cache_1.nonBlankString)(originalBody.sessionId) ??
+                                    (0, prompt_cache_1.getLabelCascadeId)(originalBody);
                                 if (identity) {
                                     // Stable across turns and safe as a header, even when callers use Unicode/control characters.
                                     headers['x-antigravity-conversation-id'] = (0, crypto_1.createHash)('sha256').update(identity).digest('hex');
@@ -1116,10 +584,10 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         }
                         catch (error) {
                             const msg = error.message || '';
-                            if (isContextOverflowText(msg, [])) {
-                                throw new UpstreamError(CONTEXT_OVERFLOW_MESSAGE, 400, false, 0, false, undefined, 'INVALID_ARGUMENT', 'CONTEXT_LENGTH_EXCEEDED');
+                            if ((0, upstream_errors_1.isContextOverflowText)(msg, [])) {
+                                throw new upstream_errors_1.UpstreamError(upstream_errors_1.CONTEXT_OVERFLOW_MESSAGE, 400, false, 0, false, undefined, 'INVALID_ARGUMENT', 'CONTEXT_LENGTH_EXCEEDED');
                             }
-                            throw new UpstreamError(`Invalid model configuration: ${msg}`, 400, false, 0, false);
+                            throw new upstream_errors_1.UpstreamError(`Invalid model configuration: ${msg}`, 400, false, 0, false);
                         }
                         counts.upstreamAttempts += 1;
                         const upstreamStartedAt = Date.now();
@@ -1131,12 +599,12 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             request = (url.protocol === 'https:' ? https : http).request(url, { method: 'POST', headers, rejectUnauthorized: !model.allowUnauthorized }, resolve);
                             request.once('error', reject);
                             request.setTimeout(effectiveIdleTimeout, () => {
-                                timeoutFailure = new UpstreamError('Upstream idle timeout.', 504);
+                                timeoutFailure = new upstream_errors_1.UpstreamError('Upstream idle timeout.', 504);
                                 request?.destroy(timeoutFailure);
                                 upstreamRef?.destroy(timeoutFailure);
                             });
                             totalTimer = setTimeout(() => {
-                                timeoutFailure = new UpstreamError('Upstream request timeout.', 504);
+                                timeoutFailure = new upstream_errors_1.UpstreamError('Upstream request timeout.', 504);
                                 request?.destroy(timeoutFailure);
                                 upstreamRef?.destroy(timeoutFailure);
                             }, Math.min(attemptTimeoutMs, remaining));
@@ -1149,10 +617,10 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         const status = upstream.statusCode || 502;
                         if (status < 200 || status >= 300) {
                             const shouldReadBody = [400, 401, 403, 404, 413, 422, 429, 529].includes(status) || status >= 500;
-                            const errorBody = shouldReadBody ? await boundedErrorBody(upstream) : '';
-                            const errorFields = errorBody ? extractErrorFields(errorBody) : undefined;
+                            const errorBody = shouldReadBody ? await (0, upstream_errors_1.boundedErrorBody)(upstream) : '';
+                            const errorFields = errorBody ? (0, upstream_errors_1.extractErrorFields)(errorBody) : undefined;
                             const isOverflowError = errorFields !== undefined &&
-                                isContextOverflowText([...errorFields.texts, errorFields.rawText].join(' '), errorFields.safeIdentifiers);
+                                (0, upstream_errors_1.isContextOverflowText)([...errorFields.texts, errorFields.rawText].join(' '), errorFields.safeIdentifiers);
                             if (format === 'anthropic' &&
                                 status === 400 &&
                                 !res.headersSent &&
@@ -1247,9 +715,9 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             const decision = cloudCode && (0, google_pool_failover_1.isGoogleQuotaFailure)(status, errorBody)
                                 ? (0, google_pool_policy_1.classifyGoogleRateLimit)(errorBody, upstream.headers['retry-after'])
                                 : undefined;
-                            const retryAfter = resolveUpstreamRetryAfterMs(status, upstream.headers['retry-after'], errorBody, decision);
+                            const retryAfter = (0, upstream_errors_1.resolveUpstreamRetryAfterMs)(status, upstream.headers['retry-after'], errorBody, decision);
                             upstream.destroy();
-                            throw classifyUpstreamFailure(status, errorBody, {
+                            throw (0, upstream_errors_1.classifyUpstreamFailure)(status, errorBody, {
                                 cloudCode,
                                 opencode,
                                 decision,
@@ -1271,7 +739,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         if (retriedWithoutStopSequences) {
                             stopSequencesOptOut.mark(optOutKey);
                         }
-                        const createUpstreamError = (message, errStatus, retryable, retryAfter, mayFallback) => new UpstreamError(message, errStatus, retryable, retryAfter, mayFallback);
+                        const createUpstreamError = (message, errStatus, retryable, retryAfter, mayFallback) => new upstream_errors_1.UpstreamError(message, errStatus, retryable, retryAfter, mayFallback);
                         const decoded = (0, stream_pipeline_1.openDecodedStream)(upstream, createUpstreamError);
                         const responseContentType = String(upstream.headers['content-type'] || '')
                             .split(';')[0]
@@ -1304,7 +772,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             writeCandidate,
                             observeReplayCandidate: (candidate) => observeReplayCandidate(candidate, replayState, format),
                             createUpstreamError,
-                            classifyUpstreamFailure,
+                            classifyUpstreamFailure: upstream_errors_1.classifyUpstreamFailure,
                             onUpstreamOutput: () => {
                                 upstreamOutput = true;
                             },
@@ -1349,7 +817,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         return;
                     }
                     catch (error) {
-                        failure = signal.aborted ? asUpstreamError(error) : timeoutFailure ?? asUpstreamError(error);
+                        failure = signal.aborted ? (0, upstream_errors_1.asUpstreamError)(error) : timeoutFailure ?? (0, upstream_errors_1.asUpstreamError)(error);
                         const willSwitchAccount = !signal.aborted &&
                             !res.headersSent &&
                             !upstreamOutput &&
@@ -1386,7 +854,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             break modelLoop;
                         }
                         if (res.headersSent || upstreamOutput) {
-                            if (shouldTripCircuit(failure))
+                            if ((0, upstream_errors_1.shouldTripCircuit)(failure))
                                 circuits.fail(circuitKey, model.circuitBreaker, permit.token);
                             else
                                 circuits.cancel(circuitKey, permit.token);
@@ -1409,7 +877,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             await delay(backoffMs, signal);
                         }
                         else {
-                            modelFailed = shouldTripCircuit(failure);
+                            modelFailed = (0, upstream_errors_1.shouldTripCircuit)(failure);
                             break;
                         }
                     }
@@ -1437,7 +905,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
         }
         if (!signal.aborted && !res.writableEnded && !res.destroyed) {
             if (res.headersSent) {
-                res.write(`event: error\ndata: ${JSON.stringify(rpcErrorPayload(failure))}\n\n`);
+                res.write(`event: error\ndata: ${JSON.stringify((0, upstream_errors_1.rpcErrorPayload)(failure))}\n\n`);
             }
             else {
                 const headers = { 'Content-Type': 'application/json' };
@@ -1445,17 +913,17 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                     headers['Retry-After'] = String(Math.max(1, Math.ceil((failure.retryAfter || 1000) / 1000)));
                 }
                 res.writeHead(failure.status, headers);
-                res.write(JSON.stringify(rpcErrorPayload(failure)));
+                res.write(JSON.stringify((0, upstream_errors_1.rpcErrorPayload)(failure)));
             }
             res.end();
         }
     }
     catch {
         if (!signal.aborted && !res.writableEnded && !res.destroyed) {
-            const fallbackErr = new UpstreamError('Model request failed.', 502);
+            const fallbackErr = new upstream_errors_1.UpstreamError('Model request failed.', 502);
             if (!res.headersSent)
                 res.writeHead(502, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify(rpcErrorPayload(fallbackErr)));
+            res.end(JSON.stringify((0, upstream_errors_1.rpcErrorPayload)(fallbackErr)));
         }
     }
     finally {

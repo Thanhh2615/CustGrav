@@ -16,6 +16,8 @@ import * as shared from '../src/engine/shared';
 import * as modelCache from '../src/engine/model-cache';
 import * as modelCatalog from '../src/engine/model-catalog';
 import * as protobufCodec from '../src/engine/protobuf-codec';
+import * as httpHelpers from '../src/engine/http-helpers';
+import * as fileResolver from '../src/engine/file-resolver';
 import * as catalogInjector from '../src/engine/catalog-injector';
 import * as googleForwarder from '../src/engine/google-forwarder';
 import * as modelIdentity from '../src/catalog/model-identity';
@@ -80,6 +82,8 @@ async function fixture(models: CustomModel[]) {
     './model-cache': modelCache,
     './model-catalog': modelCatalog,
     './protobuf-codec': protobufCodec,
+  './http-helpers': httpHelpers,
+  './file-resolver': fileResolver,
     './catalog-injector': catalogInjector,
     './google-forwarder': googleForwarder,
     './subagent-routing': subagentRoutingModule,

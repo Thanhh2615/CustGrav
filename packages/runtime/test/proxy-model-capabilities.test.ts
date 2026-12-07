@@ -21,6 +21,8 @@ import { validateCustomModel } from '../src/vault/schema-validator';
 import * as modelCache from '../src/engine/model-cache';
 import * as modelCatalog from '../src/engine/model-catalog';
 import * as protobufCodec from '../src/engine/protobuf-codec';
+import * as httpHelpers from '../src/engine/http-helpers';
+import * as fileResolver from '../src/engine/file-resolver';
 import * as catalogInjector from '../src/engine/catalog-injector';
 import * as googleForwarder from '../src/engine/google-forwarder';
 import { runCustomModelRequest } from '../src/engine/request-executor';
@@ -311,6 +313,8 @@ function requestModels(
     './model-cache': modelCache,
     './model-catalog': modelCatalog,
     './protobuf-codec': protobufCodec,
+  './http-helpers': httpHelpers,
+  './file-resolver': fileResolver,
     './catalog-injector': catalogInjector,
     './google-forwarder': googleForwarder,
     './subagent-routing': subagentRoutingModule,

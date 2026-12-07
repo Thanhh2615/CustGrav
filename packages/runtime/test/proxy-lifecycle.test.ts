@@ -4,6 +4,8 @@ import * as subagentRoutingModule from '../src/engine/subagent-routing';
 import * as subagentModels from '../src/engine/subagent-models';
 import * as nativeSubagentResponse from '../src/engine/native-subagent-response';
 import * as protobufCodec from '../src/engine/protobuf-codec';
+import * as httpHelpers from '../src/engine/http-helpers';
+import * as fileResolver from '../src/engine/file-resolver';
 import * as catalogInjector from '../src/engine/catalog-injector';
 import * as googleForwarder from '../src/engine/google-forwarder';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -99,6 +101,8 @@ function fixture(fixed = true) {
     './model-cache': {},
     './model-catalog': {},
     './protobuf-codec': protobufCodec,
+  './http-helpers': httpHelpers,
+  './file-resolver': fileResolver,
     './catalog-injector': catalogInjector,
     './google-forwarder': googleForwarder,
     './subagent-routing': subagentRoutingModule,

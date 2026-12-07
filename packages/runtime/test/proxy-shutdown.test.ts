@@ -11,6 +11,8 @@ import type { ProxyStartOptions } from '../src/engine/server';
 import * as loopbackSecurity from '../src/engine/loopback-security';
 import * as listener from '../src/engine/listen';
 import * as protobufCodec from '../src/engine/protobuf-codec';
+import * as httpHelpers from '../src/engine/http-helpers';
+import * as fileResolver from '../src/engine/file-resolver';
 import * as catalogInjector from '../src/engine/catalog-injector';
 import * as googleForwarder from '../src/engine/google-forwarder';
 
@@ -30,6 +32,8 @@ const dependencies: Record<string, unknown> = {
   './cloud-code-routing': {},
   './model-catalog': {},
   './protobuf-codec': protobufCodec,
+  './http-helpers': httpHelpers,
+  './file-resolver': fileResolver,
   './catalog-injector': catalogInjector,
   './google-forwarder': googleForwarder,
   '../catalog/model-identity': {},
