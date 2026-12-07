@@ -10,8 +10,8 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createTelemetryServer, parseTelemetryOptions } from '../../scripts/telemetry-mcp.mjs';
 import { CircuitBreaker } from '../proxy/circuitBreaker';
 import { clearDiagnostics, getDiagnostics, recordRequest } from '../diagnostics';
-import { createModelManager } from '../modelManagement';
-import { createModelActions } from '../modelActions';
+import { createModelManager } from '../catalog/model-management';
+import { createModelActions } from '../catalog/model-actions';
 import { getProxyMetrics, resetCircuitBreakers, runCustomModelRequest } from '../proxy/customRequest';
 import type { CustomModel } from '../proxy';
 

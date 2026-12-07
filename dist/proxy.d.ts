@@ -20,7 +20,7 @@ export interface CustomModel {
     maxRetries?: number;
     enabled?: boolean;
     nativeRoles?: import('./proxy/modelCatalog').NativeModelRole[];
-    apiFormat?: import('./providers').ApiFormat;
+    apiFormat?: import('./catalog/providers').ApiFormat;
     fallbackModels?: string[];
     reasoningEffort?: ReasoningEffort;
     defaultReasoningEffort?: ReasoningEffort;
@@ -46,10 +46,10 @@ export interface CustomModel {
     anthropicBetas?: string[];
     anthropicCacheTtl?: '5m' | '1h';
     googleProject?: string;
-    googleAccounts?: import('./googleAccounts').GoogleAccount[];
-    googlePool?: import('./googleAccounts').GooglePoolOptions;
+    googleAccounts?: import('./fleet/google-accounts').GoogleAccount[];
+    googlePool?: import('./fleet/google-accounts').GooglePoolOptions;
     encryptedGoogleAccounts?: boolean;
-    pricing?: import('./modelCatalogManifest').CustomModelPricing;
+    pricing?: import('./catalog/catalog-manifest').CustomModelPricing;
 }
 interface GeminiRequestBody {
     [key: string]: unknown;

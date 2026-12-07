@@ -3,15 +3,15 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { validateCustomModel } from '../schemaValidator';
-import { createModelManager } from '../modelManagement';
-import { createModelActions } from '../modelActions';
-import { ModelStore, syncCustomModelCatalogFromDisk } from '../modelStore';
+import { validateCustomModel } from '../vault/schema-validator';
+import { createModelManager } from '../catalog/model-management';
+import { createModelActions } from '../catalog/model-actions';
+import { ModelStore, syncCustomModelCatalogFromDisk } from '../vault/model-store';
 import {
   CUSTOM_MODEL_CATALOG_FILENAME,
   deriveBillingScope,
   writeCustomModelCatalog,
-} from '../modelCatalogManifest';
+} from '../catalog/catalog-manifest';
 
 vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 

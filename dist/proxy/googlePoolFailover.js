@@ -38,8 +38,8 @@ exports.isGoogleQuotaFailure = isGoogleQuotaFailure;
 exports.attemptGooglePoolFailover = attemptGooglePoolFailover;
 const http = __importStar(require("node:http"));
 const https = __importStar(require("node:https"));
-const googleAccounts_1 = require("../googleAccounts");
-const googlePoolPolicy_1 = require("../googlePoolPolicy");
+const google_accounts_1 = require("../fleet/google-accounts");
+const google_pool_policy_1 = require("../fleet/google-pool-policy");
 const nativeSubagentResponse_1 = require("./nativeSubagentResponse");
 const ERROR_LIMIT = 64 * 1024;
 function parsedRequest(body) {
@@ -112,7 +112,7 @@ async function attemptGooglePoolFailover(req, res, reqBody, errorRes, errorBody,
                 failingAccountsById.set(account.id, account);
             }
         }
-        const leasedIds = new Set((0, googleAccounts_1.resolveGoogleAccountIdsByToken)(originalToken));
+        const leasedIds = new Set((0, google_accounts_1.resolveGoogleAccountIdsByToken)(originalToken));
         if (leasedIds.size > 0) {
             for (const account of pool.googleAccounts) {
                 if (leasedIds.has(account.id)) {
@@ -127,12 +127,12 @@ async function attemptGooglePoolFailover(req, res, reqBody, errorRes, errorBody,
             failingAccountsById.set(projectMatches[0].id, projectMatches[0]);
         }
     }
-    const decision = (0, googlePoolPolicy_1.classifyGoogleRateLimit)(errorBody, errorRes.headers['retry-after']);
+    const decision = (0, google_pool_policy_1.classifyGoogleRateLimit)(errorBody, errorRes.headers['retry-after']);
     for (const failingAccount of failingAccountsById.values()) {
         const effectiveProject = trimmedBodyProject && failingAccount.project?.trim() === trimmedBodyProject
             ? failingAccount.project
             : trimmedBodyProject || undefined;
-        (0, googleAccounts_1.recordGoogleAccountFailure)({
+        (0, google_accounts_1.recordGoogleAccountFailure)({
             ...failingAccount,
             project: effectiveProject,
             cloudCodeEndpoint: undefined,
@@ -170,7 +170,7 @@ async function attemptGooglePoolFailover(req, res, reqBody, errorRes, errorBody,
                     };
                     abandonAcquire = cancelAcquire;
                     controller.signal.addEventListener('abort', cancelAcquire, { once: true });
-                    void (0, googleAccounts_1.acquireGoogleAccount)(pool.name, candidates, pool.googlePool, identity, upstreamModel, pool.apiUrl || cloudCodeOrigin).then((value) => {
+                    void (0, google_accounts_1.acquireGoogleAccount)(pool.name, candidates, pool.googlePool, identity, upstreamModel, pool.apiUrl || cloudCodeOrigin).then((value) => {
                         controller.signal.removeEventListener('abort', cancelAcquire);
                         if (abandoned || unavailable() || controller.signal.aborted) {
                             value.release({ cancelled: true });
@@ -200,7 +200,7 @@ async function attemptGooglePoolFailover(req, res, reqBody, errorRes, errorBody,
             let retryBody;
             let headers;
             try {
-                const origin = (0, googleAccounts_1.googleAccountEndpoint)(lease.account, pool.apiUrl || cloudCodeOrigin);
+                const origin = (0, google_accounts_1.googleAccountEndpoint)(lease.account, pool.apiUrl || cloudCodeOrigin);
                 target = new URL(req.url || '', origin);
                 if (target.origin !== new URL(origin).origin ||
                     !/^\/v1internal:(?:streamGenerateContent|generateContent)$/.test(target.pathname))
@@ -291,7 +291,7 @@ async function attemptGooglePoolFailover(req, res, reqBody, errorRes, errorBody,
                                     return;
                                 const text = Buffer.concat(chunks).toString('utf8');
                                 const limited = isGoogleQuotaFailure(status, text);
-                                const limit = limited ? (0, googlePoolPolicy_1.classifyGoogleRateLimit)(text, upstream.headers['retry-after']) : undefined;
+                                const limit = limited ? (0, google_pool_policy_1.classifyGoogleRateLimit)(text, upstream.headers['retry-after']) : undefined;
                                 if (status === 400 && !limited) {
                                     res.writeHead(status, options.forwardingHeaders(upstream.headers));
                                     res.end(Buffer.concat(chunks));

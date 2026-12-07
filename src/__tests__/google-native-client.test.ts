@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { GOOGLE_NATIVE_SCOPES, resolveGoogleNativeClient } from '../googleNativeClient';
+import { GOOGLE_NATIVE_SCOPES, resolveGoogleNativeClient } from '../fleet/google-native-client';
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof fs>();

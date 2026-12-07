@@ -196,7 +196,7 @@ export async function runWorkersAiCli(args, dependencies = {}) {
   const runner =
     dependencies.setup ||
     createRequire(import.meta.url)(
-      path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist/workersAiSetup.js'),
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist/catalog/workers-ai-setup.js'),
     ).setupWorkersAi;
   const selection =
     wizard && !options.selected && !options.rotate

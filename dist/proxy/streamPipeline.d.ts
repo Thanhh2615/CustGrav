@@ -2,9 +2,9 @@
 import type * as http from 'http';
 import { type Readable } from 'stream';
 import type { CustomModel } from '../proxy';
-import type { ApiFormat } from '../providers';
-import type { GoogleAccountLease } from '../googleAccounts';
-import type { GoogleRateLimitDecision } from '../googlePoolPolicy';
+import type { ApiFormat } from '../catalog/providers';
+import type { GoogleAccountLease } from '../fleet/google-accounts';
+import type { GoogleRateLimitDecision } from '../fleet/google-pool-policy';
 import type { ToolSchemas } from './translators/utils';
 import type { ArtifactContext } from './artifactMetadata';
 import { type SubagentRoutingContext } from './subagentRouting';

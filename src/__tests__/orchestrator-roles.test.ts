@@ -12,9 +12,9 @@ import * as protobufCodec from '../proxy/protobufCodec';
 import * as catalogInjector from '../proxy/catalogInjector';
 import * as googleForwarder from '../proxy/googleForwarder';
 import * as modelCache from '../proxy/modelCache';
-import * as modelIdentity from '../modelIdentity';
-import { validateCustomModel } from '../schemaValidator';
-import { ModelStore, writeJsonAtomic } from '../modelStore';
+import * as modelIdentity from '../catalog/model-identity';
+import { validateCustomModel } from '../vault/schema-validator';
+import { ModelStore, writeJsonAtomic } from '../vault/model-store';
 import { listenProxy } from '../proxy/listen';
 import { CloudCodeRouting } from '../proxy/cloudCodeRouting';
 import * as customRequest from '../proxy/customRequest';
@@ -101,7 +101,7 @@ async function proxyFixture(
     './proxy/protobufCodec': protobufCodec,
     './proxy/catalogInjector': catalogInjector,
     './proxy/googleForwarder': googleForwarder,
-    './modelIdentity': modelIdentity,
+    './catalog/model-identity': modelIdentity,
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,
     './proxy/googlePoolFailover': googlePoolFailover,
@@ -114,9 +114,9 @@ async function proxyFixture(
       },
     },
     './proxy/customRequest': customRequest,
-    './modelStore': { readModelConfig: () => models, writeJsonAtomic },
-    './schemaValidator': { validateCustomModel },
-    './cryptoStore': {
+    './vault/model-store': { readModelConfig: () => models, writeJsonAtomic },
+    './vault/schema-validator': { validateCustomModel },
+    './vault/crypto-store': {
       isEncryptionAvailable: () => false,
       encryptModels: (items: unknown) => JSON.parse(JSON.stringify(items)),
       protectStoredSecret: (value: string) => value,

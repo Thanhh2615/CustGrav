@@ -1,5 +1,5 @@
 import type { CustomModel } from '../proxy';
-import type { ApiFormat } from '../providers';
+import type { ApiFormat } from '../catalog/providers';
 import {
   hasNoThinkPrefix,
   isAdaptiveAnthropicModelName,

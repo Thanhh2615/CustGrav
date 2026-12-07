@@ -7,8 +7,8 @@ import {
   recordGoogleAccountFailure,
   resolveGoogleAccountIdsByToken,
   type GoogleAccountLease,
-} from '../googleAccounts';
-import { classifyGoogleRateLimit } from '../googlePoolPolicy';
+} from '../fleet/google-accounts';
+import { classifyGoogleRateLimit } from '../fleet/google-pool-policy';
 import { forwardNativeGeneration, type NativeSubagentRouting } from './nativeSubagentResponse';
 
 const ERROR_LIMIT = 64 * 1024;

@@ -4,17 +4,17 @@ import * as https from 'node:https';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createModelManager } from '../modelManagement';
-import { loginGoogleAccount } from '../googleOAuth';
-import { GOOGLE_NATIVE_SCOPES } from '../googleNativeClient';
-import * as cryptoStore from '../cryptoStore';
+import { createModelManager } from '../catalog/model-management';
+import { loginGoogleAccount } from '../fleet/google-oauth';
+import { GOOGLE_NATIVE_SCOPES } from '../fleet/google-native-client';
+import * as cryptoStore from '../vault/crypto-store';
 import {
   configureGoogleAccountPersistence,
   GOOGLE_CLOUD_CODE_USER_AGENT,
   googleAccountEndpoint,
   resetGoogleAccountState,
   type GoogleAccount,
-} from '../googleAccounts';
+} from '../fleet/google-accounts';
 import { runCustomModelRequest, stopCustomRequests } from '../proxy/customRequest';
 import { stopCleanupInterval } from '../proxy/shared';
 import type { CustomModel } from '../proxy';

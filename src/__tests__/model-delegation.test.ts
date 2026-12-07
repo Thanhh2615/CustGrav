@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { CustomModel } from '../proxy';
-import { createModelDelegation } from '../modelDelegation';
+import { createModelDelegation } from '../catalog/model-delegation';
 import { stopCustomRequests } from '../proxy/customRequest';
 import { stopCleanupInterval } from '../proxy/shared';
 

@@ -7,8 +7,8 @@ import { catalogModelSlug, legacyModelSlug, localModelSlug } from '../proxy/mode
 import { resolveConfiguredSubagentModel } from '../proxy/subagentModels';
 import { SubagentRoutingBridge } from '../proxy/subagentRouting';
 import type { GeminiBody } from '../proxy/requestOptions';
-import { validateCustomModel } from '../schemaValidator';
-import { ModelStore, isMaskedSecret } from '../modelStore';
+import { validateCustomModel } from '../vault/schema-validator';
+import { ModelStore, isMaskedSecret } from '../vault/model-store';
 
 vi.setConfig({ testTimeout: 20000 });
 const TRIALS = 180;

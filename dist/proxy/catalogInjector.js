@@ -34,7 +34,7 @@ function resolveFormatForCatalog(model, resolveApiFormatFn) {
     }
     try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
-        const providers = require('../providers');
+        const providers = require('../catalog/providers');
         if (typeof providers?.resolveApiFormat === 'function') {
             return providers.resolveApiFormat(model.provider, model.apiFormat);
         }

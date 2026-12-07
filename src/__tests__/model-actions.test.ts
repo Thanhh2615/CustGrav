@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createModelManager } from '../modelManagement';
-import { createModelActions } from '../modelActions';
-import { allocateModelIdentities, EXTENDED_NATIVE_MODEL_CAPACITY, NATIVE_MODEL_CAPACITY } from '../modelIdentity';
-import type { ModelEntry } from '../modelStore';
+import { createModelManager } from '../catalog/model-management';
+import { createModelActions } from '../catalog/model-actions';
+import { allocateModelIdentities, EXTENDED_NATIVE_MODEL_CAPACITY, NATIVE_MODEL_CAPACITY } from '../catalog/model-identity';
+import type { ModelEntry } from '../vault/model-store';
 import { fallbackModelDisplayName } from '../proxy/modelCatalog';
 
 const directories: string[] = [];

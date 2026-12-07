@@ -2,16 +2,16 @@ import * as http from 'http';
 import * as https from 'https';
 import { createHash, randomUUID } from 'crypto';
 import type { CustomModel } from '../proxy';
-import { describeOpencodeAccessError, isOpencodeEndpoint, resolveApiFormat, type ApiFormat } from '../providers';
+import { describeOpencodeAccessError, isOpencodeEndpoint, resolveApiFormat, type ApiFormat } from '../catalog/providers';
 import {
   acquireGoogleAccount,
   googleAccountEndpoint,
   GoogleAccountError,
   GoogleAccountLease,
   GOOGLE_CLOUD_CODE_USER_AGENT,
-} from '../googleAccounts';
-import { classifyGoogleRateLimit, type GoogleRateLimitDecision } from '../googlePoolPolicy';
-import { describeGoogleAccessError } from '../googleAccessErrors';
+} from '../fleet/google-accounts';
+import { classifyGoogleRateLimit, type GoogleRateLimitDecision } from '../fleet/google-pool-policy';
+import { describeGoogleAccessError } from '../fleet/google-access-errors';
 import { beginDiagnosticRequest } from '../diagnostics';
 import * as registry from './registry';
 import { CircuitBreaker, type CircuitPermit } from './circuitBreaker';

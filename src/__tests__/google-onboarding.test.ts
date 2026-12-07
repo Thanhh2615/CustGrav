@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as http from 'node:http';
-import type { GoogleAccount } from '../googleAccounts';
+import type { GoogleAccount } from '../fleet/google-accounts';
 import {
   GOOGLE_CLOUD_CODE_DAILY,
   GOOGLE_CLOUD_CODE_PRODUCTION,
   prepareGoogleAccount,
   type GooglePreparationDependencies,
-} from '../googleOnboarding';
+} from '../fleet/google-onboarding';
 
 const servers: http.Server[] = [];
 afterEach(async () => {

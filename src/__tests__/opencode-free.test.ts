@@ -2,7 +2,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import * as http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import type { CustomModel } from '../proxy';
-import { getProvider, isOpencodeEndpoint, OPENCODE_USER_AGENT } from '../providers';
+import { getProvider, isOpencodeEndpoint, OPENCODE_USER_AGENT } from '../catalog/providers';
 import { getProviderHeaders } from '../proxy/registry';
 import { runCustomModelRequest, stopCustomRequests } from '../proxy/customRequest';
 import { stopCleanupInterval } from '../proxy/shared';

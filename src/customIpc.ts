@@ -1,9 +1,9 @@
 /** Addon-owned channels only; vendor desktop APIs are left intact. */
 import { app, ipcMain, shell } from 'electron';
 import * as path from 'node:path';
-import * as cryptoStore from './cryptoStore';
-import { createModelManager } from './modelManagement';
-import { createModelActions } from './modelActions';
+import * as cryptoStore from './vault/crypto-store';
+import { createModelManager } from './catalog/model-management';
+import { createModelActions } from './catalog/model-actions';
 
 export function isAllowedIpcSender(event: { senderFrame?: { url?: string } | null } | null | undefined): boolean {
   const rawUrl = event?.senderFrame?.url;

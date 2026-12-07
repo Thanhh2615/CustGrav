@@ -1,5 +1,5 @@
 import * as anthropic from './translators/anthropic';
-import { ApiFormat } from '../providers';
+import { ApiFormat } from '../catalog/providers';
 import type { ToolSchemas } from './translators/utils';
 import { type ArtifactContext } from './artifactMetadata';
 export type { AnthropicCacheTtl, TranslateRequestOptions } from './translators/anthropic';

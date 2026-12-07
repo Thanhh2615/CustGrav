@@ -15,10 +15,10 @@ import * as modelCatalog from '../proxy/modelCatalog';
 import * as protobufCodec from '../proxy/protobufCodec';
 import * as catalogInjector from '../proxy/catalogInjector';
 import * as googleForwarder from '../proxy/googleForwarder';
-import * as modelIdentity from '../modelIdentity';
+import * as modelIdentity from '../catalog/model-identity';
 import * as customRequest from '../proxy/customRequest';
 import * as requestOptions from '../proxy/requestOptions';
-import * as providers from '../providers';
+import * as providers from '../catalog/providers';
 import { subagentRouting } from '../proxy/subagentRouting';
 import * as subagentRoutingModule from '../proxy/subagentRouting';
 import * as subagentModels from '../proxy/subagentModels';
@@ -27,9 +27,9 @@ import * as nativeSubagentResponse from '../proxy/nativeSubagentResponse';
 import { CloudCodeRouting } from '../proxy/cloudCodeRouting';
 import * as loopbackSecurity from '../proxy/loopbackSecurity';
 import * as listenModule from '../proxy/listen';
-import * as modelStore from '../modelStore';
-import * as schemaValidator from '../schemaValidator';
-import * as cryptoStore from '../cryptoStore';
+import * as modelStore from '../vault/model-store';
+import * as schemaValidator from '../vault/schema-validator';
+import * as cryptoStore from '../vault/crypto-store';
 
 const mockElectronRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-proxy-unit-'));
 
@@ -289,10 +289,10 @@ function loadRealProxy(httpsOverride?: { request: typeof http.request }): Loaded
     './proxy/protobufCodec': protobufCodec,
     './proxy/catalogInjector': catalogInjector,
     './proxy/googleForwarder': googleForwarder,
-    './modelIdentity': modelIdentity,
+    './catalog/model-identity': modelIdentity,
     './proxy/customRequest': customRequest,
     './proxy/requestOptions': requestOptions,
-    './providers': providers,
+    './catalog/providers': providers,
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,
     './proxy/googlePoolFailover': googlePoolFailover,
@@ -300,9 +300,9 @@ function loadRealProxy(httpsOverride?: { request: typeof http.request }): Loaded
     './proxy/cloudCodeRouting': { CloudCodeRouting },
     './proxy/loopbackSecurity': loopbackSecurity,
     './proxy/listen': listenModule,
-    './modelStore': modelStore,
-    './schemaValidator': schemaValidator,
-    './cryptoStore': cryptoStore,
+    './vault/model-store': modelStore,
+    './vault/schema-validator': schemaValidator,
+    './vault/crypto-store': cryptoStore,
   };
   const mod = { exports: {} as LoadedProxy };
   runInNewContext(compiledProxy, {

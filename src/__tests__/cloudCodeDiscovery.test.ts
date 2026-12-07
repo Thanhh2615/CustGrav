@@ -4,7 +4,7 @@ import * as https from 'node:https';
 import { gzipSync } from 'node:zlib';
 import { fetchCloudCodeTier } from '../proxy/cloudCodeRouting';
 import { buildCloudCodeCatalog } from '../proxy/catalogInjector';
-import type { ModelIdentity } from '../modelIdentity';
+import type { ModelIdentity } from '../catalog/model-identity';
 import { catalogModelSlug, mergeCloudCodeCatalog, type CatalogEntry } from '../proxy/modelCatalog';
 import type { CustomModel } from '../proxy';
 

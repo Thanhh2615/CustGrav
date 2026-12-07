@@ -17,7 +17,7 @@ import * as modelCatalog from '../proxy/modelCatalog';
 import * as protobufCodec from '../proxy/protobufCodec';
 import * as catalogInjector from '../proxy/catalogInjector';
 import * as googleForwarder from '../proxy/googleForwarder';
-import * as modelIdentity from '../modelIdentity';
+import * as modelIdentity from '../catalog/model-identity';
 import * as customRequest from '../proxy/customRequest';
 import type { ProxyStartOptions } from '../proxy';
 import { clearOfficialQuota, getOfficialQuota, recordOfficialQuota } from '../proxy/shared';
@@ -110,7 +110,7 @@ async function fixture(
     './proxy/protobufCodec': protobufCodec,
     './proxy/catalogInjector': catalogInjector,
     './proxy/googleForwarder': googleForwarder,
-    './modelIdentity': modelIdentity,
+    './catalog/model-identity': modelIdentity,
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,
     './proxy/googlePoolFailover': googlePoolFailover,
@@ -123,9 +123,9 @@ async function fixture(
       },
     },
     './proxy/customRequest': customRequest,
-    './modelStore': { readModelConfig: () => models },
-    './schemaValidator': { validateCustomModel: () => ({ valid: true }) },
-    './cryptoStore': {
+    './vault/model-store': { readModelConfig: () => models },
+    './vault/schema-validator': { validateCustomModel: () => ({ valid: true }) },
+    './vault/crypto-store': {
       isEncryptionAvailable: () => false,
       decryptModels: (models: unknown) => JSON.parse(JSON.stringify(models)),
       decryptString: (value: string) => value,

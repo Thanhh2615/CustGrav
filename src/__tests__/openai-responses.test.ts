@@ -15,8 +15,8 @@ import { getProviderUrl, getTranslator } from '../proxy/registry';
 import { extractOpenAIResponsesUsageMetadata, createStreamTelemetry } from '@custgrav/kernel';
 import { applyRequestOptions } from '../proxy/requestOptions';
 import { ReasoningReplayCache } from '../proxy/reasoningReplay';
-import { getProvider, PROVIDERS, resolveApiFormat } from '../providers';
-import { validateCustomModel } from '../schemaValidator';
+import { getProvider, PROVIDERS, resolveApiFormat } from '../catalog/providers';
+import { validateCustomModel } from '../vault/schema-validator';
 import { runCustomModelRequest, stopCustomRequests } from '../proxy/customRequest';
 import { stopCleanupInterval } from '../proxy/shared';
 

@@ -47,10 +47,10 @@ exports.runCustomModelRequest = runCustomModelRequest;
 const http = __importStar(require("http"));
 const https = __importStar(require("https"));
 const crypto_1 = require("crypto");
-const providers_1 = require("../providers");
-const googleAccounts_1 = require("../googleAccounts");
-const googlePoolPolicy_1 = require("../googlePoolPolicy");
-const googleAccessErrors_1 = require("../googleAccessErrors");
+const providers_1 = require("../catalog/providers");
+const google_accounts_1 = require("../fleet/google-accounts");
+const google_pool_policy_1 = require("../fleet/google-pool-policy");
+const google_access_errors_1 = require("../fleet/google-access-errors");
 const diagnostics_1 = require("../diagnostics");
 const registry = __importStar(require("./registry"));
 const circuitBreaker_1 = require("./circuitBreaker");
@@ -382,7 +382,7 @@ function asUpstreamError(error) {
     if (error instanceof toolValidation_1.ToolArgumentValidationError) {
         return new UpstreamError(error.message, error.status, error.retryable, error.retryAfter, error.mayFallback);
     }
-    if (error instanceof googleAccounts_1.GoogleAccountError)
+    if (error instanceof google_accounts_1.GoogleAccountError)
         return new UpstreamError(error.message, error.status, false);
     return error instanceof UpstreamError ? error : new UpstreamError('Upstream connection failed.');
 }
@@ -569,7 +569,7 @@ function classifyUpstreamFailure(rawStatus, bodyOrObj, options) {
     if (options.cloudCode) {
         const message = options.decision && status === 403
             ? 'Google Cloud Code reported a rate or quota limit (HTTP 403). Respect the provider retry/reset delay; signing in again does not increase quota.'
-            : (0, googleAccessErrors_1.describeGoogleAccessError)(status).message;
+            : (0, google_access_errors_1.describeGoogleAccessError)(status).message;
         return new UpstreamError(`${message}${hint}`, status, !!options.decision || status === 408 || status === 429 || status >= 500, options.retryAfterMs, status !== 400 && status !== 422, options.decision);
     }
     if (options.opencode && [401, 403].includes(status)) {
@@ -962,7 +962,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             const identity = nonBlankString(originalBody.sessionId) ??
                                 nonBlankString(originalBody.conversationId) ??
                                 getLabelCascadeId(originalBody);
-                            accountLease = await (0, googleAccounts_1.acquireGoogleAccount)(model.name, model.googleAccounts || [], model.googlePool, identity, externalName.replace(/^models\//, ''), model.apiUrl);
+                            accountLease = await (0, google_accounts_1.acquireGoogleAccount)(model.name, model.googleAccounts || [], model.googlePool, identity, externalName.replace(/^models\//, ''), model.apiUrl);
                             if (signal.aborted)
                                 break;
                         }
@@ -1071,13 +1071,13 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                     typeof headers['anthropic-beta'] === 'string' &&
                                     headers['anthropic-beta'].length > 0;
                             if (accountLease) {
-                                url = new URL((0, googleAccounts_1.googleAccountEndpoint)(accountLease.account, model.apiUrl));
+                                url = new URL((0, google_accounts_1.googleAccountEndpoint)(accountLease.account, model.apiUrl));
                                 if (accountLease.account.authMode === 'antigravity' && !accountLease.account.project)
                                     throw new Error('Prepare this Antigravity account in the model manager before generating a response');
                                 url.pathname = `/v1internal:${isStream ? 'streamGenerateContent' : 'generateContent'}`;
                                 url.search = isStream ? '?alt=sse' : '';
                                 headers.Authorization = `Bearer ${accountLease.account.accessToken}`;
-                                headers['User-Agent'] = googleAccounts_1.GOOGLE_CLOUD_CODE_USER_AGENT;
+                                headers['User-Agent'] = google_accounts_1.GOOGLE_CLOUD_CODE_USER_AGENT;
                                 const project = accountLease.account.project || model.googleProject;
                                 payload = { model: externalName, ...(project ? { project } : {}), request: payload };
                             }
@@ -1245,7 +1245,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 }
                             }
                             const decision = cloudCode && (0, googlePoolFailover_1.isGoogleQuotaFailure)(status, errorBody)
-                                ? (0, googlePoolPolicy_1.classifyGoogleRateLimit)(errorBody, upstream.headers['retry-after'])
+                                ? (0, google_pool_policy_1.classifyGoogleRateLimit)(errorBody, upstream.headers['retry-after'])
                                 : undefined;
                             const retryAfter = resolveUpstreamRetryAfterMs(status, upstream.headers['retry-after'], errorBody, decision);
                             upstream.destroy();

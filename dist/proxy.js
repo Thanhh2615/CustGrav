@@ -89,7 +89,7 @@ const shared_1 = require("./proxy/shared");
 const modelCache_1 = require("./proxy/modelCache");
 const cloudCodeRouting_1 = require("./proxy/cloudCodeRouting");
 const modelCatalog_1 = require("./proxy/modelCatalog");
-const modelIdentity_1 = require("./modelIdentity");
+const model_identity_1 = require("./catalog/model-identity");
 const protobufCodec_1 = require("./proxy/protobufCodec");
 Object.defineProperty(exports, "encodeProtoBuf", { enumerable: true, get: function () { return protobufCodec_1.encodeProtoBuf; } });
 Object.defineProperty(exports, "encodeVarint", { enumerable: true, get: function () { return protobufCodec_1.encodeVarint; } });
@@ -102,7 +102,7 @@ Object.defineProperty(exports, "resolveModelProviderForCatalog", { enumerable: t
 const googleForwarder_1 = require("./proxy/googleForwarder");
 // Custom request transport and model storage
 const customRequest_1 = require("./proxy/customRequest");
-const modelStore_1 = require("./modelStore");
+const model_store_1 = require("./vault/model-store");
 const listen_1 = require("./proxy/listen");
 const subagentRouting_1 = require("./proxy/subagentRouting");
 const subagentModels_1 = require("./proxy/subagentModels");
@@ -126,7 +126,7 @@ function currentLanguageServerPort() {
         return undefined;
     }
 }
-const cryptoStore = __importStar(require("./cryptoStore"));
+const cryptoStore = __importStar(require("./vault/crypto-store"));
 class DecompressedResponseLimitError extends Error {
     constructor(limitBytes) {
         super(`Decompressed response exceeded ${limitBytes} byte limit`);
@@ -248,7 +248,7 @@ function getCustomModelsPath() {
 function modelIdentities(models, upstream) {
     try {
         // Include disabled entries so toggling an effort variant cannot reassign another model's identity.
-        const saved = (0, modelStore_1.readModelConfig)(getCustomModelsPath()).filter((model) => typeof model.name === 'string' && model.name);
+        const saved = (0, model_store_1.readModelConfig)(getCustomModelsPath()).filter((model) => typeof model.name === 'string' && model.name);
         const configured = [];
         const seen = new Set();
         for (const model of [...saved, ...models]) {
@@ -258,9 +258,9 @@ function modelIdentities(models, upstream) {
             }
         }
         const dataDir = path.dirname(getCustomModelsPath());
-        const allocated = (0, modelIdentity_1.allocateModelIdentities)(dataDir, configured, upstream);
+        const allocated = (0, model_identity_1.allocateModelIdentities)(dataDir, configured, upstream);
         try {
-            (0, modelStore_1.writeCustomModelCatalog)?.(dataDir, configured, allocated);
+            (0, model_store_1.writeCustomModelCatalog)?.(dataDir, configured, allocated);
         }
         catch {
             // Best-effort catalog manifest sync.
@@ -306,7 +306,7 @@ function isReservedCustomSelector(dataDir, allConfiguredModels, ...selectors) {
             continue;
         if (stripped.startsWith('custom-'))
             return true;
-        if ((0, modelIdentity_1.isOwnedCustomPlaceholder)(dataDir, stripped))
+        if ((0, model_identity_1.isOwnedCustomPlaceholder)(dataDir, stripped))
             return true;
         if (allConfiguredModels.some((m) => m.enabled === false && m.name.replace(/^models\//, '') === stripped)) {
             return true;
@@ -350,7 +350,7 @@ function loadCustomModels(options = {}) {
 }
 function loadCustomModelsUncached(filePath, options = {}, encryptionAvailable = false) {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const { validateCustomModel } = require('./schemaValidator');
+    const { validateCustomModel } = require('./vault/schema-validator');
     const captureFp = () => typeof modelCache_1.captureFileFingerprint === 'function' ? (0, modelCache_1.captureFileFingerprint)(filePath) : undefined;
     if (!fs.existsSync(filePath)) {
         const defaultModels = {
@@ -408,7 +408,7 @@ function loadCustomModelsUncached(filePath, options = {}, encryptionAvailable = 
     let fileMutated = false;
     let writtenFingerprint;
     try {
-        const models = (0, modelStore_1.readModelConfig)(filePath);
+        const models = (0, model_store_1.readModelConfig)(filePath);
         // Auto-migration check. The retired base64 form was saved with the encrypted flags set, so it is
         // looked for whatever those flags say.
         const unprotected = (value) => typeof value === 'string' && value && value !== 'none' && !/^(enc:|fallback:|local-gcm:)/.test(value);
@@ -456,7 +456,7 @@ function loadCustomModelsUncached(filePath, options = {}, encryptionAvailable = 
                 }
             }
             try {
-                (0, modelStore_1.writeJsonAtomic)(filePath, { models: encryptedModels });
+                (0, model_store_1.writeJsonAtomic)(filePath, { models: encryptedModels });
                 fileMutated = true;
                 writtenFingerprint = captureFp();
                 electron_log_1.default.info('[Proxy] Successfully migrated custom_models.json to encrypted format.');
@@ -1414,7 +1414,7 @@ async function startProxy(options = {}) {
         .then((port) => {
         proxyPort = port;
         try {
-            (0, modelStore_1.syncCustomModelCatalogFromDisk)?.(path.dirname(getCustomModelsPath()));
+            (0, model_store_1.syncCustomModelCatalogFromDisk)?.(path.dirname(getCustomModelsPath()));
         }
         catch {
             // Best-effort startup catalog manifest sync.

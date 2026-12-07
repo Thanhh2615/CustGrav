@@ -6,7 +6,7 @@ import * as crypto from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 
-const source = ts.transpileModule(fs.readFileSync(path.resolve('src/cryptoStore.ts'), 'utf8'), {
+const source = ts.transpileModule(fs.readFileSync(path.resolve('src/vault/crypto-store.ts'), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 const directories: string[] = [];

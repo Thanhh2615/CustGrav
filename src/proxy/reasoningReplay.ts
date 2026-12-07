@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { resolveApiFormat } from '../providers';
+import { resolveApiFormat } from '../catalog/providers';
 import type { GeminiBody } from './requestOptions';
 import { isSyntheticThoughtSignature, PLACEHOLDER_THOUGHT_SIGNATURE } from '@custgrav/kernel';
 

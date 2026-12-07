@@ -71,8 +71,8 @@ try {
     return originalLoad.call(this, id, ...args);
   };
   const require = createRequire(import.meta.url);
-  const { createModelManager } = require(path.join(root, 'dist/modelManagement.js'));
-  const codec = require(path.join(root, 'dist/cryptoStore.js'));
+  const { createModelManager } = require(path.join(root, 'dist/catalog/model-management.js'));
+  const codec = require(path.join(root, 'dist/vault/crypto-store.js'));
   const manager = createModelManager(path.join(home, '.gemini', 'antigravity'), codec, async () => {});
   assert.equal((await manager.importGatewayModels({ url: gatewayUrl, token, dashboardUrl: `http://127.0.0.1:${runtime.dashboardPort}` })).count, 1);
   assert.equal(manager.store.list()[0].apiKey, '********');

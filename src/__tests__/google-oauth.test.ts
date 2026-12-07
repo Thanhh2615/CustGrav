@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import * as http from 'node:http';
 import * as https from 'node:https';
-import { loginGoogleAccount, GOOGLE_AUTHORIZATION_URL, GOOGLE_TOKEN_URL, parseGoogleIdToken } from '../googleOAuth';
-import { GOOGLE_NATIVE_SCOPES } from '../googleNativeClient';
+import { loginGoogleAccount, GOOGLE_AUTHORIZATION_URL, GOOGLE_TOKEN_URL, parseGoogleIdToken } from '../fleet/google-oauth';
+import { GOOGLE_NATIVE_SCOPES } from '../fleet/google-native-client';
 
 const clientId = 'unit-test-client.apps.googleusercontent.com';
 const tokenResponse = { access_token: 'test-access', refresh_token: 'test-refresh', expires_in: 120 };

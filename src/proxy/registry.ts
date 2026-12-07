@@ -5,7 +5,7 @@ import * as anthropic from './translators/anthropic';
 import { getGoogleApiUrl, mapGeminiToGoogle, mapGoogleChunkToGemini, mapGoogleToGemini } from '@custgrav/kernel';
 const google = { getGoogleApiUrl, mapGeminiToGoogle, mapGoogleChunkToGemini, mapGoogleToGemini };
 import * as ollama from './translators/ollama';
-import { ApiFormat, isOpencodeEndpoint, OPENCODE_USER_AGENT, resolveApiFormat } from '../providers';
+import { ApiFormat, isOpencodeEndpoint, OPENCODE_USER_AGENT, resolveApiFormat } from '../catalog/providers';
 import type { ToolSchemas } from './translators/utils';
 import { normalizeArtifactCandidate, normalizeArtifactResponse, type ArtifactContext } from './artifactMetadata';
 

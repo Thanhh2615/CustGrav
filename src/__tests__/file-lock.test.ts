@@ -9,7 +9,7 @@ import {
   releaseFileLock,
   renameWithRetrySync,
   unlinkWithRetrySync,
-} from '../fileLock';
+} from '../vault/file-lock';
 
 const directories: string[] = [];
 

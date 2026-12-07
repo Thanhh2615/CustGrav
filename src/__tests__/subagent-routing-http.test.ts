@@ -15,13 +15,13 @@ import * as modelCatalog from '../proxy/modelCatalog';
 import * as protobufCodec from '../proxy/protobufCodec';
 import * as catalogInjector from '../proxy/catalogInjector';
 import * as googleForwarder from '../proxy/googleForwarder';
-import * as modelIdentity from '../modelIdentity';
+import * as modelIdentity from '../catalog/model-identity';
 import * as customRequest from '../proxy/customRequest';
 import * as shared from '../proxy/shared';
 import * as subagentRouting from '../proxy/subagentRouting';
 import * as subagentModels from '../proxy/subagentModels';
 import * as nativeSubagentResponse from '../proxy/nativeSubagentResponse';
-import { validateCustomModel } from '../schemaValidator';
+import { validateCustomModel } from '../vault/schema-validator';
 
 vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
@@ -98,16 +98,16 @@ async function fixture(models: CustomModel[], fallback: string) {
     './proxy/protobufCodec': protobufCodec,
     './proxy/catalogInjector': catalogInjector,
     './proxy/googleForwarder': googleForwarder,
-    './modelIdentity': modelIdentity,
+    './catalog/model-identity': modelIdentity,
     './proxy/cloudCodeRouting': { CloudCodeRouting },
     './proxy/subagentRouting': subagentRouting,
     './proxy/subagentModels': subagentModels,
     './proxy/googlePoolFailover': googlePoolFailover,
     './proxy/nativeSubagentResponse': nativeSubagentResponse,
     './proxy/customRequest': customRequest,
-    './modelStore': { readModelConfig: () => models.map((model) => ({ ...model })) },
-    './schemaValidator': { validateCustomModel },
-    './cryptoStore': {
+    './vault/model-store': { readModelConfig: () => models.map((model) => ({ ...model })) },
+    './vault/schema-validator': { validateCustomModel },
+    './vault/crypto-store': {
       isEncryptionAvailable: () => false,
       decryptModels: (values: CustomModel[]) => values,
       removePlaintextBackup: () => false,
@@ -1182,16 +1182,16 @@ describe('built-in parent to custom subagent through native Google HTTP forwardi
       './proxy/protobufCodec': protobufCodec,
       './proxy/catalogInjector': catalogInjector,
       './proxy/googleForwarder': googleForwarder,
-      './modelIdentity': modelIdentity,
+      './catalog/model-identity': modelIdentity,
       './proxy/cloudCodeRouting': { CloudCodeRouting },
       './proxy/subagentRouting': subagentRouting,
       './proxy/subagentModels': subagentModels,
       './proxy/googlePoolFailover': googlePoolFailover,
       './proxy/nativeSubagentResponse': nativeSubagentResponse,
       './proxy/customRequest': customRequest,
-      './modelStore': { readModelConfig: () => modelsSnapshot.map((entry) => ({ ...entry })) },
-      './schemaValidator': { validateCustomModel },
-      './cryptoStore': {
+      './vault/model-store': { readModelConfig: () => modelsSnapshot.map((entry) => ({ ...entry })) },
+      './vault/schema-validator': { validateCustomModel },
+      './vault/crypto-store': {
         isEncryptionAvailable: () => false,
         decryptModels: (values: CustomModel[]) => values,
         removePlaintextBackup: () => false,

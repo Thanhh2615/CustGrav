@@ -18,10 +18,10 @@ import * as modelCatalog from '../proxy/modelCatalog';
 import * as protobufCodec from '../proxy/protobufCodec';
 import * as catalogInjector from '../proxy/catalogInjector';
 import * as googleForwarder from '../proxy/googleForwarder';
-import * as modelIdentity from '../modelIdentity';
+import * as modelIdentity from '../catalog/model-identity';
 import * as customRequest from '../proxy/customRequest';
-import * as modelStore from '../modelStore';
-import * as schemaValidator from '../schemaValidator';
+import * as modelStore from '../vault/model-store';
+import * as schemaValidator from '../vault/schema-validator';
 import { listenProxy } from '../proxy/listen';
 
 vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
@@ -87,11 +87,11 @@ async function fixture(models: CustomModel[]) {
     './proxy/googlePoolFailover': googlePoolFailover,
     './proxy/nativeSubagentResponse': nativeSubagentResponse,
     './proxy/cloudCodeRouting': {},
-    './modelIdentity': modelIdentity,
+    './catalog/model-identity': modelIdentity,
     './proxy/customRequest': customRequest,
-    './modelStore': modelStore,
-    './schemaValidator': schemaValidator,
-    './cryptoStore': {
+    './vault/model-store': modelStore,
+    './vault/schema-validator': schemaValidator,
+    './vault/crypto-store': {
       isEncryptionAvailable: () => false,
       decryptModels: (value: unknown) => value,
       removePlaintextBackup: () => false,

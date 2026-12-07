@@ -29,7 +29,7 @@ export interface CustomModel {
   maxRetries?: number;
   enabled?: boolean;
   nativeRoles?: import('./proxy/modelCatalog').NativeModelRole[];
-  apiFormat?: import('./providers').ApiFormat;
+  apiFormat?: import('./catalog/providers').ApiFormat;
   fallbackModels?: string[];
   reasoningEffort?: ReasoningEffort;
   defaultReasoningEffort?: ReasoningEffort;
@@ -55,10 +55,10 @@ export interface CustomModel {
   anthropicBetas?: string[];
   anthropicCacheTtl?: '5m' | '1h';
   googleProject?: string;
-  googleAccounts?: import('./googleAccounts').GoogleAccount[];
-  googlePool?: import('./googleAccounts').GooglePoolOptions;
+  googleAccounts?: import('./fleet/google-accounts').GoogleAccount[];
+  googlePool?: import('./fleet/google-accounts').GooglePoolOptions;
   encryptedGoogleAccounts?: boolean;
-  pricing?: import('./modelCatalogManifest').CustomModelPricing;
+  pricing?: import('./catalog/catalog-manifest').CustomModelPricing;
 }
 
 interface GeminiRequestBody {
@@ -154,7 +154,7 @@ import {
   localModelSlug,
   type OrchestratorRoleIds,
 } from './proxy/modelCatalog';
-import { allocateModelIdentities, isOwnedCustomPlaceholder, ModelIdentity } from './modelIdentity';
+import { allocateModelIdentities, isOwnedCustomPlaceholder, ModelIdentity } from './catalog/model-identity';
 import {
   encodeModelEntryForGetModels,
   encodeProtoBuf,
@@ -192,7 +192,7 @@ import {
   syncCustomModelCatalogFromDisk,
   writeCustomModelCatalog,
   writeJsonAtomic,
-} from './modelStore';
+} from './vault/model-store';
 import { getRequiredProxyPort, listenProxy } from './proxy/listen';
 import { subagentRouting, SubagentRoutingError } from './proxy/subagentRouting';
 import { resolveConfiguredSubagentModel } from './proxy/subagentModels';
@@ -235,7 +235,7 @@ function currentLanguageServerPort(): number | undefined {
   }
 }
 
-import * as cryptoStore from './cryptoStore';
+import * as cryptoStore from './vault/crypto-store';
 
 class DecompressedResponseLimitError extends Error {
   readonly code = 'ERR_DECOMPRESSED_RESPONSE_LIMIT';
@@ -501,7 +501,7 @@ function loadCustomModelsUncached(
   writtenFingerprint?: FileFingerprint;
 } {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { validateCustomModel } = require('./schemaValidator');
+  const { validateCustomModel } = require('./vault/schema-validator');
   const captureFp = () =>
     typeof captureFileFingerprint === 'function' ? captureFileFingerprint(filePath) : undefined;
 

@@ -107,8 +107,8 @@ function loadDefaultDeps() {
   const dist = path.join(repoRoot, 'dist');
   try {
     return {
-      createModelManager: require(path.join(dist, 'modelManagement.js')).createModelManager,
-      codec: require(path.join(dist, 'cryptoStore.js')),
+      createModelManager: require(path.join(dist, 'catalog/model-management.js')).createModelManager,
+      codec: require(path.join(dist, 'vault/crypto-store.js')),
     };
   } catch (error) {
     throw new Error(

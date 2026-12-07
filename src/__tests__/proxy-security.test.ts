@@ -15,11 +15,11 @@ import * as modelCatalog from '../proxy/modelCatalog';
 import * as protobufCodec from '../proxy/protobufCodec';
 import * as catalogInjector from '../proxy/catalogInjector';
 import * as googleForwarder from '../proxy/googleForwarder';
-import * as modelIdentity from '../modelIdentity';
+import * as modelIdentity from '../catalog/model-identity';
 import * as customRequest from '../proxy/customRequest';
-import * as modelStore from '../modelStore';
-import * as cryptoStore from '../cryptoStore';
-import * as schemaValidator from '../schemaValidator';
+import * as modelStore from '../vault/model-store';
+import * as cryptoStore from '../vault/crypto-store';
+import * as schemaValidator from '../vault/schema-validator';
 import * as subagentRouting from '../proxy/subagentRouting';
 import * as subagentModels from '../proxy/subagentModels';
 import * as nativeSubagentResponse from '../proxy/nativeSubagentResponse';
@@ -141,11 +141,11 @@ async function fixture(options: ProxyStartOptions = {}, overrides: Record<string
     './proxy/protobufCodec': protobufCodec,
     './proxy/catalogInjector': catalogInjector,
     './proxy/googleForwarder': googleForwarder,
-    './modelIdentity': modelIdentity,
+    './catalog/model-identity': modelIdentity,
     './proxy/customRequest': customRequest,
-    './modelStore': modelStore,
-    './schemaValidator': schemaValidator,
-    './cryptoStore': {
+    './vault/model-store': modelStore,
+    './vault/schema-validator': schemaValidator,
+    './vault/crypto-store': {
       isEncryptionAvailable: () => false,
       decryptModels: (models: unknown) => models,
       removePlaintextBackup: () => false,
@@ -504,7 +504,7 @@ describe('local text attachments', () => {
 
 describe('stored credential upkeep', () => {
   it('re-protects credentials kept in the retired readable form and drops the readable backup', async () => {
-    const app = await fixture({}, { './cryptoStore': cryptoStore });
+    const app = await fixture({}, { './vault/crypto-store': cryptoStore });
     cryptoStore.configureCredentialDirectory(app.directory);
     const file = path.join(app.directory, 'custom_models.json');
     const retired = (value: string) => `fallback:${Buffer.from(value).toString('base64')}`;
@@ -540,7 +540,7 @@ describe('stored credential upkeep', () => {
   });
 
   it('tracks unreadable safeStorage-encrypted models across cache hits, exposes them in /metrics, and clears on reload', async () => {
-    const app = await fixture({}, { './cryptoStore': cryptoStore });
+    const app = await fixture({}, { './vault/crypto-store': cryptoStore });
     cryptoStore.configureCredentialDirectory(app.directory);
     const file = path.join(app.directory, 'custom_models.json');
     const baseModel = JSON.parse(fs.readFileSync(file, 'utf8')).models[0];
@@ -600,7 +600,7 @@ describe('stored credential upkeep', () => {
   });
 
   it('retains unreadable diagnostics across stopProxy/restart, clears them when config is deleted, tracks partial Google account failures, and sanitizes non-string model names', async () => {
-    const app = await fixture({}, { './cryptoStore': cryptoStore });
+    const app = await fixture({}, { './vault/crypto-store': cryptoStore });
     cryptoStore.configureCredentialDirectory(app.directory);
     const file = path.join(app.directory, 'custom_models.json');
     const baseModel = JSON.parse(fs.readFileSync(file, 'utf8')).models[0];

@@ -149,7 +149,7 @@ describe('context limits and profile isolation', () => {
     transcript(root, [message('x'.repeat(40))]);
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
-    const { createModelActions } = await import('../modelActions');
+    const { createModelActions } = await import('../catalog/model-actions');
     const actions = createModelActions({
       store: { filename: path.join(root, 'custom_models.json'), list: () => [{ name: 'models/exact', contextWindow: 42000 }] },
     } as any);
@@ -230,7 +230,7 @@ describe('context limits and profile isolation', () => {
   });
 
   it('clears an explicit preferred account while keeping repeated selection idempotent', async () => {
-    const { createModelManager } = await import('../modelManagement');
+    const { createModelManager } = await import('../catalog/model-management');
     const root = directory();
     const manager = createModelManager(root, { encryptString: (value) => value, decryptString: (value) => value }, async () => {});
     manager.saveModel({ name: 'models/cloud', provider: 'google-cloudcode', apiUrl: 'https://cloudcode-pa.googleapis.com',

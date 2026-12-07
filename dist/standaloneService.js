@@ -39,11 +39,11 @@ const fs = __importStar(require("node:fs"));
 const path = __importStar(require("node:path"));
 const node_crypto_1 = require("node:crypto");
 const browserLauncher_1 = require("./browserLauncher");
-const codec = __importStar(require("./cryptoStore"));
-const modelManagement_1 = require("./modelManagement");
-const modelActions_1 = require("./modelActions");
+const codec = __importStar(require("./vault/crypto-store"));
+const model_management_1 = require("./catalog/model-management");
+const model_actions_1 = require("./catalog/model-actions");
 const proxy_1 = require("./proxy");
-const modelDelegation_1 = require("./modelDelegation");
+const model_delegation_1 = require("./catalog/model-delegation");
 const DEFAULT_BODY_TIMEOUT_MS = 10000;
 function equalSecret(actual, expected) {
     if (typeof actual !== 'string')
@@ -130,14 +130,14 @@ async function startStandaloneService(options) {
     if (!/^[a-f0-9]{64}$/.test(options.token) || !/^[a-f0-9-]{36}$/.test(options.instance))
         throw new Error('Invalid service identity');
     codec.configureCredentialDirectory(options.dataDirectory);
-    const manager = (0, modelManagement_1.createModelManager)(options.dataDirectory, codec, browserLauncher_1.openBrowser);
+    const manager = (0, model_management_1.createModelManager)(options.dataDirectory, codec, browserLauncher_1.openBrowser);
     const stop = async () => {
         manager.googleLoginCancel();
         await (0, proxy_1.stopProxy)();
     };
     const bodyTimeoutMs = options.bodyTimeoutMs ?? DEFAULT_BODY_TIMEOUT_MS;
-    const actions = (0, modelActions_1.createModelActions)(manager);
-    const handleDelegation = (0, modelDelegation_1.createModelDelegation)(proxy_1.loadCustomModels, { bodyTimeoutMs });
+    const actions = (0, model_actions_1.createModelActions)(manager);
+    const handleDelegation = (0, model_delegation_1.createModelDelegation)(proxy_1.loadCustomModels, { bodyTimeoutMs });
     // "proxy:start -- --open" puts this on the browser command line instead of the token.
     let handoff;
     const augmentations = ['customPreload.js', 'contextUsagePreload.js'].map((name) => {

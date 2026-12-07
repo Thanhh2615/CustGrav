@@ -4,11 +4,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { ModelStore } from '../modelStore';
-import type { DiscoveredModel } from '../modelManagement';
-import * as codec from '../cryptoStore';
-import { cloudflareRequest, expiresOn, isAccountWorkersModel, setupWorkersAi, WorkersAiSetupError } from '../workersAiSetup';
-import type { CloudflareTransport } from '../workersAiSetup';
+import { ModelStore } from '../vault/model-store';
+import type { DiscoveredModel } from '../catalog/model-management';
+import * as codec from '../vault/crypto-store';
+import { cloudflareRequest, expiresOn, isAccountWorkersModel, setupWorkersAi, WorkersAiSetupError } from '../catalog/workers-ai-setup';
+import type { CloudflareTransport } from '../catalog/workers-ai-setup';
 import { maskedPrompt, parseWorkersAiOptions, readSecretInput, runWorkersAiCli } from '../../scripts/workers-ai.mjs';
 
 const account = 'a'.repeat(32);

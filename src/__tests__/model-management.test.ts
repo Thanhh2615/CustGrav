@@ -4,12 +4,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as http from 'node:http';
 import { AddressInfo } from 'node:net';
-import { ModelStore, isMaskedSecret, normalizeModelConfig } from '../modelStore';
-import { createModelManager, modelListUrl, parseModels, requestJson } from '../modelManagement';
-import { validateCustomModel } from '../schemaValidator';
-import { resolveApiFormat } from '../providers';
-import { GoogleLoginOptions } from '../googleOAuth';
-import { GoogleAccount, acquireGoogleAccount, getGooglePoolStatus, resetGoogleAccountState } from '../googleAccounts';
+import { ModelStore, isMaskedSecret, normalizeModelConfig } from '../vault/model-store';
+import { createModelManager, modelListUrl, parseModels, requestJson } from '../catalog/model-management';
+import { validateCustomModel } from '../vault/schema-validator';
+import { resolveApiFormat } from '../catalog/providers';
+import { GoogleLoginOptions } from '../fleet/google-oauth';
+import { GoogleAccount, acquireGoogleAccount, getGooglePoolStatus, resetGoogleAccountState } from '../fleet/google-accounts';
 import { detectModelCapabilities } from '@custgrav/kernel';
 
 const codec = {

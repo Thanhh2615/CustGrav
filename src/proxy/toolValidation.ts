@@ -1,5 +1,5 @@
 /** Pre-emit tool-call argument validation across OpenAI Chat, OpenAI Responses, and Anthropic streams. */
-import type { ApiFormat } from '../providers';
+import type { ApiFormat } from '../catalog/providers';
 import { resolveResponsesItemDoneArguments } from './translators/openaiResponses';
 
 export interface OpenAIDeltaTool {

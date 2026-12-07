@@ -8,7 +8,7 @@ import {
   recordGoogleAccountFailure,
   resetGoogleAccountState,
   type GoogleAccount,
-} from '../googleAccounts';
+} from '../fleet/google-accounts';
 import { getOfficialQuota, recordOfficialQuota, type OfficialQuotaScope } from '../proxy/shared';
 
 const servers: http.Server[] = [];

@@ -2,8 +2,8 @@
 import type * as http from 'http';
 import type * as https from 'https';
 import type { CustomModel } from '../proxy';
-import type { ApiFormat } from '../providers';
-import type { ModelIdentity } from '../modelIdentity';
+import type { ApiFormat } from '../catalog/providers';
+import type { ModelIdentity } from '../catalog/model-identity';
 import {
   detectModelCapabilities,
   isAdaptiveAnthropicModelName,
@@ -58,7 +58,7 @@ export function resolveFormatForCatalog(
   }
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
-    const providers = require('../providers') as {
+    const providers = require('../catalog/providers') as {
       resolveApiFormat?: (provider: string, apiFormat?: ApiFormat) => ApiFormat;
     };
     if (typeof providers?.resolveApiFormat === 'function') {

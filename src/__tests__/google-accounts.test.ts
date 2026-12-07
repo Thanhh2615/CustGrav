@@ -11,7 +11,7 @@ import {
   resetGoogleAccountState,
   type GooglePoolOptions,
   type GoogleAccount,
-} from '../googleAccounts';
+} from '../fleet/google-accounts';
 
 const servers: http.Server[] = [];
 afterEach(async () => {

@@ -15,7 +15,7 @@ import {
   refreshGoogleAccount,
   resetGoogleAccountState,
   resolveGoogleAccountIdByToken,
-} from '../googleAccounts';
+} from '../fleet/google-accounts';
 
 const servers: http.Server[] = [];
 const clients: http.ClientRequest[] = [];

@@ -20,7 +20,7 @@ import {
   legacyPlaceholderId,
   NATIVE_MODEL_CAPACITY,
   placeholderIndex,
-} from '../modelIdentity';
+} from '../catalog/model-identity';
 import { catalogModelSlug, localModelSlug } from '../proxy/modelCatalog';
 
 const directories: string[] = [];

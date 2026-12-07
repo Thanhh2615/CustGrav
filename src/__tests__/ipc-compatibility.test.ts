@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { createModelManager } from '../modelManagement';
-import { createModelActions } from '../modelActions';
+import { createModelManager } from '../catalog/model-management';
+import { createModelActions } from '../catalog/model-actions';
 import * as path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
@@ -97,14 +97,14 @@ function createFixture() {
     electron,
     path,
     'node:path': path,
-    './modelManagement': { createModelManager },
-    './modelActions': { createModelActions },
+    './catalog/model-management': { createModelManager },
+    './catalog/model-actions': { createModelActions },
     child_process: {},
     'electron-log/main': {},
     'fs/promises': { stat, readFile, writeFile, mkdir },
     http: { request },
     https: { request },
-    './cryptoStore': {
+    './vault/crypto-store': {
       encryptString: (value: string) => `encrypted:${value}`,
       decryptString: (value: string) => value.replace(/^encrypted:/, ''),
     },

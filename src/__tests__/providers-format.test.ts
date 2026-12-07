@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { isApiFormat, resolveApiFormat, VALID_API_FORMATS } from '../providers';
-import { ModelStore } from '../modelStore';
-import { buildCustomModelCatalogEntries } from '../modelCatalogManifest';
+import { isApiFormat, resolveApiFormat, VALID_API_FORMATS } from '../catalog/providers';
+import { ModelStore } from '../vault/model-store';
+import { buildCustomModelCatalogEntries } from '../catalog/catalog-manifest';
 
 vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 

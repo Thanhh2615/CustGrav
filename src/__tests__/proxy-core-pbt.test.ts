@@ -45,7 +45,7 @@ import {
   isOwnedCustomPlaceholder,
   placeholderIndex,
   type IdentityModel,
-} from '../modelIdentity';
+} from '../catalog/model-identity';
 import { isGoogleQuotaFailure, resolveGoogleFailoverPool } from '../proxy/googlePoolFailover';
 import {
   detectModelCapabilities,

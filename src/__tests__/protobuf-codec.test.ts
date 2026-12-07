@@ -168,7 +168,7 @@ describe('protobufCodec', () => {
         Buffer,
         URL,
         require: (id: string) => {
-          if (id === '../providers') throw new Error('providers module unavailable');
+          if (id === '../catalog/providers') throw new Error('providers module unavailable');
           if (id === './modelUtils') return { formatModelLabel: (m: { name: string }) => m.name };
           if (id === './modelCatalog') return { sanitizeAICodeFetchConfigBody: (s: string) => s };
           if (id === './subagentModels') return { isNativeOrchestratorRole: () => false };

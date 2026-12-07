@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { detectModelCapabilities, nativeCatalogCapabilities, nativeCheckpointConfig, nativeModelExperiments } from '@custgrav/kernel';
-import { validateCustomModel } from '../schemaValidator';
+import { validateCustomModel } from '../vault/schema-validator';
 
 const model = {
   name: 'models/ollama/qwen3.8:27b',

@@ -4,9 +4,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { createModelManager } from '../modelManagement';
+import { createModelManager } from '../catalog/model-management';
 import { clearDiagnostics, getDiagnostics } from '../diagnostics';
-import { getGooglePoolStatus, resetGoogleAccountState } from '../googleAccounts';
+import { getGooglePoolStatus, resetGoogleAccountState } from '../fleet/google-accounts';
 
 const directories: string[] = [];
 const servers: http.Server[] = [];

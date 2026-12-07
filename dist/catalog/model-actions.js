@@ -1,0 +1,236 @@
+"use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.createModelActions = createModelActions;
+const diagnostics_1 = require("../diagnostics");
+const customRequest_1 = require("../proxy/customRequest");
+const providers_1 = require("./providers");
+const path = __importStar(require("node:path"));
+const model_identity_1 = require("./model-identity");
+const catalog_manifest_1 = require("./catalog-manifest");
+const kernel_1 = require("../kernel/index.js");
+const chatContext_1 = require("../chatContext");
+const stringValue = (value) => typeof value === 'string' && value.trim().length > 0 ? value : undefined;
+const stringList = (value) => Array.isArray(value) ? value.filter((item) => typeof item === 'string' && item.trim().length > 0) : [];
+/** Secret-free route metadata with fallback health warnings for the overview. */
+function toOverviewModels(models) {
+    const normalized = models.map((model) => {
+        const name = stringValue(model.name) ?? '';
+        const provider = stringValue(model.provider) ?? '';
+        const explicitFormat = stringValue(model.apiFormat);
+        const apiFormat = explicitFormat === 'openai' ||
+            explicitFormat === 'openai-responses' ||
+            explicitFormat === 'anthropic' ||
+            explicitFormat === 'google'
+            ? explicitFormat
+            : (0, providers_1.resolveApiFormat)(provider);
+        return {
+            name,
+            ...(stringValue(model.displayName) !== undefined ? { displayName: stringValue(model.displayName) } : {}),
+            provider,
+            apiFormat,
+            externalModelName: stringValue(model.externalModelName) ?? name,
+            enabled: model.enabled !== false,
+            ...(stringValue(model.reasoningEffort) !== undefined
+                ? { reasoningEffort: stringValue(model.reasoningEffort) }
+                : {}),
+            fallbackModels: stringList(model.fallbackModels),
+            nativeRoles: stringList(model.nativeRoles),
+            routingWarnings: [],
+        };
+    });
+    const byName = new Map(normalized.map((model) => [model.name, model]));
+    for (const model of normalized) {
+        for (const fallback of model.fallbackModels) {
+            if (fallback === model.name)
+                model.routingWarnings.push(`Self-referencing fallback: ${fallback}`);
+            else if (!byName.has(fallback))
+                model.routingWarnings.push(`Missing fallback target: ${fallback}`);
+            else if (!byName.get(fallback)?.enabled)
+                model.routingWarnings.push(`Disabled fallback target: ${fallback}`);
+        }
+    }
+    return normalized;
+}
+function createModelActions(manager, options) {
+    return {
+        'storage:get-custom-models': () => {
+            const models = manager.store.list();
+            const uniqueModels = [];
+            const seenNames = new Set();
+            for (const model of models) {
+                if (typeof model.name === 'string' && model.name && !seenNames.has(model.name)) {
+                    seenNames.add(model.name);
+                    uniqueModels.push(model);
+                }
+            }
+            // The proxy and both management transports share the same persistent
+            // native identity registry. Do not regenerate enum IDs in the renderer.
+            const identityDir = path.dirname(manager.store.filename);
+            const identityOptions = options?.nativeModelCapacity !== undefined ? { capacity: options.nativeModelCapacity } : undefined;
+            let identities = [];
+            let identityError;
+            let activeCapacity = model_identity_1.NATIVE_MODEL_CAPACITY;
+            try {
+                identities = (0, model_identity_1.allocateModelIdentities)(identityDir, uniqueModels, undefined, identityOptions);
+                activeCapacity = (0, model_identity_1.resolveNativeModelCapacity)(identityDir, undefined, identityOptions);
+                try {
+                    (0, catalog_manifest_1.writeCustomModelCatalog)(identityDir, uniqueModels, identities);
+                }
+                catch {
+                    // Best-effort catalog manifest sync.
+                }
+            }
+            catch (error) {
+                // Listing/editing saved providers remains possible when the identity
+                // registry is unavailable; native injection must fail closed.
+                identityError =
+                    (error instanceof Error ? error.message.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 512) : '') ||
+                        'Native model identity metadata is unavailable. Retry after resolving the local metadata error.';
+            }
+            const byName = new Map(identities.map((identity) => [identity.name, identity]));
+            const recent = (0, diagnostics_1.getRecentModelNames)();
+            const rank = (name) => {
+                const index = recent.indexOf(name);
+                return index < 0 ? recent.length : index;
+            };
+            const assignedNames = new Set();
+            return models
+                .map((model) => {
+                const isFirstOccurrence = typeof model.name === 'string' && model.name.length > 0 && !assignedNames.has(model.name);
+                if (isFirstOccurrence)
+                    assignedNames.add(model.name);
+                const identity = isFirstOccurrence ? byName.get(model.name) : undefined;
+                const capabilities = (0, kernel_1.nativeCatalogCapabilities)(model);
+                return {
+                    ...model,
+                    nativeCatalogId: identity?.catalogId,
+                    nativeModelId: identity?.placeholderId,
+                    nativePickerAvailable: !!identity?.placeholderId,
+                    nativeContextWindow: capabilities.maxTokens,
+                    nativeMaxOutputTokens: capabilities.maxOutputTokens,
+                    nativeModelExperiments: (0, kernel_1.nativeModelExperiments)(model),
+                    nativePickerError: identity?.placeholderId
+                        ? undefined
+                        : !isFirstOccurrence
+                            ? 'Duplicate model name in configuration; only the first entry is active in the native picker.'
+                            : identityError ||
+                                `Native model picker capacity reached; direct API alias remains available. ${activeCapacity} supported slots include native reservations and retained deleted models.`,
+                };
+            })
+                .sort((a, b) => rank(a.name) - rank(b.name));
+        },
+        'storage:save-custom-model': (model) => typeof manager.saveModelAsync === 'function'
+            ? manager.saveModelAsync(model)
+            : manager.saveModel(model),
+        'storage:set-model-reasoning-effort': (target, effort) => {
+            if (!target || typeof target !== 'object' || Array.isArray(target)) {
+                throw new Error('Invalid model target');
+            }
+            if (effort !== undefined && effort !== null && typeof effort !== 'string') {
+                throw new Error('Invalid reasoningEffort');
+            }
+            const normalizedEffort = typeof effort === 'string' ? effort : undefined;
+            const typedTarget = target;
+            if (typeof manager.setReasoningEffortAsync === 'function') {
+                return manager.setReasoningEffortAsync(typedTarget, normalizedEffort);
+            }
+            manager.store.setReasoningEffort(typedTarget, normalizedEffort);
+            return { success: true };
+        },
+        'storage:check-upstream-update': manager.checkUpstreamUpdate,
+        'storage:open-upstream-url': (url) => {
+            if (typeof url !== 'string' || !url.trim())
+                throw new Error('Invalid upstream URL');
+            return manager.openUpstreamUrl(url);
+        },
+        'storage:delete-custom-model': (name) => {
+            if (typeof manager.deleteModelAsync === 'function') {
+                return manager.deleteModelAsync(name);
+            }
+            manager.store.delete(name);
+            return { success: true };
+        },
+        'storage:test-model-connection': manager.testModel,
+        'storage:test-model-generation': manager.testGeneration,
+        'storage:test-model-tools': manager.testTools,
+        'storage:create-effort-variants': (name) => typeof manager.createEffortVariantsAsync === 'function'
+            ? manager.createEffortVariantsAsync(name)
+            : manager.createEffortVariants(name),
+        'storage:get-provider-presets': manager.presets,
+        'storage:discover-models': manager.discoverModels,
+        'storage:discover-local': manager.discoverLocal,
+        'storage:export-custom-models': () => manager.store.export(),
+        'storage:import-custom-models': (payload) => {
+            if (typeof manager.importModelsAsync === 'function') {
+                return manager.importModelsAsync(payload);
+            }
+            return { success: true, count: manager.store.import(payload) };
+        },
+        'storage:get-gateway': manager.getGateway,
+        'storage:save-gateway': manager.saveGateway,
+        'storage:test-gateway': manager.testGateway,
+        'storage:import-gateway-models': manager.importGatewayModels,
+        'storage:open-gateway-dashboard': manager.openDashboard,
+        'storage:google-login': manager.googleLogin,
+        'storage:google-login-cancel': manager.googleLoginCancel,
+        'storage:google-test-account': manager.googleTestAccount,
+        'storage:google-account-prepare': manager.googlePrepareAccount,
+        'storage:google-pool-status': manager.googlePoolStatus,
+        'storage:google-link-account': manager.googleLinkAccount,
+        'storage:google-select-account': manager.googleSelectAccount,
+        'storage:google-remove-account': manager.googleRemoveAccount,
+        'storage:get-diagnostics': diagnostics_1.getDiagnostics,
+        'storage:clear-diagnostics': diagnostics_1.clearDiagnostics,
+        'storage:get-overview': () => {
+            const credentialDiagnostics = typeof manager.getCredentialDiagnostics === 'function'
+                ? manager.getCredentialDiagnostics()
+                : { mode: 'auto', unreadableEncryptedModels: [] };
+            return {
+                success: true,
+                uptimeSec: (0, customRequest_1.getProxyUptimeSec)(),
+                metrics: (0, customRequest_1.getProxyMetrics)(),
+                diagnostics: (0, diagnostics_1.getDiagnostics)(),
+                models: toOverviewModels(manager.store.list()),
+                googlePool: manager.googlePoolStatus(),
+                credentialMode: credentialDiagnostics.mode,
+                unreadableEncryptedModels: credentialDiagnostics.unreadableEncryptedModels,
+            };
+        },
+        'storage:reset-circuits': () => ({ success: true, ...(0, customRequest_1.resetCircuitBreakers)() }),
+        'storage:get-chat-context-usage': (payload) => (0, chatContext_1.getContextInformation)(payload, path.dirname(manager.store.filename), manager.store.list()),
+    };
+}
+//# sourceMappingURL=model-actions.js.map

@@ -4,11 +4,11 @@ import * as path from 'node:path';
 import type * as http from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { openBrowser } from './browserLauncher';
-import * as codec from './cryptoStore';
-import { createModelManager } from './modelManagement';
-import { createModelActions } from './modelActions';
+import * as codec from './vault/crypto-store';
+import { createModelManager } from './catalog/model-management';
+import { createModelActions } from './catalog/model-actions';
 import { startProxy, stopProxy, loadCustomModels } from './proxy';
-import { createModelDelegation } from './modelDelegation';
+import { createModelDelegation } from './catalog/model-delegation';
 
 export interface ServiceOptions {
   port: number;

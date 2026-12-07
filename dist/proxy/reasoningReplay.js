@@ -5,7 +5,7 @@ exports.createSignedThoughtAccumulator = createSignedThoughtAccumulator;
 exports.observeSignedThoughtPart = observeSignedThoughtPart;
 exports.finalizeSignedThoughtAccumulator = finalizeSignedThoughtAccumulator;
 const node_crypto_1 = require("node:crypto");
-const providers_1 = require("../providers");
+const providers_1 = require("../catalog/providers");
 const kernel_1 = require("../kernel/index.js");
 function normalizeEncryptedItems(value) {
     if (!Array.isArray(value) || value.length === 0)

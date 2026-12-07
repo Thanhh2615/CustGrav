@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyGoogleRateLimit } from '../googlePoolPolicy';
+import { classifyGoogleRateLimit } from '../fleet/google-pool-policy';
 
 const error = (details: unknown[], message = '') => JSON.stringify({ error: { message, details } });
 const retry = (retryDelay: unknown) => ({ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay });

@@ -43,8 +43,8 @@ vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [] } }));
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ModelStore, writeJsonAtomic } from '../modelStore';
-import { acquireFileLockSync, releaseFileLock } from '../fileLock';
+import { ModelStore, writeJsonAtomic } from '../vault/model-store';
+import { acquireFileLockSync, releaseFileLock } from '../vault/file-lock';
 
 const directories: string[] = [];
 

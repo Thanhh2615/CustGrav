@@ -9,8 +9,8 @@ import {
   recordGoogleAccountFailure,
   resetGoogleAccountState,
   type GoogleAccount,
-} from '../googleAccounts';
-import { validateCustomModel } from '../schemaValidator';
+} from '../fleet/google-accounts';
+import { validateCustomModel } from '../vault/schema-validator';
 
 const servers: http.Server[] = [];
 afterEach(async () => {

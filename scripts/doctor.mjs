@@ -84,8 +84,8 @@ export async function diagnose(options = {}) {
   if (!fs.existsSync(modelsFile)) add('models', 'info', 'No custom model configuration yet');
   else {
     try {
-      const { readModelConfig } = require(path.join(dist, 'modelStore.js'));
-      const { validateCustomModel } = require(path.join(dist, 'schemaValidator.js'));
+      const { readModelConfig } = require(path.join(dist, 'vault/model-store.js'));
+      const { validateCustomModel } = require(path.join(dist, 'vault/schema-validator.js'));
       const models = readModelConfig(modelsFile);
       const names = new Set(models.map(model => model.name));
       let invalid = 0;

@@ -106,10 +106,10 @@ function fixture(fixed = true) {
     './proxy/googlePoolFailover': googlePoolFailover,
     './proxy/nativeSubagentResponse': nativeSubagentResponse,
     './proxy/cloudCodeRouting': {},
-    './modelIdentity': {},
+    './catalog/model-identity': {},
     './proxy/customRequest': { stopCustomRequests: vi.fn(), getProxyMetrics: () => ({ requests: 0 }) },
-    './modelStore': {},
-    './cryptoStore': { isEncryptionAvailable: () => false },
+    './vault/model-store': {},
+    './vault/crypto-store': { isEncryptionAvailable: () => false },
     // These are the production marker parser and listener, with only the socket mocked.
     './proxy/loopbackSecurity': loopbackSecurity,
     './proxy/listen': {

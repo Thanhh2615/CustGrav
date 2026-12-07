@@ -17,7 +17,7 @@ import {
   nativeCatalogCapabilities,
   nativeModelExperiments,
 } from '@custgrav/kernel';
-import { validateCustomModel } from '../schemaValidator';
+import { validateCustomModel } from '../vault/schema-validator';
 import * as modelCache from '../proxy/modelCache';
 import * as modelCatalog from '../proxy/modelCatalog';
 import * as protobufCodec from '../proxy/protobufCodec';
@@ -25,7 +25,7 @@ import * as catalogInjector from '../proxy/catalogInjector';
 import * as googleForwarder from '../proxy/googleForwarder';
 import { runCustomModelRequest } from '../proxy/customRequest';
 import { stopCleanupInterval } from '../proxy/shared';
-import { allocateModelIdentities, IdentityModel } from '../modelIdentity';
+import { allocateModelIdentities, IdentityModel } from '../catalog/model-identity';
 import { applyRequestOptions } from '../proxy/requestOptions';
 import type { CustomModel } from '../proxy';
 
@@ -318,18 +318,18 @@ function requestModels(
     './proxy/googlePoolFailover': googlePoolFailover,
     './proxy/nativeSubagentResponse': nativeSubagentResponse,
     './proxy/cloudCodeRouting': {},
-    './modelIdentity': {
+    './catalog/model-identity': {
       allocateModelIdentities: (_directory: string, models: IdentityModel[], upstream?: unknown) =>
         allocateModelIdentities(identityDirectory, models, upstream),
     },
     './proxy/customRequest': { runCustomModelRequest },
-    './modelStore': { readModelConfig: () => models },
-    './cryptoStore': {
+    './vault/model-store': { readModelConfig: () => models },
+    './vault/crypto-store': {
       isEncryptionAvailable: () => false,
       decryptModels: (value: unknown) => value,
       removePlaintextBackup: () => false,
     },
-    './schemaValidator': { validateCustomModel },
+    './vault/schema-validator': { validateCustomModel },
     './proxy/loopbackSecurity': loopbackSecurity,
     './proxy/listen': {},
   };

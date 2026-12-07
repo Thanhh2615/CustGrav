@@ -38,9 +38,9 @@ exports.registerCustomModelHandlers = registerCustomModelHandlers;
 /** Addon-owned channels only; vendor desktop APIs are left intact. */
 const electron_1 = require("electron");
 const path = __importStar(require("node:path"));
-const cryptoStore = __importStar(require("./cryptoStore"));
-const modelManagement_1 = require("./modelManagement");
-const modelActions_1 = require("./modelActions");
+const cryptoStore = __importStar(require("./vault/crypto-store"));
+const model_management_1 = require("./catalog/model-management");
+const model_actions_1 = require("./catalog/model-actions");
 function isAllowedIpcSender(event) {
     const rawUrl = event?.senderFrame?.url;
     if (typeof rawUrl !== 'string' || !rawUrl.trim())
@@ -78,7 +78,7 @@ function isAllowedIpcSender(event) {
     return false;
 }
 function registerCustomModelHandlers() {
-    const manager = (0, modelManagement_1.createModelManager)(path.join(electron_1.app.getPath('home'), '.gemini', 'antigravity'), cryptoStore, (url) => electron_1.shell.openExternal(url));
+    const manager = (0, model_management_1.createModelManager)(path.join(electron_1.app.getPath('home'), '.gemini', 'antigravity'), cryptoStore, (url) => electron_1.shell.openExternal(url));
     manager.syncCatalog();
     const handle = (channel, action) => {
         electron_1.ipcMain.handle(channel, async (event, ...args) => {
@@ -95,7 +95,7 @@ function registerCustomModelHandlers() {
             }
         });
     };
-    for (const [channel, action] of Object.entries((0, modelActions_1.createModelActions)(manager)))
+    for (const [channel, action] of Object.entries((0, model_actions_1.createModelActions)(manager)))
         handle(channel, action);
 }
 //# sourceMappingURL=customIpc.js.map

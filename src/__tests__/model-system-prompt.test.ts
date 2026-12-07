@@ -5,7 +5,7 @@ import type { CustomModel } from '../proxy';
 import { appendModelSystemPrompt, type GeminiBody } from '../proxy/requestOptions';
 import { runCustomModelRequest, stopCustomRequests } from '../proxy/customRequest';
 import { stopCleanupInterval } from '../proxy/shared';
-import { validateCustomModel } from '../schemaValidator';
+import { validateCustomModel } from '../vault/schema-validator';
 
 vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
