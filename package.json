@@ -14,7 +14,8 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "build": "npx tsc && node scripts/bundle-preload.mjs",
+    "kernel:build": "npm --workspace=@custgrav/kernel run build",
+    "build": "npm run kernel:build && npx tsc && node scripts/sync-kernel-dist.mjs && node scripts/bundle-preload.mjs",
     "dev": "node scripts/bundle-preload.mjs --watch-dev",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -24,7 +25,7 @@
     "format:check": "npx prettier --check \"src/**/*.ts\"",
     "clean": "npx tsc --build --clean",
     "gateway:install": "npm --prefix gateway ci --ignore-scripts",
-    "gateway:build": "npm --prefix gateway run build",
+    "gateway:build": "npm run kernel:build && npm --prefix gateway run build",
     "gateway:test": "npm --prefix gateway test",
     "gateway": "node scripts/gateway.mjs",
     "doctor": "node scripts/doctor.mjs",

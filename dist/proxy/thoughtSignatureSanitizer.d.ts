@@ -1,12 +1,3 @@
-export declare const PLACEHOLDER_THOUGHT_SIGNATURE = "skip_thought_signature_validator";
-export declare const SYNTHETIC_THOUGHT_SIGNATURE_PREFIXES: readonly ["agym-sig-", "byom-sig-", "thought_sig_"];
-export declare function isSyntheticThoughtSignature(value: unknown): boolean;
-export declare function sanitizeGoogleRequestObject<T>(value: T): {
-    value: T;
-    modified: boolean;
-};
-export declare function sanitizeOutgoingGoogleRequestBody(rawBody: Buffer, contentEncoding?: string): {
-    body: Buffer;
-    modified: boolean;
-};
+/** Re-exported from @custgrav/kernel during Strangler Phase 2 migration. */
+export { isSyntheticThoughtSignature, PLACEHOLDER_THOUGHT_SIGNATURE, sanitizeGoogleRequestObject, sanitizeOutgoingGoogleRequestBody, SYNTHETIC_THOUGHT_SIGNATURE_PREFIXES, } from '@custgrav/kernel';
 //# sourceMappingURL=thoughtSignatureSanitizer.d.ts.map

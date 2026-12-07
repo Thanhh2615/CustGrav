@@ -13,6 +13,7 @@
  * 3. Default fallback (conservative — assumes no special capabilities)
  */
 
+import { NO_THINK_PREFIX_PATTERN } from '@custgrav/kernel';
 import { logger } from './logger.js';
 import type { LocalProviderInfo } from './local-discovery.js';
 
@@ -51,7 +52,6 @@ interface ModelPattern {
   label: string;
 }
 
-const NO_THINK_PREFIX_RE = /^no-?think\//i;
 const TEXT_ONLY_IMAGE_RE = /audio|embedding|embed-|(?:^|[^a-z0-9])o[13]-mini(?=$|[^a-z0-9])/i;
 
 /**
@@ -242,7 +242,7 @@ export function detectModelCapabilities(modelName: string): ModelCapabilities {
       Object.assign(result, mp.capabilities);
     }
   }
-  if (NO_THINK_PREFIX_RE.test(lower.trim())) {
+  if (NO_THINK_PREFIX_PATTERN.test(lower.trim())) {
     result.supportsReasoning = false;
   }
   if (TEXT_ONLY_IMAGE_RE.test(lower)) {

@@ -1,21 +1,7 @@
 import type { CustomModel } from '../proxy';
 import type { ApiFormat } from '../providers';
-export interface GeminiBody {
-    contents?: {
-        role?: string;
-        parts?: {
-            functionResponse?: unknown;
-            [key: string]: unknown;
-        }[];
-    }[];
-    generationConfig?: Record<string, unknown>;
-    systemInstruction?: {
-        parts?: unknown[];
-        [key: string]: unknown;
-    };
-    tools?: unknown[];
-    [key: string]: unknown;
-}
+import { isAntigravityCompactionRequest, type GeminiBody } from '@custgrav/kernel';
+export { isAntigravityCompactionRequest, type GeminiBody };
 type CompactionEffort = NonNullable<CustomModel['compactionReasoningEffort']>;
 /**
  * Append a model's configured system prompt after Antigravity's own system
@@ -23,13 +9,6 @@ type CompactionEffort = NonNullable<CustomModel['compactionReasoningEffort']>;
  * first and never replaced. Returns the same body when there is nothing to add.
  */
 export declare function appendModelSystemPrompt(body: GeminiBody, systemPrompt: string | undefined): GeminiBody;
-/**
- * Fingerprints from the verified Antigravity IDE 2.5.5 / Standalone 2.38.0
- * language-server binaries and observed live checkpoint requests.
- * Only the final plain user turn can trigger it; quoted prompts, history, tool
- * output, and ordinary requests to summarize must retain the normal effort.
- */
-export declare function isAntigravityCompactionRequest(body: GeminiBody): boolean;
 /** Deterministic token estimator over `systemInstruction`, `tools`, `contents`, and fixed image/PDF budgets. */
 export declare function estimateRequestTokens(body: GeminiBody): number;
 /** Approximate input budget. Drop whole oldest turns, never half a tool exchange. */
@@ -40,5 +19,4 @@ export interface RequestOptionFlags {
 }
 export declare function applyRequestOptions(payload: Record<string, unknown>, model: CustomModel, format: ApiFormat, stream: boolean, compactionEffort?: CompactionEffort, options?: RequestOptionFlags): Record<string, unknown>;
 export declare function parseRetryAfter(value: string | string[] | undefined, now?: number): number;
-export {};
 //# sourceMappingURL=requestOptions.d.ts.map

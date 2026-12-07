@@ -1,7 +1,6 @@
 /** Shared provider presets. Existing saved models retain their historical wire format. */
-export type ApiFormat = 'openai' | 'openai-responses' | 'anthropic' | 'google';
-export declare const VALID_API_FORMATS: readonly ApiFormat[];
-export declare function isApiFormat(value: unknown): value is ApiFormat;
+import { isApiFormat, VALID_API_FORMATS, type ApiFormat } from '@custgrav/kernel';
+export { isApiFormat, VALID_API_FORMATS, type ApiFormat };
 export interface ProviderPreset {
     id: string;
     label: string;

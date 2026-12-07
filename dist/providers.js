@@ -1,17 +1,16 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.OPENCODE_USER_AGENT = exports.PROVIDERS = exports.VALID_API_FORMATS = void 0;
-exports.isApiFormat = isApiFormat;
+exports.OPENCODE_USER_AGENT = exports.PROVIDERS = exports.VALID_API_FORMATS = exports.isApiFormat = void 0;
 exports.getProvider = getProvider;
 exports.isOpencodeProvider = isOpencodeProvider;
 exports.isOpencodeEndpoint = isOpencodeEndpoint;
 exports.describeOpencodeAccessError = describeOpencodeAccessError;
 exports.workersAiAccountPath = workersAiAccountPath;
 exports.resolveApiFormat = resolveApiFormat;
-exports.VALID_API_FORMATS = ['openai', 'openai-responses', 'anthropic', 'google'];
-function isApiFormat(value) {
-    return typeof value === 'string' && exports.VALID_API_FORMATS.includes(value);
-}
+/** Shared provider presets. Existing saved models retain their historical wire format. */
+const kernel_1 = require("./kernel/index.js");
+Object.defineProperty(exports, "isApiFormat", { enumerable: true, get: function () { return kernel_1.isApiFormat; } });
+Object.defineProperty(exports, "VALID_API_FORMATS", { enumerable: true, get: function () { return kernel_1.VALID_API_FORMATS; } });
 const preset = (id, label, defaultUrl, apiFormat = 'openai', keyRequired = true) => ({ id, label, defaultUrl, apiFormat, keyRequired });
 exports.PROVIDERS = [
     preset('openai', 'OpenAI', 'https://api.openai.com/v1/chat/completions'),

@@ -7,7 +7,7 @@ export default [
     ignores: ['dist/**', 'node_modules/**', 'scratch/**'],
   },
   {
-    files: ['src/**/*.ts'],
+    files: ['src/**/*.ts', 'packages/kernel/src/**/*.ts', 'packages/kernel/test/**/*.ts'],
     languageOptions: {
       parser: tsParser,
       parserOptions: {

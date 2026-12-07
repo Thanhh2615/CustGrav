@@ -74,6 +74,11 @@ export const REQUIRED_BUILD_FILES = [
   'proxy/streamPipeline.js',
   'proxy/translators/utils.js',
   'proxy/translators/images.js',
+  'kernel/index.js',
+  'kernel/capabilities.js',
+  'kernel/reasoning.js',
+  'kernel/inline-think.js',
+  'kernel/signatures.js',
 ];
 
 function fail(code, message) {

@@ -14,6 +14,7 @@ Thumbs.db
 # Development artifacts
 scratch/
 .utilix/
+packages/kernel/dist/
 
 # Compiled binary mocks
 dist/__mocks__/

@@ -1,28 +1,20 @@
 import type { CustomModel } from '../proxy';
 import type { ApiFormat } from '../providers';
-import { hasNoThinkPrefix, isAdaptiveAnthropicModelName } from './modelUtils';
+import {
+  hasNoThinkPrefix,
+  isAdaptiveAnthropicModelName,
+  isAntigravityCompactionRequest,
+  resolveGoogleThinkingLevel,
+  RUNTIME_EFFORT_BUDGETS,
+  type GeminiBody,
+} from '@custgrav/kernel';
 
-export interface GeminiBody {
-  contents?: { role?: string; parts?: { functionResponse?: unknown; [key: string]: unknown }[] }[];
-  generationConfig?: Record<string, unknown>;
-  systemInstruction?: { parts?: unknown[]; [key: string]: unknown };
-  tools?: unknown[];
-  [key: string]: unknown;
-}
+export { isAntigravityCompactionRequest, type GeminiBody };
 
 type AnyEffort = NonNullable<CustomModel['reasoningEffort']>;
 type CompactionEffort = NonNullable<CustomModel['compactionReasoningEffort']>;
 
-const EFFORT_BUDGETS: Record<AnyEffort, number> = {
-  none: 0,
-  minimal: 1024,
-  low: 1024,
-  medium: 4096,
-  high: 8192,
-  xhigh: 16384,
-  max: 32768,
-  ultra: 32768,
-};
+const EFFORT_BUDGETS = RUNTIME_EFFORT_BUDGETS;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -55,82 +47,6 @@ export function appendModelSystemPrompt(body: GeminiBody, systemPrompt: string |
   const instruction = (body.systemInstruction ?? {}) as { parts?: unknown[]; [key: string]: unknown };
   const parts = Array.isArray(instruction.parts) ? instruction.parts : [];
   return { ...body, systemInstruction: { ...instruction, parts: [...parts, { text }] } };
-}
-
-const CONTINUATION_TEMPLATE_PREFIX =
-  'You have been working on the task described above but have not yet completed it. Write a continuation summary that will allow you (or another instance of yourself) to resume work efficiently in a future context window where the full conversation history will NOT be available';
-const CONTINUATION_TEMPLATE_INFIX =
-  'Do not call any tools, simply just provide the summary based on the information available in the current context window.';
-const CONTINUATION_TEMPLATE_SUFFIX = 'Wrap your response in <summary></summary> tags.';
-
-const CONTINUATION_6_SECTION_MARKERS = [
-  '1. **Task Overview**',
-  '2. **Progress**',
-  '3. **Key Findings**',
-  '4. **Active Context**',
-  '5. **Next Steps**',
-  '6. **Commitments & Constraints**',
-] as const;
-
-const CONTINUATION_7_SECTION_MARKERS = [
-  '1. **Task Overview**',
-  '2. **Progress**',
-  '3. **Key Findings**',
-  '4. **Errors & Fixes**',
-  '5. **Active Context**',
-  '6. **Next Steps**',
-  '7. **Commitments & Constraints**',
-] as const;
-
-const SESSION_SUMMARY_MARKERS = [
-  '1. Outstanding User Requests',
-  '2. User Knowledge',
-  '3. Work Accomplished',
-  '4. Model Knowledge',
-  '5. Files and Code',
-  '6. Current Work and Next Steps',
-] as const;
-
-function hasOrderedMarkers(text: string, markers: readonly string[]): boolean {
-  let cursor = 0;
-  for (const marker of markers) {
-    const index = text.indexOf(marker, cursor);
-    if (index === -1) return false;
-    cursor = index + marker.length;
-  }
-  return true;
-}
-
-/**
- * Fingerprints from the verified Antigravity IDE 2.5.5 / Standalone 2.38.0
- * language-server binaries and observed live checkpoint requests.
- * Only the final plain user turn can trigger it; quoted prompts, history, tool
- * output, and ordinary requests to summarize must retain the normal effort.
- */
-export function isAntigravityCompactionRequest(body: GeminiBody): boolean {
-  const last = body.contents?.[body.contents.length - 1];
-  if (last?.role !== 'user' || !last.parts?.length) return false;
-  if (last.parts.some((part) => typeof part.text !== 'string' || Object.keys(part).some((key) => key !== 'text')))
-    return false;
-  const text = last.parts
-    .map((part) => part.text)
-    .join('\n')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const isContinuationTemplate =
-    text.startsWith(CONTINUATION_TEMPLATE_PREFIX) &&
-    text.includes(CONTINUATION_TEMPLATE_INFIX) &&
-    text.endsWith(CONTINUATION_TEMPLATE_SUFFIX) &&
-    (hasOrderedMarkers(text, CONTINUATION_7_SECTION_MARKERS) ||
-      hasOrderedMarkers(text, CONTINUATION_6_SECTION_MARKERS));
-  const isSessionTemplate =
-    text.startsWith('Your main task now is to generate a continuation summary of this session.') &&
-    text.includes('Another agent will read ONLY this summary to continue the work.') &&
-    hasOrderedMarkers(text, SESSION_SUMMARY_MARKERS) &&
-    text.endsWith(
-      'Do not call any tools. You must respond directly with the summary without calling any tools or attempting further investigation.',
-    );
-  return isContinuationTemplate || isSessionTemplate;
 }
 
 function stripCompetingReasoningKnobs(result: Record<string, unknown>): Record<string, unknown> {
@@ -301,27 +217,6 @@ function applyAnthropicEffort(
   }
   stripAnthropicIncompatibleSampling(result);
   downgradeAnthropicToolChoiceForThinking(result);
-}
-
-type GoogleThinkingLevel = 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH' | 'MAX';
-
-const GEMINI_3_MINIMAL_LEVEL_PATTERN =
-  /(?:^|\/)gemini-(?:3-flash|3[.-]1-flash-lite|3[.-]5-flash|3[.-]6-flash|3[.-]8-flash)(?:-|$)/;
-const GEMINI_3_EXTENDED_LEVEL_PATTERN = /(?:^|\/)gemini-3[.-]1-pro(?:-|$)/;
-const GEMINI_3_PRO_PATTERN = /(?:^|\/)gemini-3-pro(?:-|$)/;
-
-// INV-06: Always emit string ThinkingLevel enum names on JSON wire because
-// generativelanguage.v1main swaps XHIGH=6/MAX=7 vs aiplatform.master (MAX=6/XHIGH=7).
-function resolveGoogleThinkingLevel(name: string, majorVersion: number, effort: AnyEffort): GoogleThinkingLevel {
-  const isGemini4 = majorVersion === 4;
-  const supportsExtended = isGemini4 || GEMINI_3_EXTENDED_LEVEL_PATTERN.test(name);
-  if (effort === 'max' || effort === 'ultra') return supportsExtended ? 'MAX' : 'HIGH';
-  if (effort === 'xhigh') return supportsExtended ? 'XHIGH' : 'HIGH';
-  if (effort === 'high') return 'HIGH';
-  if (effort === 'medium') return GEMINI_3_PRO_PATTERN.test(name) ? 'HIGH' : 'MEDIUM';
-  const supportsMinimal = isGemini4 || GEMINI_3_MINIMAL_LEVEL_PATTERN.test(name);
-  if (supportsMinimal && (effort === 'none' || effort === 'minimal')) return 'MINIMAL';
-  return 'LOW';
 }
 
 function applyGoogleEffort(
