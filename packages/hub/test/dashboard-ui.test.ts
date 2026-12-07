@@ -7,12 +7,16 @@ import { BUILTIN_PROVIDERS } from '../src/providers/provider-catalog.js';
 import { validateWebhookUrl } from '../src/console-api.js';
 import { postValidatedWebhook } from '../src/router.js';
 
-const html = fs.readFileSync(new URL('../dashboard/index.html', import.meta.url), 'utf8');
+const CONSOLE_SCRIPTS = ['core', 'activity', 'config', 'models', 'providers', 'analytics', 'operations'];
+const html = fs.readFileSync(new URL('../console/index.html', import.meta.url), 'utf8');
+const consoleScript = CONSOLE_SCRIPTS.map((name) =>
+  fs.readFileSync(new URL(`../console/js/${name}.js`, import.meta.url), 'utf8'),
+).join('\n');
 function definition(name: string, next: string): string {
-  const start = html.indexOf(`function ${name}(`);
-  const end = html.indexOf(`function ${next}(`, start);
-  assert.ok(start >= 0 && end > start);
-  return html.slice(start, end);
+  const start = consoleScript.indexOf(`function ${name}(`);
+  const end = consoleScript.indexOf(`function ${next}(`, start);
+  assert.ok(start >= 0 && end > start, `Expected ${name}..${next} in modular console scripts`);
+  return consoleScript.slice(start, end);
 }
 
 function fixture() {
@@ -71,7 +75,7 @@ test('model picker uses fetched rows when the selected-model list is empty and s
 });
 
 test('login redirect stays on the dashboard origin and tolerates malformed next URLs', () => {
-  const login = fs.readFileSync(new URL('../dashboard/login.html', import.meta.url), 'utf8');
+  const login = fs.readFileSync(new URL('../console/login.html', import.meta.url), 'utf8');
   const start = login.indexOf('const params =');
   const end = login.indexOf('const stored =', start);
   for (const [next, expected] of [
@@ -106,8 +110,8 @@ test('history Replay handles colon IDs and sends only the stored request ID and 
 function providerFixture() {
   const dom = new JSDOM(html, { url: 'http://localhost/', runScripts: 'outside-only' });
   const w = dom.window as any;
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)![1];
-  w.eval(script.slice(0, script.indexOf('// ---- Init ----')));
+  assert.equal(/<script>[\s\S]{200,}<\/script>/.test(html), false, 'index.html must load modular /js/*.js files instead of an inline monolith');
+  w.eval(consoleScript);
   const providers = [...BUILTIN_PROVIDERS, {
     id: 'future-cloud', name: 'Future Cloud', envKey: 'FUTURE_API_KEY',
     baseUrlEnv: 'FUTURE_BASE_URL', baseUrl: 'https://future.invalid/v1',
@@ -155,7 +159,8 @@ test('registry metadata supplies settings, routing and model selectors including
     w.renderPricingEditor({});
     assert.ok(w.document.getElementById('pe-future-cloud'));
     assert.ok(w.collectPricingFromEditor()['future-cloud']);
-    assert.ok(w.document.querySelector('img[src="/antigravity-logo.png"], img[src="antigravity-logo.png"]'), 'official dashboard logo stays intact');
+    assert.ok(w.document.querySelector('img[src="/logo.png"], img[src="logo.png"]'), 'CustGrav brand console logo is rendered');
+    assert.equal(w.document.querySelector('img[src*="antigravity-logo"]'), null, 'legacy logo asset must not be referenced');
   } finally { dom.window.close(); }
 });
 

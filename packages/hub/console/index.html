@@ -1,0 +1,904 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CustGrav Hub Console</title>
+<link rel="icon" href="/logo.png">
+<link rel="stylesheet" href="/console.css">
+<script src="/vendor/chart.umd.js"></script>
+</head>
+<body>
+
+<!-- Sidebar -->
+<aside class="sidebar">
+  <div class="sidebar-header">
+    <img src="/logo.png" alt="CustGrav" class="logo-img" width="28" height="28">
+    <div class="brand">
+      <h1>CustGrav</h1>
+      <span>Hub Console</span>
+    </div>
+  </div>
+  <nav class="nav">
+    <div class="nav-item active" data-tab="dashboard">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg>
+      <span>Dashboard</span>
+    </div>
+    <div class="nav-item" data-tab="requests">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+      <span>Requests</span>
+      <span class="badge" id="reqBadge">0</span>
+    </div>
+    <div class="nav-item" data-tab="config">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <span>Config</span>
+    </div>
+    <div class="nav-item" data-tab="models">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+      <span>Models</span>
+    </div>
+    <div class="nav-item" data-tab="browse">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      <span>Browse Models</span>
+    </div>
+    <div class="nav-item" data-tab="cost">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+      <span>Cost</span>
+    </div>
+    <div class="nav-item" data-tab="log">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M16 13H8M16 17H8M10 9H8"/></svg>
+      <span>Live Log</span>
+    </div>
+    <div class="nav-item" data-tab="history">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+      <span>History</span>
+    </div>
+    <div class="nav-item" data-tab="sessions">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><line x1="8" y1="7" x2="16" y2="7"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+      <span>Sessions</span>
+    </div>
+    <div class="nav-item" data-tab="model-options">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <span>Model Options</span>
+    </div>
+  </nav>
+  <div class="sidebar-footer">
+    <div class="proxy-status-indicator online" id="statusDot"></div>
+    <div class="footer-info">
+      <div class="p-status" id="statusText">Running</div>
+      <div class="p-provider" id="providerText">nvidia</div>
+    </div>
+  </div>
+  <div class="sidebar-toggle" onclick="toggleSidebar()" title="Toggle sidebar">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+    <span>Collapse</span>
+  </div>
+</aside>
+
+<!-- Main -->
+<div class="main">
+  <header class="topbar">
+    <div class="topbar-left">
+      <h2 id="pageTitle">Dashboard</h2>
+      <span class="subtitle" id="pageSubtitle">Overview &amp; stats</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:6px">
+      <div class="search-wrap" style="width:180px;position:relative">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="position:absolute;left:7px;top:50%;transform:translateY(-50%);width:13px;height:13px;color:var(--text3);pointer-events:none"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="text" id="globalSearch" placeholder="Search (/)..." onkeydown="if(event.key==='Enter')searchAll()" style="width:100%;padding:5px 8px 5px 26px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--text);font-size:12px;font-family:var(--font);outline:none">
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button class="btn btn-ghost btn-sm" onclick="reloadAll()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:13px"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+        Refresh
+      </button>
+    </div>
+  </header>
+
+  <main class="content">
+
+    <!-- Dashboard -->
+    <section class="section active" id="sec-dashboard">
+      <div class="stat-grid" id="statsGrid">
+        <div class="stat-card">
+          <div class="icon-wrap purple">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          </div>
+          <div class="s-label">Requests</div>
+          <div class="s-value" id="statRequests">0</div>
+          <div class="s-sub">total proxied</div>
+        </div>
+        <div class="stat-card">
+          <div class="icon-wrap green">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          </div>
+          <div class="s-label">Tokens</div>
+          <div class="s-value" id="statTokens">0</div>
+          <div class="s-sub" id="statTokensSub" style="font-size:10px;color:var(--text3)">prompt + output</div>
+        </div>
+        <div class="stat-card" style="grid-column:span 1">
+          <div class="icon-wrap" style="background:rgba(96,165,250,0.1);color:var(--blue)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+          </div>
+          <div class="s-label">Prompt Tokens</div>
+          <div class="s-value" id="statPromptTokens" style="font-size:20px">0</div>
+          <div class="s-sub">input to model</div>
+        </div>
+        <div class="stat-card" style="grid-column:span 1">
+          <div class="icon-wrap" style="background:var(--accentDim);color:var(--accent)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          </div>
+          <div class="s-label">Output Tokens</div>
+          <div class="s-value" id="statOutputTokens" style="font-size:20px">0</div>
+          <div class="s-sub">generated by model</div>
+        </div>
+        <div class="stat-card">
+          <div class="icon-wrap yellow">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+          </div>
+          <div class="s-label">Tool Calls</div>
+          <div class="s-value" id="statToolCalls">0</div>
+          <div class="s-sub">function invocations</div>
+        </div>
+        <div class="stat-card">
+          <div class="icon-wrap red">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          </div>
+          <div class="s-label">Errors</div>
+          <div class="s-value" id="statErrors">0</div>
+          <div class="s-sub">failed requests</div>
+        </div>
+      </div>
+
+      <div class="config-row">
+        <div class="info-card">
+          <div class="ic-label">Provider</div>
+          <div class="ic-value" id="dashProvider" style="display:flex;align-items:center;gap:8px">
+            <span style="width:6px;height:6px;border-radius:50%;background:var(--green);display:inline-block"></span>
+            <span>—</span>
+          </div>
+          <div class="ic-sub" id="dashBaseUrl">—</div>
+        </div>
+        <div class="info-card">
+          <div class="ic-label">Ports</div>
+          <div class="ic-value"><span id="dashProxyPort">51000</span> <span style="color:var(--text3);font-weight:400;font-size:13px">HTTP</span> <span style="margin:0 6px;color:var(--text3)">·</span> <span id="dashApiPort">51001</span> <span style="color:var(--text3);font-weight:400;font-size:13px">HTTP</span></div>
+          <div class="ic-sub">Proxy · Dashboard</div>
+        </div>
+      </div>
+
+      <div class="env-section">
+        <h3>Environment</h3>
+        <div class="table-wrap">
+          <table><tbody id="envTable"></tbody></table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Requests -->
+    <section class="section" id="sec-requests">
+      <div class="filter-bar">
+        <div class="search-wrap" style="max-width:160px">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+          <input type="date" id="reqDate" onchange="renderRequests()" style="width:100%;padding:7px 10px 7px 32px;border-radius:8px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:13px;font-family:var(--font);outline:none">
+        </div>
+        <div class="search-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="text" id="reqFilter" placeholder="Search model, content..." oninput="renderRequests()">
+        </div>
+        <select id="reqTypeFilter" onchange="renderRequests()">
+          <option value="all">All types</option>
+          <option value="text">Text</option>
+          <option value="tool-call">Tool Calls</option>
+          <option value="error">Errors</option>
+        </select>
+        <span class="count" id="reqCount">0 requests</span>
+        <button class="btn btn-sm btn-danger" onclick="clearRequests()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+          Clear
+        </button>
+      </div>
+      <div id="requestsContent">
+        <div class="empty-state">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          <p>No requests yet</p>
+          <p class="sub">Send a message in Antigravity to see request history appear here.</p>
+        </div>
+      </div>
+      <div class="pagination" id="reqPagination" style="display:none"></div>
+    </section>
+
+    <!-- Config -->
+    <section class="section" id="sec-config">
+      <div class="form-section">
+        <h3>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          Provider
+        </h3>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Provider Priority</label>
+            <div id="providerPriorityList" style="display:flex;flex-direction:column;gap:4px;margin-top:4px"></div>
+            <div class="hint" style="margin-top:6px">Ordered list of providers for failover. Drag to reorder. First available with a configured API key wins.</div>
+          </div>
+          <div class="form-group">
+            <label>Log Level</label>
+            <select id="cfgLogLevel"><option value="debug">Debug</option><option value="info" selected>Info</option><option value="warn">Warn</option><option value="error">Error</option></select>
+            <div class="hint">Verbosity of proxy log output</div>
+          </div>
+          <div class="form-group">
+            <label>Inline Context Mode</label>
+            <select id="cfgContextStripMode">
+              <option value="lite">Lite (recommended) — compressed context, ~66% fewer tokens than full context</option>
+              <option value="strip">Strip — removes skills/plugins/identity, injects compact templates/context-full.md reference</option>
+              <option value="passthrough">Passthrough — sends full Antigravity context to the model unchanged</option>
+            </select>
+            <div class="hint">
+              <strong>Lite:</strong> uses compressed templates/context-lite.md with same behavior, ~3,500 tokens vs ~10,000.
+              <strong>Strip:</strong> removes bulk context, injects full templates/context-full.md (~10,000 tokens).
+              <strong>Passthrough:</strong> forwards everything Antigravity sends (~28,000 tokens).
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <form autocomplete="off" novalidate onsubmit="saveConfig();return false">
+        <h3>Provider credentials &amp; endpoints</h3>
+        <p class="hint" style="margin-bottom:16px">Leave API keys empty to keep saved credentials. Base URLs are shared by routing and Browse Models; leave empty to use the provider default.</p>
+        <div id="providerConfigFields" class="provider-config-grid"><p class="hint">Loading providers...</p></div>
+      </form></div>
+
+      <div class="form-section">
+        <h3>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><circle cx="12" cy="12" r="10"/><path d="M22 12a10 10 0 0 1-10 10"/><path d="M12 22A10 10 0 0 1 2 12"/><path d="M12 2a10 10 0 0 1 10 10"/></svg>
+          Network
+        </h3>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Gateway Port (HTTP)</label>
+            <input type="number" id="cfgProxyPort" placeholder="51000">
+            <div class="hint">Gateway listener; changing ports requires a restart</div>
+          </div>
+          <div class="form-group">
+            <label>Dashboard Port (HTTP)</label>
+            <input type="number" id="cfgApiPort" placeholder="51001">
+            <div class="hint">Dashboard listener; changing ports requires a restart</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <h3>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+          Retry & Failover
+        </h3>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Max Retries</label>
+            <input type="number" id="cfgRetries" placeholder="10" min="0" max="50">
+            <div class="hint">Retry attempts per provider before failover (0 = no retry)</div>
+          </div>
+          <div class="form-group">
+            <label>Backoff (ms)</label>
+            <input type="number" id="cfgBackoffMs" placeholder="1000" min="100" max="60000" step="100">
+            <div class="hint">Initial backoff in ms, doubles each retry</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <h3>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
+          Rate Limiting
+        </h3>
+        <div class="form-row" style="grid-template-columns:1fr 1fr 1fr">
+          <div class="form-group">
+            <label>Global Max Requests</label>
+            <input type="number" id="cfgRateGlobal" placeholder="60" min="0" max="1000">
+            <div class="hint">Max requests across all providers within the window (0 = unlimited)</div>
+          </div>
+          <div class="form-group">
+            <label>Per-Provider Max Requests</label>
+            <input type="number" id="cfgRateProvider" placeholder="30" min="0" max="500">
+            <div class="hint">Max requests per provider within the window (0 = unlimited)</div>
+          </div>
+          <div class="form-group">
+            <label>Window (ms)</label>
+            <input type="number" id="cfgRateWindow" placeholder="60000" min="1000" max="3600000" step="1000">
+            <div class="hint">Time window in milliseconds (60000 = 1 minute)</div>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:12px;margin-top:8px;padding:8px 12px;background:var(--surface2);border-radius:8px">
+          <span style="font-size:12px;color:var(--text2)">Current usage:</span>
+          <span style="font-size:12px;color:var(--text3)" id="rateLimitStatus">loading...</span>
+          <span style="flex:1"></span>
+          <button class="btn btn-sm btn-ghost" onclick="resetRateLimits()" style="font-size:11px">Reset counters</button>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <h3>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+          Auto Context Compaction
+        </h3>
+        <div class="form-row" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
+          <div class="form-group">
+            <label>Enabled</label>
+            <select id="cfgCompactionEnabled">
+              <option value="true">Enabled</option>
+              <option value="false">Disabled</option>
+            </select>
+            <div class="hint">Automatically compact context when approaching model limits</div>
+          </div>
+          <div class="form-group">
+            <label>Threshold</label>
+            <input type="number" id="cfgCompactionThreshold" placeholder="0.8" min="0.1" max="1.0" step="0.05">
+            <div class="hint">Trigger compaction at this % of context window (0.8 = 80%)</div>
+          </div>
+          <div class="form-group">
+            <label>Compaction Model</label>
+            <input type="text" id="cfgCompactionModel" placeholder="Same as request">
+            <div class="hint">Model for summarization (leave empty to use request model)</div>
+          </div>
+          <div class="form-group">
+            <label for="cfgCompactionEffort">Compaction Reasoning Effort</label>
+            <select id="cfgCompactionEffort">
+              <option value="inherit">Use model settings</option>
+              <option value="none">none (disable if supported)</option>
+              <option value="minimal">minimal</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+              <option value="xhigh">xhigh</option>
+            </select>
+            <div class="hint">Only gateway summary calls use this effort. Normal chat keeps its settings. Supported levels depend on the model.</div>
+          </div>
+          <div class="form-group">
+            <label>Tail Turns</label>
+            <input type="number" id="cfgCompactionTailTurns" placeholder="2" min="1" max="10">
+            <div class="hint">Recent turns to preserve verbatim during compaction</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <h3>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          Blocklist
+        </h3>
+        <div class="form-group">
+          <label>Blocked Providers</label>
+          <input type="text" id="cfgBlockProviders" placeholder="nvidia, openai" style="font-family:var(--mono)">
+          <div class="hint">Comma-separated provider IDs to block entirely</div>
+        </div>
+        <div class="form-group">
+          <label>Blocked Models</label>
+          <input type="text" id="cfgBlockModels" placeholder="gpt-4*, claude-3-opus*" style="font-family:var(--mono)">
+          <div class="hint">Comma-separated patterns (use * as wildcard, e.g., gpt-4*)</div>
+        </div>
+        <div class="form-group">
+          <label>Blocked Content Patterns</label>
+          <textarea id="cfgBlockPatterns" rows="2" placeholder="regex pattern per line" style="width:100%;padding:8px 10px;border-radius:6px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:12px;font-family:var(--mono);outline:none;resize:vertical"></textarea>
+          <div class="hint">Regular expressions (one per line). Matches against request content. Example: <code style="background:var(--surface3);padding:1px 4px;border-radius:3px">ignore.*instructions</code></div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:4px">
+          <button class="btn btn-sm btn-primary" onclick="saveBlocklist()">Save Blocklist</button>
+          <span style="font-size:11px;color:var(--text3);align-self:center" id="blocklistStatus"></span>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <h3>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M4 16l4.5-4.5 3 3L15 9l4 4"/><path d="M21 10v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><circle cx="16" cy="6" r="2"/></svg>
+          Local Models
+        </h3>
+        <div id="localDiscoveryStatus" style="font-size:12px;color:var(--text3);margin-bottom:8px">Scanning...</div>
+        <div id="localProvidersContainer" style="display:flex;flex-direction:column;gap:8px"></div>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button class="btn btn-sm" onclick="rescanLocalProviders()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+            Re-scan
+          </button>
+          <button class="btn btn-sm btn-primary" id="applyLocalBtn" onclick="applyLocalProviders()" style="display:none">Apply to Provider List</button>
+          <span style="font-size:11px;color:var(--text3);align-self:center" id="localProviderStatus"></span>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <h3>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          Dashboard Auth
+        </h3>
+        <form autocomplete="off" novalidate onsubmit="saveAuth();return false" style="display:contents">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <input type="text" id="authUsername" placeholder="Username" autocomplete="off" style="padding:7px 10px;border-radius:6px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:13px;outline:none;min-width:160px;font-family:var(--mono)">
+            <input type="password" id="authPassword" placeholder="Password" autocomplete="new-password" style="padding:7px 10px;border-radius:6px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:13px;outline:none;min-width:160px;font-family:var(--mono)">
+            <button class="btn btn-sm btn-primary" id="authSaveBtn">Save</button>
+            <span style="font-size:12px;color:var(--text3)">Authentication is required.</span>
+          </div>
+          <div id="dashboardAuthStatus" style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:6px;font-size:12px">
+            <span id="authStatusDot" style="width:8px;height:8px;border-radius:50%;display:inline-block"></span>
+            <span id="authStatusText">Checking...</span>
+          </div>
+          <p id="authWarning" style="font-size:11px;color:var(--red);display:none;margin-top:4px">After saving, you'll need to re-authenticate on the next page load.</p>
+        </form>
+      </div>
+
+      <div class="form-section">
+        <h3>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+          Gateway Transport
+        </h3>
+        <div id="certInfo" style="font-size:12px">
+          <p style="color:var(--text3)">Loading...</p>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <h3>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          Failover Webhook
+        </h3>
+        <form autocomplete="off" novalidate onsubmit="saveWebhook();return false" style="display:contents">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <input type="url" id="webhookUrlInput" placeholder="https://hooks.example.com/webhook" autocomplete="off" style="flex:1;min-width:250px;padding:7px 10px;border-radius:6px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:12px;outline:none;font-family:var(--mono)">
+            <button class="btn btn-sm btn-primary" id="webhookSaveBtn">Save</button>
+            <button class="btn btn-sm" id="webhookClearBtn" onclick="clearWebhook()" type="button" style="color:var(--text3)">Clear</button>
+            <button class="btn btn-sm" id="webhookTestBtn" onclick="testWebhook()" type="button">Test Webhook</button>
+            <span id="webhookTestResult" style="font-size:11px;color:var(--text3)"></span>
+          </div>
+        </form>
+      </div>
+
+      <div style="display:flex;gap:10px">
+        <button class="btn btn-primary" onclick="saveConfig()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+          Save Changes
+        </button>
+        <span style="font-size:12px;color:var(--text3);align-self:center">Changes saved to <code style="background:var(--surface2);padding:2px 6px;border-radius:4px;font-size:11px">.env</code> — hot-reloaded immediately</span>
+      </div>
+    </section>
+
+    <!-- Models -->
+    <section class="section" id="sec-models">
+      <div style="margin-bottom:20px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px">
+        <div>
+          <p style="font-size:14px;color:var(--text);font-weight:600;margin-bottom:4px">Model Routing Configuration</p>
+          <p style="font-size:12px;color:var(--text3)">Configure how requests are routed to providers. Changes saved to <code style="background:var(--surface2);padding:1px 5px;border-radius:3px">models.json</code></p>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center">
+          <div class="mode-toggle" id="routingModeToggle">
+            <button class="mode-toggle-btn active" data-mode="priority-chain" onclick="setRoutingMode('priority-chain')">Priority Chain</button>
+            <button class="mode-toggle-btn" data-mode="per-model-per-provider" onclick="setRoutingMode('per-model-per-provider')">Per-Model Providers</button>
+          </div>
+          <button class="btn btn-sm btn-primary" onclick="saveModelConfig()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+            Save
+          </button>
+        </div>
+      </div>
+
+      <!-- Priority chain is managed in the Config tab to avoid sync issues -->
+      <div style="padding:10px 16px;background:var(--surface2);border:1px solid var(--border2);border-radius:10px;margin-bottom:16px;display:flex;align-items:center;gap:10px">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;color:var(--accent2);flex-shrink:0"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+        <span style="font-size:12px;color:var(--text2);flex:1">Provider priority is configured in the <strong>Config</strong> tab. All models follow that global priority chain in Priority Chain mode.</span>
+        <button class="btn btn-sm" onclick="switchTab('config')">Go to Config</button>
+      </div>
+
+      <!-- Model Cards -->
+      <div class="model-cards-grid" id="modelCardsGrid"></div>
+
+      <!-- Separator -->
+      <div style="margin:24px 0;border-top:1px solid var(--border2)"></div>
+
+      <!-- Default Model Card -->
+      <div style="padding:16px;background:var(--surface);border:1px solid var(--accent);border-radius:12px;overflow:visible">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:20px;height:20px;color:var(--accent2)"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+          <div>
+            <h3 style="font-size:14px;font-weight:600;color:var(--text);margin:0">Default Model</h3>
+            <p style="font-size:11px;color:var(--text3);margin:0">Handles ALL unknown model requests from Antigravity (e.g. gemini-2.5-flash, gemini-pro-agent, title generation)</p>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:140px 1fr;gap:12px;align-items:end">
+          <div class="model-card-field" style="margin-bottom:0">
+            <label>Provider</label>
+            <div id="defaultProviderSelect" style="position:relative"></div>
+          </div>
+          <div class="model-card-field" style="margin-bottom:0">
+            <label>Model</label>
+            <div id="defaultModelSelect" style="position:relative"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Custom Model Mapping -->
+      <div style="margin-top:16px;padding:14px 16px;background:var(--surface);border:1px dashed var(--border2);border-radius:10px;overflow:visible">
+        <p style="font-size:13px;color:var(--text);margin-bottom:4px;font-weight:600">Add Custom Model Mapping</p>
+        <p style="font-size:11px;color:var(--text3);margin-bottom:12px">Map any model name Antigravity sends to a specific provider + model. Overrides the default model for that specific name.</p>
+
+        <!-- Model Fallback Info -->
+        <div style="padding:10px 12px;background:var(--surface2);border:1px solid var(--border2);border-radius:8px;margin-bottom:12px">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;color:var(--accent2)"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            <span style="font-size:12px;font-weight:600;color:var(--text)">Model Fallback</span>
+          </div>
+          <p style="font-size:11px;color:var(--text3);margin:0 0 6px 0">Each provider can have multiple fallback models. If the primary model fails, the proxy tries fallback models in order before moving to the next provider.</p>
+          <p style="font-size:11px;color:var(--text3);margin:0">To configure: edit <code style="background:var(--surface);padding:1px 4px;border-radius:3px;font-size:10px">models.json</code> and use array syntax: <code style="background:var(--surface);padding:1px 4px;border-radius:3px;font-size:10px">"zen": ["primary-model", "fallback-model"]</code></p>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 140px 1fr auto;gap:8px;align-items:end">
+          <div class="model-card-field" style="margin-bottom:0">
+            <label>Model Name (sent by Antigravity)</label>
+            <input id="customModelAlias" type="text" placeholder="e.g. gemini-2.5-flash" style="width:100%;padding:8px 12px;border-radius:6px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:13px;font-family:var(--mono);outline:none">
+          </div>
+          <div class="model-card-field" style="margin-bottom:0">
+            <label>Provider</label>
+            <div id="customModelProvider" style="position:relative"></div>
+          </div>
+          <div class="model-card-field" style="margin-bottom:0">
+            <label>Resolved Model</label>
+            <div id="customModelResolved" style="position:relative"></div>
+          </div>
+          <button class="btn btn-sm btn-primary" onclick="addCustomModelMapping()" style="margin-bottom:0;height:36px">+ Add</button>
+        </div>
+        <div id="customModelMappingsList" style="margin-top:12px"></div>
+      </div>
+
+      <!-- Model Fallback Configuration -->
+      <div style="margin-top:16px;padding:14px 16px;background:var(--surface);border:1px solid var(--border2);border-radius:10px">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+          <div>
+            <p style="font-size:13px;color:var(--text);margin:0;font-weight:600">Model Fallback Configuration</p>
+            <p style="font-size:11px;color:var(--text3);margin:4px 0 0 0">Configure multiple fallback models per provider. If primary model fails, proxy tries fallbacks in order.</p>
+          </div>
+          <button class="btn btn-sm btn-primary" onclick="saveModelConfig()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+            Save
+          </button>
+        </div>
+
+        <!-- Add Fallback Model Form -->
+        <div style="padding:10px 12px;background:var(--surface2);border:1px dashed var(--border2);border-radius:8px;margin-bottom:12px">
+          <p style="font-size:11px;color:var(--text3);margin:0 0 8px 0">Add fallback model to existing provider mapping:</p>
+          <div style="display:grid;grid-template-columns:1fr 140px 1fr auto;gap:8px;align-items:end">
+            <div class="model-card-field" style="margin-bottom:0">
+              <label>Model Alias (Antigravity name)</label>
+              <input id="fallbackModelAlias" type="text" placeholder="e.g. gemini-3.5-flash" style="width:100%;padding:7px 10px;border-radius:6px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:12px;font-family:var(--mono);outline:none">
+            </div>
+            <div class="model-card-field" style="margin-bottom:0">
+              <label>Provider</label>
+              <div id="fallbackProviderSelect" style="position:relative"></div>
+            </div>
+            <div class="model-card-field" style="margin-bottom:0">
+              <label>Fallback Model Name</label>
+              <input id="fallbackModelName" type="text" placeholder="e.g. deepseek-v4-flash-free" style="width:100%;padding:7px 10px;border-radius:6px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:12px;font-family:var(--mono);outline:none">
+            </div>
+            <button class="btn btn-sm btn-primary" onclick="addFallbackModel()" style="margin-bottom:0;height:34px">+ Add</button>
+          </div>
+        </div>
+
+        <!-- Current Fallback Configurations -->
+        <div id="fallbackConfigList" style="max-height:300px;overflow-y:auto">
+          <p style="color:var(--text3);font-size:12px;margin:0">Loading...</p>
+        </div>
+      </div>
+
+      <!-- Context Window Configuration -->
+      <div style="margin-top:16px;padding:14px 16px;background:var(--surface);border:1px solid var(--border2);border-radius:10px">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+          <div>
+            <p style="font-size:13px;color:var(--text);margin:0;font-weight:600">Context Window Configuration</p>
+            <p style="font-size:11px;color:var(--text3);margin:4px 0 0 0">Set context window sizes for models. Used by auto-compaction to know when to trigger.</p>
+          </div>
+          <button class="btn btn-sm btn-primary" onclick="saveContextWindows()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+            Save
+          </button>
+        </div>
+
+        <!-- Add Context Window Form -->
+        <div style="padding:10px 12px;background:var(--surface2);border:1px dashed var(--border2);border-radius:8px;margin-bottom:12px">
+          <p style="font-size:11px;color:var(--text3);margin:0 0 8px 0">Add or update context window for a model:</p>
+          <div style="display:grid;grid-template-columns:1fr 140px auto;gap:8px;align-items:end">
+            <div class="model-card-field" style="margin-bottom:0">
+              <label>Model Name</label>
+              <input id="cwModelInput" type="text" placeholder="e.g. mimo-v2.5-free" style="width:100%;padding:7px 10px;border-radius:6px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:12px;font-family:var(--mono);outline:none">
+            </div>
+            <div class="model-card-field" style="margin-bottom:0">
+              <label>Context Window (tokens)</label>
+              <input id="cwTokensInput" type="number" placeholder="128000" min="1000" style="width:100%;padding:7px 10px;border-radius:6px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:12px;font-family:var(--mono);outline:none">
+            </div>
+            <button class="btn btn-sm btn-primary" onclick="addContextWindow()" style="margin-bottom:0;height:34px">+ Add</button>
+          </div>
+        </div>
+
+        <!-- Current Context Windows -->
+        <div id="contextWindowList" style="max-height:300px;overflow-y:auto">
+          <p style="color:var(--text3);font-size:12px;margin:0">Loading...</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Browse -->
+    <section class="section" id="sec-browse">
+      <div style="margin-bottom:16px">
+        <p style="font-size:13px;color:var(--text2)">Fetch available models from any provider, toggle what you want, add them to your config.</p>
+      </div>
+      <form onsubmit="browseFetch(false);return false" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
+        <div id="browseProviderSelect" style="width:160px"></div>
+        <input type="password" autocomplete="new-password" id="browseApiKey" placeholder="API key (optional)" style="padding:6px 10px;border-radius:6px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:12px;outline:none;width:200px;font-family:var(--mono)">
+        <button class="btn btn-sm" id="browseFetchBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg> Fetch</button>
+        <button class="btn btn-sm btn-ghost" id="browseRefreshBtn" type="button" onclick="browseFetch(true)" data-tooltip="Force-refresh from provider, bypass cache" title="Force-refresh from provider (bypass 10-min cache)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg> Refresh</button>
+        <span id="browseFetchStatus" style="font-size:11px;color:var(--text3)"></span>
+      </form>
+      <div id="browseResultsPanel" style="display:none">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+          <svg viewBox="0 0 24 24" fill="none" stroke="var(--text3)" stroke-width="2" style="width:14px;height:14px;flex-shrink:0"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input id="browseSearch" placeholder="Search models..." oninput="renderBrowseModels()" style="flex:1;padding:6px 10px;border-radius:6px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:12px;font-family:var(--mono);outline:none">
+          <span id="browseResultCount" style="font-size:12px;color:var(--text3);white-space:nowrap">0 models</span>
+        </div>
+        <div id="browseModelList" style="max-height:400px;overflow-y:auto;border:1px solid var(--border2);border-radius:8px;padding:4px"></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px;padding:4px 8px">
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text3);cursor:pointer">
+            <input type="checkbox" id="browseToggleAll" onchange="browseToggleAllChange()" style="accent-color:var(--accent)"> Select all
+          </label>
+          <button class="btn btn-sm btn-primary" onclick="browseAddSelected()">+ Add Selected to Config</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Cost -->
+    <section class="section" id="sec-cost">
+      <div style="margin-bottom:16px">
+        <p style="font-size:13px;color:var(--text2)">Usage and cost tracking. Charts show token consumption (per 1M tokens in USD). Hover for details. Set prices in the Pricing Config editor below.</p>
+      </div>
+
+      <div class="filter-bar" style="flex-wrap:wrap;margin-bottom:16px">
+        <div class="search-wrap" style="max-width:200px;position:relative">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="position:absolute;left:10px;top:50%;transform:translateY(-50%);width:14px;height:14px;color:var(--text3)"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+          <input type="date" id="costDate" onchange="loadCostData()" style="width:100%;padding:7px 10px 7px 32px;border-radius:8px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:13px;font-family:var(--font);outline:none">
+        </div>
+        <button class="btn btn-sm" id="costTodayBtn" onclick="setCostToday()" style="padding:6px 12px">Today</button>
+        <button class="btn btn-sm btn-ghost" id="costAllBtn" onclick="setCostAll()" style="padding:6px 12px">All time</button>
+        <span class="count" id="costScopeLabel">all time</span>
+        <span style="flex:1"></span>
+        <span style="font-size:11px;color:var(--text3)">Clear date to view all time</span>
+      </div>
+
+      <div class="cost-summary" id="costSummary">
+        <div class="stat-card">
+          <div class="icon-wrap purple">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+          </div>
+          <div class="s-label">Total Cost</div>
+          <div class="s-value" id="costTotalVal">$0.00</div>
+          <div class="s-sub" id="costTotalSub">all time</div>
+        </div>
+        <div class="stat-card">
+          <div class="icon-wrap green">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          </div>
+          <div class="s-label">Total Tokens</div>
+          <div class="s-value" id="costTotalTokens">0</div>
+          <div class="s-sub" id="costTotalTokensSub">prompt + output</div>
+        </div>
+        <div class="stat-card">
+          <div class="icon-wrap yellow">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          </div>
+          <div class="s-label">Total Requests</div>
+          <div class="s-value" id="costTotalReqs">0</div>
+          <div class="s-sub" id="costTotalReqsSub">routed through proxy</div>
+        </div>
+        <div class="stat-card">
+          <div class="icon-wrap red">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          </div>
+          <div class="s-label">Avg Cost / Req</div>
+          <div class="s-value" id="costAvgCost">$0.00</div>
+          <div class="s-sub" id="costAvgCostSub">per request average</div>
+        </div>
+      </div>
+
+      <div id="costContent" style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+        <div class="card">
+          <div class="card-header">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
+            By Provider
+            <span style="flex:1"></span>
+            <span style="font-size:11px;color:var(--text3);cursor:pointer;text-decoration:underline;text-decoration-style:dotted;user-select:none" onclick="toggleCostTable('costByProviderTable')">table</span>
+          </div>
+          <div class="chart-wrap"><canvas id="costByProviderChart"></canvas></div>
+          <div class="cost-table" id="costByProviderTable"><div style="color:var(--text3);padding:4px">Loading...</div></div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+            By Model
+            <span style="flex:1"></span>
+            <span style="font-size:11px;color:var(--text3);cursor:pointer;text-decoration:underline;text-decoration-style:dotted;user-select:none" onclick="toggleCostTable('costByModelTable')">table</span>
+          </div>
+          <div class="chart-wrap"><canvas id="costByModelChart"></canvas></div>
+          <div class="cost-table" id="costByModelTable"><div style="color:var(--text3);padding:4px">Loading...</div></div>
+        </div>
+        <div class="card" style="grid-column:1/-1">
+          <div class="card-header">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            By Day
+            <span style="flex:1"></span>
+            <span style="font-size:11px;color:var(--text3);cursor:pointer;text-decoration:underline;text-decoration-style:dotted;user-select:none" onclick="toggleCostTable('costByDayTable')">table</span>
+          </div>
+          <div class="chart-wrap" style="min-height:260px"><canvas id="costByDayChart"></canvas></div>
+          <div class="cost-table" id="costByDayTable"><div style="color:var(--text3);padding:4px">Loading...</div></div>
+        </div>
+      </div>
+
+      <!-- Pricing Config Editor -->
+      <div class="env-section" style="margin-top:16px">
+        <h3>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          Pricing Configuration
+        </h3>
+        <p style="font-size:12px;color:var(--text3);margin-bottom:12px">Edit per-model pricing. Set input/output to 0 for free models. Changes save to pricing.json.</p>
+        <div style="margin-bottom:12px;display:flex;align-items:center;gap:10px;padding:8px 12px;background:var(--surface2);border-radius:8px">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;user-select:none">
+            <input type="checkbox" id="pricingAutoFree" onchange="toggleAutoFree()" style="accent-color:var(--accent);width:16px;height:16px">
+            Auto-detect free providers (NVIDIA, Ollama, vLLM, LM Studio always <strong>$0</strong>)
+          </label>
+          <span style="flex:1"></span>
+          <span style="font-size:11px;color:var(--text3)" id="pricingStatus"></span>
+          <button class="btn btn-sm" onclick="savePricingConfig()">Save Changes</button>
+          <button class="btn btn-sm btn-ghost" onclick="loadPricingConfig()">Discard</button>
+        </div>
+        <div id="pricingEditor"><div style="color:var(--text3);font-size:13px;padding:12px">Loading pricing data...</div></div>
+      </div>
+    </section>
+
+    <!-- Live Log -->
+    <section class="section" id="sec-log">
+      <div class="log-section">
+        <div class="log-bar">
+          <label>Level</label>
+          <select id="logLevelFilter" onchange="applyLogFilter()">
+            <option value="all">All</option><option value="debug">Debug</option><option value="info">Info</option>
+            <option value="warn">Warn</option><option value="error">Error</option>
+          </select>
+          <label class="toggle-label">
+            <input type="checkbox" id="logAutoScroll" checked>
+            <span style="user-select:none">Auto-scroll</span>
+          </label>
+          <button class="btn btn-sm btn-ghost" onclick="clearLogView()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            Clear
+          </button>
+        </div>
+        <div class="log-out" id="logOutput">
+          <div class="log-e"><span class="ts">—</span><span class="lvl INFO">INFO</span>Dashboard ready — waiting for log events...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- History -->
+    <section class="section" id="sec-history">
+      <div class="filter-bar" style="flex-wrap:wrap">
+        <div class="search-wrap" style="max-width:200px;position:relative">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="position:absolute;left:10px;top:50%;transform:translateY(-50%);width:14px;height:14px;color:var(--text3)"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+          <input type="date" id="historyDate" onchange="loadRequestsByDate()" style="width:100%;padding:7px 10px 7px 32px;border-radius:8px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:13px;font-family:var(--font);outline:none">
+        </div>
+        <span class="count" id="historyCount">Select a date</span>
+        <span style="flex:1"></span>
+        <div class="search-wrap" style="max-width:180px;position:relative">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="position:absolute;left:10px;top:50%;transform:translateY(-50%);width:14px;height:14px;color:var(--text3)"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="text" id="historySearch" placeholder="Search by model/provider..." oninput="filterHistory()" style="width:100%;padding:7px 10px 7px 32px;border-radius:8px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:13px;font-family:var(--font);outline:none">
+        </div>
+      </div>
+      <div id="historyDateList" style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 12px"></div>
+      <div class="stat-grid" id="historyStats" style="grid-template-columns:repeat(4,1fr);margin-bottom:16px;display:none">
+        <div class="stat-card"><div class="s-label">Requests</div><div class="s-value" id="hsReqs" style="font-size:22px">0</div></div>
+        <div class="stat-card"><div class="s-label">Total Tokens</div><div class="s-value" id="hsTokens" style="font-size:22px">0</div></div>
+        <div class="stat-card"><div class="s-label">Total Cost</div><div class="s-value" id="hsCost" style="font-size:22px">$0.00</div></div>
+        <div class="stat-card"><div class="s-label">Avg Duration</div><div class="s-value" id="hsDuration" style="font-size:22px">—</div></div>
+      </div>
+      <div id="historyContent">
+        <div class="empty-state">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          <p>Select a date to see request history</p>
+          <p class="sub">Each row is one request routed through the proxy.</p>
+        </div>
+      </div>
+      <div class="pagination" id="historyPagination" style="display:none;margin-top:12px"></div>
+    </section>
+
+    <!-- Model Options (Reasoning Effort) -->
+    <section class="section" id="sec-model-options">
+      <div style="margin-bottom:20px">
+        <p style="font-size:13px;color:var(--text2)">Per-model inference options. The proxy auto-detects models that support <code style="background:var(--surface2);padding:1px 5px;border-radius:3px">reasoning_effort</code> (DeepSeek R-series, NVIDIA stepfun, OpenAI o-series, etc.) and lets you pin a level for each.</p>
+        <p style="font-size:12px;color:var(--text3);margin-top:4px">Settings are applied to every request that resolves to that model name. Saved to <code style="background:var(--surface2);padding:1px 5px;border-radius:3px">reasoning-effort.json</code></p>
+      </div>
+
+      <div class="form-section" style="margin-bottom:16px">
+        <h3>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><circle cx="12" cy="12" r="10"/><path d="M12 8v4l3 3"/></svg>
+          Reasoning Effort
+          <span style="flex:1"></span>
+          <button class="btn btn-sm btn-ghost" onclick="loadReasoningEffort()">↻ Refresh</button>
+        </h3>
+
+        <div id="reAutoDetected" style="margin-bottom:16px">
+          <div style="font-size:12px;color:var(--text3);font-weight:600;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:8px">Auto-detected from your model map</div>
+          <div id="reAutoList" style="display:flex;flex-direction:column;gap:6px">
+            <div style="font-size:12px;color:var(--text3);padding:8px">Loading...</div>
+          </div>
+        </div>
+
+        <div id="reManual" style="margin-bottom:12px">
+          <div style="font-size:12px;color:var(--text3);font-weight:600;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:8px">Manual overrides (any model)</div>
+          <div id="reManualList" style="display:flex;flex-direction:column;gap:6px"></div>
+          <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
+            <input id="reManualModel" placeholder="model name, e.g. deepseek/deepseek-r1" style="flex:1;max-width:320px;padding:7px 10px;border-radius:6px;border:1px solid var(--border2);background:#111115;color:var(--text);font-size:12px;font-family:var(--mono);outline:none">
+            <select id="reManualEffort" style="padding:7px 10px;border-radius:6px;border:1px solid var(--border2);background:#111115;color:var(--text);font-size:12px;outline:none">
+              <option value="low">low</option>
+              <option value="medium" selected>medium</option>
+              <option value="high">high</option>
+              <option value="max">max</option>
+            </select>
+            <button class="btn btn-sm btn-primary" onclick="reAddManual()">Add</button>
+          </div>
+        </div>
+
+        <div style="padding:12px;background:var(--surface2);border-radius:8px;font-size:12px;color:var(--text3);line-height:1.6">
+          <strong style="color:var(--text2)">Effort levels:</strong>
+          <span style="margin-left:8px"><strong style="color:var(--text)">default</strong> — let the model decide (no parameter sent)</span> ·
+          <strong style="color:var(--text)">low</strong> — minimal thinking, fastest ·
+          <strong style="color:var(--text)">medium</strong> — balanced ·
+          <strong style="color:var(--text)">high</strong> — deeper reasoning ·
+          <strong style="color:var(--text)">max</strong> — maximum thinking budget (slowest, most capable)
+        </div>
+      </div>
+    </section>
+
+    <!-- Sessions -->
+    <section class="section" id="sec-sessions">
+      <div style="margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
+        <div>
+          <p style="font-size:14px;color:var(--text);font-weight:600;margin-bottom:4px">Session Logs</p>
+          <p style="font-size:12px;color:var(--text3)">DB-backed session files with request counts. Select sessions to compare or view details.</p>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <span id="sessSelectedCount" style="font-size:12px;color:var(--text3);display:none">0 selected</span>
+          <button class="btn btn-sm btn-primary" id="sessCompareBtn" onclick="sessCompare()" style="display:none">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px"><path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/></svg>
+            Compare
+          </button>
+          <button class="btn btn-sm btn-ghost" onclick="sessClearCompare()" style="display:none" id="sessClearBtn">Clear</button>
+          <button class="btn btn-sm" onclick="loadSessions()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            Refresh
+          </button>
+        </div>
+      </div>
+      <div id="sessionsContent">
+        <div class="empty-state">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><line x1="8" y1="7" x2="16" y2="7"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+          <p>No sessions yet</p>
+          <p class="sub">Sessions appear here as requests are made through the proxy.</p>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="/js/core.js"></script>
+<script src="/js/activity.js"></script>
+<script src="/js/config.js"></script>
+<script src="/js/models.js"></script>
+<script src="/js/providers.js"></script>
+<script src="/js/analytics.js"></script>
+<script src="/js/operations.js"></script>
+<script src="/js/init.js"></script>
+</body>
+</html>

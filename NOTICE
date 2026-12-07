@@ -23,8 +23,3 @@ Third-Party Components and Upstream Notices
 2. Chart.js (MIT License)
    License text: THIRD_PARTY_LICENSES/chartjs.MIT
    Bundled UMD library used for request/usage analytics charts in the Web Console.
-
-3. Transitional press icon (removed in Web Console v2 UI)
-   `gateway/dashboard/antigravity-logo.png` originates from Google Antigravity
-   official press assets (https://antigravity.google/press) and is retained only
-   until replaced by `brand/logo.png` in the modular Web Console refresh.

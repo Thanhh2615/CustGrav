@@ -35,10 +35,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function findDashboardDir(): string {
   const candidates = [
-    path.resolve(__dirname, '..', 'dashboard'),
-    path.resolve(__dirname, 'dashboard'),
-    path.resolve(process.cwd(), 'dashboard'),
-    path.resolve(process.cwd(), 'proxy', 'dashboard'),
+    path.resolve(__dirname, '..', 'console'),
+    path.resolve(__dirname, 'console'),
+    path.resolve(process.cwd(), 'console'),
   ];
   for (const dir of candidates) {
     if (fs.existsSync(path.join(dir, 'index.html'))) return dir;
@@ -297,7 +296,7 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
     const ext = path.extname(url.pathname).toLowerCase();
     if (ext && staticExts[ext] && !url.pathname.startsWith('/api/')) {
       const filePath = path.resolve(dashboardDir, '.' + url.pathname);
-      if (filePath.startsWith(dashboardDir + path.sep) && fs.existsSync(filePath)) {
+      if (filePath.startsWith(dashboardDir + path.sep) && fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
         res.writeHead(200, {
           'content-type': staticExts[ext],
           'cache-control': 'public, max-age=3600',
