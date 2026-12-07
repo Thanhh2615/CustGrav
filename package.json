@@ -6,7 +6,7 @@
   "homepage": "https://github.com/Thanhh2615/CustGrav",
   "author": "Thanhh2615",
   "license": "Apache-2.0",
-  "main": "dist/main.js",
+  "main": "dist/desktop.js",
   "engines": {
     "node": ">=22.12.0"
   },
@@ -49,9 +49,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.1",
     "chrome-devtools-mcp": "^1.12.0",
-    "electron-log": "^5.4.3",
-    "electron-updater": "^6.8.11",
-    "shell-env": "^4.0.3"
+    "electron-log": "^5.4.3"
   },
   "devDependencies": {
     "@electron/asar": "4.3.0",

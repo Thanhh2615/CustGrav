@@ -8,11 +8,6 @@ const fsMock = vi.hoisted(() => ({
   readCounts: new Map<string, number>(),
 }));
 
-const promisesMock = vi.hoisted(() => ({
-  renameFailures: 0,
-  renameCalls: 0,
-}));
-
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   return {
@@ -43,23 +38,6 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
-vi.mock('fs/promises', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('fs/promises')>();
-  return {
-    ...actual,
-    rename: async (...args: Parameters<typeof actual.rename>) => {
-      promisesMock.renameCalls += 1;
-      if (promisesMock.renameFailures > 0) {
-        promisesMock.renameFailures -= 1;
-        const error = new Error('transient rename failure') as NodeJS.ErrnoException;
-        error.code = 'EPERM';
-        throw error;
-      }
-      return actual.rename(...args);
-    },
-  };
-});
-
 vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [] } }));
 
 import * as fs from 'node:fs';
@@ -67,7 +45,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { ModelStore, writeJsonAtomic } from '../modelStore';
 import { acquireFileLockSync, releaseFileLock } from '../fileLock';
-import { StorageManager } from '../storage';
 
 const directories: string[] = [];
 
@@ -95,8 +72,6 @@ beforeEach(() => {
   fsMock.renameFailures = 0;
   fsMock.renameCalls = 0;
   fsMock.fsyncCalls = 0;
-  promisesMock.renameFailures = 0;
-  promisesMock.renameCalls = 0;
 });
 
 afterEach(() => {
@@ -274,31 +249,4 @@ describe('encrypted header prefix guard', () => {
       );
     },
   );
-});
-
-describe('serialized atomic app storage writes', () => {
-  it('does not lose concurrent read-modify-write updates', async () => {
-    const root = directory();
-    const storage = new StorageManager(path.join(root, 'app_storage.json'));
-    await Promise.all(
-      Array.from({ length: 20 }, (_, index) => storage.updateItems({ [`key-${index}`]: String(index) })),
-    );
-    const items = await storage.getRawItems();
-    expect(Object.keys(items)).toHaveLength(20);
-    expect(items['key-19']).toBe('19');
-  });
-
-  it('writes through a temporary file with rename retry and leaves no temp files', async () => {
-    const root = directory();
-    const storage = new StorageManager(path.join(root, 'app_storage.json'));
-    promisesMock.renameFailures = 2;
-    await storage.updateItems({ first: 'one' });
-    await storage.updateItems({ second: 'two' });
-    expect(promisesMock.renameCalls).toBeGreaterThanOrEqual(3);
-    expect(JSON.parse(fs.readFileSync(path.join(root, 'app_storage.json'), 'utf8'))).toEqual({
-      first: 'one',
-      second: 'two',
-    });
-    expect(fs.readdirSync(root).some((name) => name.endsWith('.tmp'))).toBe(false);
-  });
 });

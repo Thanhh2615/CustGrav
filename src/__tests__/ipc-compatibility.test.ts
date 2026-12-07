@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createModelManager } from '../modelManagement';
@@ -14,12 +14,11 @@ afterEach(() => {
 });
 
 type Handler = (...args: unknown[]) => unknown;
-type State = { type: string; update?: { version: string } };
 
-// Execute the production CommonJS modules with an explicit Electron boundary.
-// No app, updater, shell or network operation runs here; model files use isolated temporary homes.
+// Execute the production CommonJS addon modules with an explicit Electron boundary.
+// No app, shell or network operation runs here; model files use isolated temporary homes.
 const compiled = new Map([
-  ...['updater', 'ipcHandlers', 'customIpc', 'preload', 'contextUsagePreload'].map((name): [string, string] => [
+  ...['customIpc', 'contextUsagePreload'].map((name): [string, string] => [
     name,
     ts.transpileModule(readFileSync(path.resolve('src', `${name}.ts`), 'utf8'), {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
@@ -45,7 +44,7 @@ function loadModule(name: string, dependencies: Record<string, unknown>, globals
   return module.exports;
 }
 
-function createFixture(customOnly = false) {
+function createFixture() {
   const handlers = new Map<string, Handler>();
   const listeners = new Map<string, Set<Handler>>();
   const exposed: Record<string, Record<string, Handler>> = {};
@@ -66,7 +65,6 @@ function createFixture(customOnly = false) {
     on: vi.fn(),
     end: () => onResponse({ statusCode: responseStatus, resume: vi.fn() }),
   }));
-  const idePath = path.resolve('fixture', 'Antigravity IDE');
   const send = vi.fn((channel: string, ...args: unknown[]) => {
     for (const callback of listeners.get(channel) || []) callback({}, ...args);
   });
@@ -102,7 +100,6 @@ function createFixture(customOnly = false) {
     './modelManagement': { createModelManager },
     './modelActions': { createModelActions },
     child_process: {},
-    'electron-updater': { autoUpdater: {} },
     'electron-log/main': {},
     'fs/promises': { stat, readFile, writeFile, mkdir },
     http: { request },
@@ -111,33 +108,14 @@ function createFixture(customOnly = false) {
       encryptString: (value: string) => `encrypted:${value}`,
       decryptString: (value: string) => value.replace(/^encrypted:/, ''),
     },
-    './customScheme': { extensionAuthorities: new Map() },
-    './tray': {},
-    './ideInstall/constants': { getIdeInstallPath: () => idePath },
   };
-  const updateItems = vi.fn(async () => undefined);
-  const getItems = vi.fn(() => ({}));
-  const updater = loadModule('updater', dependencies);
   const customIpc = loadModule('customIpc', dependencies);
-  if (customOnly) {
-    customIpc.registerCustomModelHandlers();
-  } else {
-    const ipc = loadModule('ipcHandlers', { ...dependencies, './updater': updater, './customIpc': customIpc });
-    ipc.registerIpcHandlers({ getItems, updateItems });
-  }
+  customIpc.registerCustomModelHandlers();
   const globals = { window: { addEventListener: vi.fn() } };
-  const customPreload = loadModule('customPreload', dependencies, globals);
-  const contextUsagePreload = loadModule('contextUsagePreload', dependencies, globals);
-  if (!customOnly)
-    loadModule(
-      'preload',
-      { ...dependencies, './customPreload': customPreload, './contextUsagePreload': contextUsagePreload },
-      globals,
-    );
+  loadModule('customPreload', dependencies, globals);
+  loadModule('contextUsagePreload', dependencies, globals);
   return {
     handlers,
-    getItems,
-    updateItems,
     invoke: electron.ipcRenderer.invoke,
     invokeWithEvent: async (event: unknown, channel: string, ...args: unknown[]) => {
       const handler = handlers.get(channel);
@@ -149,11 +127,9 @@ function createFixture(customOnly = false) {
     mkdir,
     homePath,
     exposed,
-    updater,
     stat,
     showOpenDialog,
     showItemInFolder,
-    idePath,
     send,
     request,
     setResponseStatus: (status: number) => {
@@ -162,110 +138,9 @@ function createFixture(customOnly = false) {
   };
 }
 
-describe('renderer compatibility IPC contracts', () => {
-  let fixture: ReturnType<typeof createFixture>;
-  beforeEach(() => {
-    fixture = createFixture();
-  });
-
-  it('resolves the renderer startup state before an updater event has occurred', async () => {
-    await expect(fixture.exposed.electronUpdater.getState()).resolves.toEqual({ type: 'idle' });
-  });
-
-  it('recovers missed updater events and returns independent state snapshots', async () => {
-    const state = { type: 'ready', update: { version: '2.12.2' } };
-    fixture.updater.broadcastState(state);
-    state.update.version = 'mutated input';
-    const snapshot = (await fixture.exposed.electronUpdater.getState()) as State;
-    expect(snapshot).toEqual({ type: 'ready', update: { version: '2.12.2' } });
-    snapshot.update!.version = 'mutated snapshot';
-    await expect(fixture.exposed.electronUpdater.getState()).resolves.toEqual({
-      type: 'ready',
-      update: { version: '2.12.2' },
-    });
-  });
-
-  it('preserves subscriptions, unsubscribe, and the existing apply API', async () => {
-    const changed = vi.fn();
-    const unsubscribe = fixture.exposed.electronUpdater.onStateChanged(changed) as () => void;
-    await fixture.exposed.electronUpdater.applyUpdate();
-    expect(changed).toHaveBeenCalledWith({ type: 'ready' });
-    await expect(fixture.exposed.electronUpdater.getState()).resolves.toEqual({ type: 'ready' });
-    unsubscribe();
-    fixture.updater.broadcastState({ type: 'idle' });
-    expect(changed).toHaveBeenCalledTimes(1);
-  });
-
-  it('returns all selected workspaces while preserving the singular API', async () => {
-    const folders = [path.resolve('first folder'), path.resolve('second folder')];
-    fixture.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: folders });
-    await expect(fixture.exposed.dialog.showOpenMultipleFolderDialog()).resolves.toEqual(folders);
-    expect(fixture.showOpenDialog).toHaveBeenLastCalledWith({
-      properties: ['openDirectory', 'createDirectory', 'multiSelections'],
-      title: 'Open workspaces',
-    });
-    await expect(fixture.exposed.dialog.showOpenDialog()).resolves.toBe(folders[0]);
-    expect(fixture.showOpenDialog.mock.lastCall![0].properties).not.toContain('multiSelections');
-  });
-
-  it.each([
-    { canceled: true, filePaths: [path.resolve('ignored')] },
-    { canceled: false, filePaths: [] },
-  ])('returns undefined for a canceled or empty folder selection: %j', async (result) => {
-    fixture.showOpenDialog.mockResolvedValue(result);
-    await expect(fixture.exposed.dialog.showOpenMultipleFolderDialog()).resolves.toBeUndefined();
-  });
-
-  it('reveals an existing absolute path without executing a command', async () => {
-    const filename = path.resolve('fixture', 'folder with spaces', 'report.txt');
-    fixture.stat.mockResolvedValue({ isDirectory: () => false });
-    await expect(fixture.exposed.electronNative.revealInFilePicker(filename)).resolves.toBeUndefined();
-    expect(fixture.stat).toHaveBeenCalledWith(filename);
-    expect(fixture.showItemInFolder).toHaveBeenCalledWith(filename);
-  });
-
-  it.each(['', '   ', 'relative/path', 'https://example.com/file', `bad\0path`, null, 42])(
-    'rejects an invalid reveal argument before accessing the filesystem: %j',
-    async (filename) => {
-      await expect(fixture.exposed.electronNative.revealInFilePicker(filename)).rejects.toThrow(
-        'absolute filesystem path',
-      );
-      expect(fixture.stat).not.toHaveBeenCalled();
-      expect(fixture.showItemInFolder).not.toHaveBeenCalled();
-    },
-  );
-
-  it('does not reveal a missing file', async () => {
-    fixture.stat.mockRejectedValue(Object.assign(new Error('File not found'), { code: 'ENOENT' }));
-    await expect(fixture.exposed.electronNative.revealInFilePicker(path.resolve('missing'))).rejects.toThrow(
-      'File not found',
-    );
-    expect(fixture.showItemInFolder).not.toHaveBeenCalled();
-  });
-
-  it('reports an existing IDE installation directory', async () => {
-    fixture.stat.mockResolvedValue({ isDirectory: () => true });
-    await expect(fixture.exposed.ide.isInstalled()).resolves.toBe(true);
-    expect(fixture.stat).toHaveBeenCalledWith(fixture.idePath);
-  });
-
-  it('does not mistake a file for an IDE installation', async () => {
-    fixture.stat.mockResolvedValue({ isDirectory: () => false });
-    await expect(fixture.exposed.ide.isInstalled()).resolves.toBe(false);
-  });
-
-  it.each(['ENOENT', 'EACCES'])('keeps startup working when IDE lookup returns %s', async (code) => {
-    fixture.stat.mockRejectedValue(Object.assign(new Error(code), { code }));
-    await expect(fixture.exposed.ide.isInstalled()).resolves.toBe(false);
-  });
-
-  // Provider HTTP status/body/credential behavior is exercised against real local
-  // servers in model-management.test.ts.
-});
-
 describe('standalone custom model addon', () => {
   it('registers only addon storage channels and exposes no replacement renderer APIs', () => {
-    const fixture = createFixture(true);
+    const fixture = createFixture();
     expect([...fixture.handlers.keys()]).toEqual([
       'storage:get-custom-models',
       'storage:save-custom-model',
@@ -305,7 +180,7 @@ describe('standalone custom model addon', () => {
   });
 
   it('persists, masks, edits and deletes models using the existing configuration location', async () => {
-    const fixture = createFixture(true);
+    const fixture = createFixture();
     const model = {
       name: 'models/my-model',
       displayName: 'My model',
@@ -335,7 +210,7 @@ describe('standalone custom model addon', () => {
   });
 
   it('serves a secret-free overview and resets circuit breakers over IPC', async () => {
-    const fixture = createFixture(true);
+    const fixture = createFixture();
     const model = {
       name: 'models/overview-ipc',
       displayName: 'Overview IPC',
@@ -372,7 +247,7 @@ describe('standalone custom model addon', () => {
   });
 
   it('keeps provider connectivity failures available through its own IPC handler', async () => {
-    const fixture = createFixture(true);
+    const fixture = createFixture();
 
     await expect(
       fixture.invoke('storage:test-model-connection', {
@@ -383,7 +258,7 @@ describe('standalone custom model addon', () => {
   });
 
   it('persists and clears reasoningEffort via both undefined and JSON-serialized null', async () => {
-    const fixture = createFixture(true);
+    const fixture = createFixture();
     const model = {
       name: 'models/codex-rpc',
       displayName: 'Codex RPC',
@@ -454,7 +329,7 @@ describe('standalone custom model addon', () => {
   });
 
   it('enforces WINDOW_ORIGIN-aware IPC senderFrame validation across all registered channels with zero side effects', async () => {
-    const fixture = createFixture(false);
+    const fixture = createFixture();
     for (const allowedUrl of [
       'https://127.0.0.1:50999/',
       'https://127.0.0.1/',
@@ -492,9 +367,6 @@ describe('standalone custom model addon', () => {
       await expect(fixture.invokeWithEvent(deniedEvent, 'storage:get-custom-models')).rejects.toThrow(
         'IPC_ORIGIN_DENIED',
       );
-      await expect(fixture.invokeWithEvent(deniedEvent, 'storage:update-items', { k: 'v' })).rejects.toThrow(
-        'IPC_ORIGIN_DENIED',
-      );
     }
 
     // Every single registered IPC channel must reject untrusted origins before mutating state.
@@ -502,8 +374,6 @@ describe('standalone custom model addon', () => {
     for (const channel of fixture.handlers.keys()) {
       await expect(fixture.invokeWithEvent(foreign, channel, {})).rejects.toThrow('IPC_ORIGIN_DENIED');
     }
-    expect(fixture.updateItems).not.toHaveBeenCalled();
-    expect(fixture.getItems).not.toHaveBeenCalled();
     expect(fixture.showOpenDialog).not.toHaveBeenCalled();
     expect(fixture.showItemInFolder).not.toHaveBeenCalled();
     expect(fixture.writeFile).not.toHaveBeenCalled();
