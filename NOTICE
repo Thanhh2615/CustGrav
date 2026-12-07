@@ -1,0 +1,30 @@
+CustGrav
+Copyright 2026 Thanhh2615
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+===============================================================================
+Third-Party Components and Upstream Notices
+===============================================================================
+
+1. antigravity-proxy (MIT License)
+   Source: https://github.com/12errh/antigravity-proxy
+   Commit: 457d0490ffdca79cce99b4c0acfb059aa83426b9
+   Copyright (c) 2026 Antigravity Proxy
+   License text: THIRD_PARTY_LICENSES/antigravity-proxy.MIT
+
+   Selected HTTP hub routing, provider discovery, dashboard, history, pricing,
+   reasoning, context, and utility modules are adapted from this revision.
+   CustGrav integrates them as an authenticated local/remote HTTP Gemini hub
+   with isolated SQLite persistence, lifecycle CLI management, shared protocol
+   kernel codecs, and automated tests. Provider tables and pricing entries are
+   editable defaults and token/cost totals are estimates.
+
+2. Chart.js (MIT License)
+   License text: THIRD_PARTY_LICENSES/chartjs.MIT
+   Bundled UMD library used for request/usage analytics charts in the Web Console.
+
+3. Transitional press icon (removed in Web Console v2 UI)
+   `gateway/dashboard/antigravity-logo.png` originates from Google Antigravity
+   official press assets (https://antigravity.google/press) and is retained only
+   until replaced by `brand/logo.png` in the modular Web Console refresh.

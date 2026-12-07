@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/custgrav-logo.png" width="128" height="128" alt="CustGrav logo" style="border-radius: 24px;">
+  <img src="brand/logo.png" width="128" height="128" alt="CustGrav logo" style="border-radius: 24px;">
 </p>
 
 <h1 align="center">CustGrav</h1>
@@ -198,4 +198,4 @@ npm run test:integration
 
 ## License
 
-Licensed under the **[Apache License 2.0](LICENSE)**. Third-party gateway components retain their [MIT License](gateway/LICENSE.upstream) and [provenance notes](gateway/UPSTREAM.md).
+Licensed under the **[Apache License 2.0](LICENSE)**. Third-party components retain their [MIT Licenses](THIRD_PARTY_LICENSES/antigravity-proxy.MIT) and [attribution notices](NOTICE).

@@ -182,6 +182,6 @@ generation, dashboard authentication, SQLite persistence, failover, compaction,
 and background CLI lifecycle. Live paid-provider credentials are not required.
 
 Adapted MIT components and their pinned source revision are documented in
-[UPSTREAM.md](UPSTREAM.md); the original license is retained in
-[LICENSE.upstream](LICENSE.upstream). The bundled chart library retains its
-license in `dashboard/vendor/LICENSE.chartjs.md`.
+[NOTICE](../NOTICE); the original license is retained in
+[antigravity-proxy.MIT](../THIRD_PARTY_LICENSES/antigravity-proxy.MIT). The bundled chart library retains its
+license in [chartjs.MIT](../THIRD_PARTY_LICENSES/chartjs.MIT).

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/custgrav-logo.png" width="128" height="128" alt="Logo CustGrav" style="border-radius: 24px;">
+  <img src="brand/logo.png" width="128" height="128" alt="Logo CustGrav" style="border-radius: 24px;">
 </p>
 
 <h1 align="center">CustGrav</h1>
@@ -153,4 +153,4 @@ Mở **http://127.0.0.1:51001** để quản lý provider và alias model, sau �
 
 ## Giấy phép
 
-Phát hành theo **[Apache License 2.0](LICENSE)**. Các thành phần gateway bên thứ ba giữ nguyên [giấy phép MIT](gateway/LICENSE.upstream) và ghi nhận nguồn tại [gateway/UPSTREAM.md](gateway/UPSTREAM.md).
+Phát hành theo **[Apache License 2.0](LICENSE)**. Các thành phần bên thứ ba giữ nguyên [giấy phép MIT](THIRD_PARTY_LICENSES/antigravity-proxy.MIT) và ghi nhận nguồn tại [NOTICE](NOTICE).
