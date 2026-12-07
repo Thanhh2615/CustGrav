@@ -6,7 +6,7 @@
   "homepage": "https://github.com/Thanhh2615/CustGrav",
   "author": "Thanhh2615",
   "license": "Apache-2.0",
-  "main": "dist/desktop.js",
+  "main": "packages/runtime/dist/host/desktop-hook.js",
   "workspaces": [
     "packages/*"
   ],
@@ -15,11 +15,11 @@
   },
   "scripts": {
     "kernel:build": "npm --workspace=@custgrav/kernel run build",
-    "build": "npm run kernel:build && npx tsc && node scripts/sync-kernel-dist.mjs && node scripts/bundle-preload.mjs",
+    "build": "npm run kernel:build && npm run runtime:build",
     "dev": "node scripts/bundle-preload.mjs --watch-dev",
     "test": "vitest run",
     "test:watch": "vitest",
-    "lint": "npx eslint src/**/*.ts",
+    "lint": "eslint \"packages/*/src/**/*.ts\" \"packages/*/test/**/*.ts\"",
     "lint:fix": "npx eslint src/**/*.ts --fix",
     "format": "npx prettier --write \"src/**/*.ts\"",
     "format:check": "npx prettier --check \"src/**/*.ts\"",
@@ -48,7 +48,8 @@
     "workers-ai:setup": "node scripts/workers-ai.mjs",
     "patch:check": "node scripts/deploy.mjs --check",
     "patch:restore": "node scripts/deploy.mjs --restore",
-    "test:integration": "node scripts/integration-smoke.mjs"
+    "test:integration": "node scripts/integration-smoke.mjs",
+    "runtime:build": "npm --workspace=@custgrav/runtime run build"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.1",

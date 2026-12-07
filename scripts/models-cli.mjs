@@ -104,7 +104,7 @@ export function parseModelsCliArgs(args) {
 
 function loadDefaultDeps() {
   const require = createRequire(import.meta.url);
-  const dist = path.join(repoRoot, 'dist');
+  const dist = path.join(repoRoot, 'packages', 'runtime', 'dist');
   try {
     return {
       createModelManager: require(path.join(dist, 'catalog/model-management.js')).createModelManager,

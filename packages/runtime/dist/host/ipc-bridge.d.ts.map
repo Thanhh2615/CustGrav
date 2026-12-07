@@ -1,0 +1,1 @@
+{"version":3,"file":"ipc-bridge.d.ts","sourceRoot":"","sources":["../../src/host/ipc-bridge.ts"],"names":[],"mappings":"AAOA,wBAAgB,kBAAkB,CAAC,KAAK,EAAE;IAAE,WAAW,CAAC,EAAE;QAAE,GAAG,CAAC,EAAE,MAAM,CAAA;KAAE,GAAG,IAAI,CAAA;CAAE,GAAG,IAAI,GAAG,SAAS,GAAG,OAAO,CA6B/G;AAED,wBAAgB,2BAA2B,IAAI,IAAI,CAkBlD"}

@@ -125,7 +125,7 @@ function patchMain(bytes, userDataDir) {
     ...profileEdit,
     {
       start: statement.getStart(tree),
-      text: `${MARKER}\nrequire('./modelPatch/desktop').install(() => require('./languageServer').getLsPort());\n`,
+      text: `${MARKER}\nrequire('./modelPatch/host/desktop-hook').install(() => require('./languageServer').getLsPort());\n`,
     },
   ]);
 }
@@ -629,7 +629,7 @@ export function planRuntimePatch(readVendorFile, readBuildFile, userDataDir) {
       'dist/preload.js',
       patchPreload(
         readInput(readVendorFile, 'dist/preload.js'),
-        ['customPreload.js', 'contextUsagePreload.js'].map((name) => ({ name, bytes: readInput(readBuildFile, name) })),
+        ['overlay.js', 'host/context-usage-preload.js'].map((name) => ({ name, bytes: readInput(readBuildFile, name) })),
       ),
     ],
   ]);

@@ -76,7 +76,7 @@ function detectAicodeMendelFromLog(logPath) {
 export async function diagnose(options = {}) {
   const checks = [];
   const add = (name, status, message) => checks.push({ name, status, message });
-  const dist = options.dist || path.join(root, 'dist');
+  const dist = options.dist || path.join(root, 'packages', 'runtime', 'dist');
   const missing = REQUIRED_BUILD_FILES.filter(name => !fs.existsSync(path.join(dist, name)));
   add('build', missing.length ? 'error' : 'ok', missing.length ? `Run npm run build; missing: ${missing.join(', ')}` : 'All required addon modules are present');
   const modelsFile = options.models || path.join(os.homedir(), '.gemini', 'antigravity', 'custom_models.json');

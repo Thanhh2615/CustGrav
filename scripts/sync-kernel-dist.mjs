@@ -30,7 +30,7 @@ const KERNEL_REQUIRE_RE = /require\((['"])@custgrav\/kernel(?:\/([a-z0-9/_-]+))?
 
 export function syncKernelIntoDist(options = {}) {
   const kernelCjsDir = path.resolve(options.kernelCjsDir ?? path.join(REPO_ROOT, 'packages', 'kernel', 'dist', 'cjs'));
-  const runtimeDistDir = path.resolve(options.runtimeDistDir ?? path.join(REPO_ROOT, 'dist'));
+  const runtimeDistDir = path.resolve(options.runtimeDistDir ?? path.join(REPO_ROOT, 'packages', 'runtime', 'dist'));
   const targetKernelDir = path.join(runtimeDistDir, 'kernel');
 
   if (!fs.existsSync(path.join(kernelCjsDir, 'index.js'))) {

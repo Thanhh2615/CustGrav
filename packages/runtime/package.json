@@ -1,0 +1,15 @@
+{
+  "name": "@custgrav/runtime",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CustGrav local proxy engine, credential vault, catalog, Google fleet pool, host hooks, and sandboxed overlay",
+  "main": "./dist/host/desktop-hook.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node ../../scripts/sync-kernel-dist.mjs && node ../../scripts/bundle-preload.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.overlay.json --noEmit"
+  },
+  "dependencies": {
+    "@custgrav/kernel": "*"
+  },
+  "license": "Apache-2.0"
+}

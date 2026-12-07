@@ -201,7 +201,7 @@ export async function serviceCommand(options, hooks = {}) {
     const releaseRun = acquireLock(options, 'run.lock');
     try {
       if (await health(readState(options))) throw new Error('An owned service already runs for this data directory');
-      const { startStandaloneService } = require(path.join(ROOT, 'dist', 'standaloneService.js'));
+      const { startStandaloneService } = require(path.join(ROOT, 'packages', 'runtime', 'dist', 'host', 'loopback-service.js'));
       const p = files(options);
       fs.mkdirSync(p.directory, { recursive: true, mode: 0o700 });
       const state = {
@@ -259,7 +259,7 @@ export async function serviceCommand(options, hooks = {}) {
         throw new Error(`Owned service already uses port ${current.port}; stop it before changing ports`);
       ready = current;
     } else {
-      const runtime = path.join(ROOT, 'dist', 'standaloneService.js');
+      const runtime = path.join(ROOT, 'packages', 'runtime', 'dist', 'host', 'loopback-service.js');
       if (!fs.existsSync(runtime)) throw new Error('Build the project first: npm run build');
       const p = files(options);
       if (fs.existsSync(p.log) && fs.lstatSync(p.log).isSymbolicLink()) throw new Error('Refusing linked log file');
@@ -307,7 +307,17 @@ export async function serviceCommand(options, hooks = {}) {
         throw new Error(
           'The running service cannot issue a browser sign-in code. If it was started by an earlier version, stop it and start it again.',
         );
-      const openBrowser = hooks.openBrowser || require(path.join(ROOT, 'dist', 'browserLauncher.js')).openBrowser;
+      const openBrowser = hooks.openBrowser || (async (value) => {
+        const url = new URL(value);
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Invalid browser URL');
+        const cmd = process.platform === 'win32' ? 'rundll32.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
+        const args = process.platform === 'win32' ? ['url.dll,FileProtocolHandler', url.href] : [url.href];
+        await new Promise((resolve, reject) => {
+          const child = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
+          child.once('error', reject);
+          child.once('spawn', () => { child.unref(); resolve(); });
+        });
+      });
       await openBrowser(`${result.endpoint}/_addon/#code=${handoff.code}`);
     }
     return result;

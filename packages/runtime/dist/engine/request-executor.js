@@ -1,0 +1,1491 @@
+"use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.parseBodyRetryAfterMs = void 0;
+exports.deriveOpenAIPromptCacheKey = deriveOpenAIPromptCacheKey;
+exports.getProxyMetrics = getProxyMetrics;
+exports.getProxyUptimeSec = getProxyUptimeSec;
+exports.getCircuitDetails = getCircuitDetails;
+exports.resetCircuitBreakers = resetCircuitBreakers;
+exports.stopCustomRequests = stopCustomRequests;
+exports.buildFallbackChain = buildFallbackChain;
+exports.resolveAttemptTimeoutMs = resolveAttemptTimeoutMs;
+exports.isThinkingRequestModel = isThinkingRequestModel;
+exports.runCustomModelRequest = runCustomModelRequest;
+const http = __importStar(require("http"));
+const https = __importStar(require("https"));
+const crypto_1 = require("crypto");
+const providers_1 = require("../catalog/providers");
+const google_accounts_1 = require("../fleet/google-accounts");
+const google_pool_policy_1 = require("../fleet/google-pool-policy");
+const google_access_errors_1 = require("../fleet/google-access-errors");
+const diagnostics_1 = require("./diagnostics");
+const registry = __importStar(require("./registry"));
+const circuit_breaker_1 = require("./circuit-breaker");
+const request_options_1 = require("./request-options");
+const shared_1 = require("./shared");
+const kernel_1 = require("../kernel/index.js");
+const utils_1 = require("./translators/utils");
+const artifact_metadata_1 = require("./artifact-metadata");
+const images_1 = require("./translators/images");
+const kernel_2 = require("../kernel/index.js");
+const subagent_routing_1 = require("./subagent-routing");
+const subagent_models_1 = require("./subagent-models");
+const google_pool_failover_1 = require("./google-pool-failover");
+const reasoning_replay_1 = require("./reasoning-replay");
+const kernel_3 = require("../kernel/index.js");
+Object.defineProperty(exports, "parseBodyRetryAfterMs", { enumerable: true, get: function () { return kernel_3.parseBodyRetryAfterMs; } });
+const tool_validation_1 = require("./tool-validation");
+const stream_pipeline_1 = require("./stream-pipeline");
+const circuits = new circuit_breaker_1.CircuitBreaker();
+const proxyStartedAt = Date.now();
+const controllers = new Set();
+const streamUsageOptOut = new kernel_3.CompatOptOutCache();
+const promptCacheKeyOptOut = new kernel_3.CompatOptOutCache();
+const anthropicBetaOptOut = new kernel_3.CompatOptOutCache();
+const anthropicCacheTtlOptOut = new kernel_3.CompatOptOutCache();
+const stopSequencesOptOut = new kernel_3.CompatOptOutCache();
+const PROMPT_CACHE_KEY_DOMAIN = 'antigravity-add-model:openai-prompt-cache-key:v1';
+const FALLBACK_FINGERPRINT_CHAR_LIMIT = 16384;
+const MAX_FINGERPRINT_CONTENTS = 16;
+const MAX_FINGERPRINT_PARTS = 64;
+const MAX_FINGERPRINT_DEPTH = 6;
+const MAX_FINGERPRINT_NODES = 128;
+const MAX_MEDIA_MIME_CHARS = 128;
+const MAX_MEDIA_SAMPLE_CHARS = 512;
+function nonEmptyTrimmedString(value) {
+    if (typeof value !== 'string')
+        return undefined;
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+}
+function nonBlankString(value) {
+    return typeof value === 'string' && value.trim().length > 0 ? value : undefined;
+}
+function getLabelCascadeId(body) {
+    const labels = body.labels;
+    if (!labels || typeof labels !== 'object' || Array.isArray(labels))
+        return undefined;
+    return nonEmptyTrimmedString(labels.cascade_id);
+}
+function isInitialUserContent(item) {
+    if (!item || (item.role !== undefined && item.role !== 'user'))
+        return false;
+    return Array.isArray(item.parts) && item.parts.some((part) => part && !part.functionResponse);
+}
+function feedBoundedCustomValue(value, feed, budget, seen, depth) {
+    if (budget.remaining() <= 0 || budget.nodes <= 0 || depth > MAX_FINGERPRINT_DEPTH)
+        return;
+    if (value === null || value === undefined)
+        return;
+    if (typeof value === 'string') {
+        if (value.trim().length > 0)
+            feed('str', value);
+        return;
+    }
+    if (typeof value === 'number' || typeof value === 'boolean') {
+        feed('prim', String(value));
+        return;
+    }
+    if (typeof value !== 'object')
+        return;
+    if (seen.has(value))
+        return;
+    seen.add(value);
+    budget.nodes -= 1;
+    if (Array.isArray(value)) {
+        const limit = Math.min(value.length, MAX_FINGERPRINT_PARTS);
+        for (let i = 0; i < limit && budget.remaining() > 0 && budget.nodes > 0; i++) {
+            feedBoundedCustomValue(value[i], feed, budget, seen, depth + 1);
+        }
+        return;
+    }
+    const record = value;
+    const keys = Object.keys(record).sort();
+    const limit = Math.min(keys.length, MAX_FINGERPRINT_PARTS);
+    for (let i = 0; i < limit && budget.remaining() > 0 && budget.nodes > 0; i++) {
+        const key = keys[i];
+        const entry = record[key];
+        if (entry === undefined)
+            continue;
+        if (typeof entry === 'string' && entry.trim().length === 0)
+            continue;
+        feed('key', key);
+        feedBoundedCustomValue(entry, feed, budget, seen, depth + 1);
+    }
+}
+function fingerprintUserParts(parts) {
+    const hash = (0, crypto_1.createHash)('sha256');
+    let remaining = FALLBACK_FINGERPRINT_CHAR_LIMIT;
+    let hasSignal = false;
+    const feed = (tag, value) => {
+        if (remaining <= 0 || !value)
+            return;
+        const slice = value.slice(0, remaining);
+        remaining -= slice.length;
+        hash.update(tag);
+        hash.update('\0');
+        hash.update(slice);
+        hash.update('\0');
+        hasSignal = true;
+    };
+    const limit = Math.min(parts.length, MAX_FINGERPRINT_PARTS);
+    for (let i = 0; i < limit && remaining > 0; i++) {
+        const rawPart = parts[i];
+        if (!rawPart || typeof rawPart !== 'object' || Array.isArray(rawPart))
+            continue;
+        const part = rawPart;
+        if (typeof part.text === 'string') {
+            if (part.text.trim().length > 0)
+                feed('text', part.text);
+            if (Object.keys(part).every((key) => key === 'text' || key === 'thought'))
+                continue;
+        }
+        if (part.inlineData && typeof part.inlineData === 'object' && !Array.isArray(part.inlineData)) {
+            const inline = part.inlineData;
+            const mime = typeof inline.mimeType === 'string' ? inline.mimeType.slice(0, MAX_MEDIA_MIME_CHARS) : '';
+            const data = typeof inline.data === 'string' ? inline.data : '';
+            if (mime || data)
+                feed('inlineData', `${mime}:${data.length}:${data.slice(0, MAX_MEDIA_SAMPLE_CHARS)}`);
+            continue;
+        }
+        if (part.fileData && typeof part.fileData === 'object' && !Array.isArray(part.fileData)) {
+            const file = part.fileData;
+            const mime = typeof file.mimeType === 'string' ? file.mimeType.slice(0, MAX_MEDIA_MIME_CHARS) : '';
+            const uri = typeof file.fileUri === 'string' ? file.fileUri : '';
+            if (mime || uri)
+                feed('fileData', `${mime}:${uri.length}:${uri.slice(0, MAX_MEDIA_SAMPLE_CHARS)}`);
+            continue;
+        }
+        const budget = { nodes: MAX_FINGERPRINT_NODES, remaining: () => remaining };
+        feedBoundedCustomValue(part, feed, budget, new WeakSet(), 0);
+    }
+    return hasSignal ? hash.digest('hex') : undefined;
+}
+function fingerprintInitialUserMessage(body) {
+    const contents = body.contents;
+    if (!Array.isArray(contents) || contents.length === 0)
+        return undefined;
+    const maxItems = Math.min(contents.length, MAX_FINGERPRINT_CONTENTS);
+    for (let i = 0; i < maxItems; i++) {
+        const item = contents[i];
+        if (!isInitialUserContent(item))
+            continue;
+        const digest = fingerprintUserParts(item.parts || []);
+        if (digest)
+            return digest;
+    }
+    for (let i = 0; i < maxItems; i++) {
+        const item = contents[i];
+        if (!item ||
+            (item.role !== undefined && item.role !== 'user') ||
+            !Array.isArray(item.parts) ||
+            item.parts.length === 0) {
+            continue;
+        }
+        const digest = fingerprintUserParts(item.parts);
+        if (digest)
+            return digest;
+    }
+    return undefined;
+}
+function resolvePromptCacheIdentity(body) {
+    const cascadeId = getLabelCascadeId(body);
+    if (cascadeId)
+        return ['cascade_id', cascadeId];
+    const conversationId = nonEmptyTrimmedString(body.conversationId);
+    if (conversationId)
+        return ['conversationId', conversationId];
+    const sessionId = nonEmptyTrimmedString(body.sessionId);
+    if (sessionId)
+        return ['sessionId', sessionId];
+    const fallback = fingerprintInitialUserMessage(body);
+    return fallback ? ['first_user', fallback] : undefined;
+}
+function formatUuidV5FromDigest(digest) {
+    const bytes = Buffer.from(digest.subarray(0, 16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = bytes.toString('hex');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+function deriveOpenAIPromptCacheKey(body, apiUrl, externalModelName) {
+    const identity = resolvePromptCacheIdentity(body);
+    if (!identity)
+        return undefined;
+    const digest = (0, crypto_1.createHash)('sha256')
+        .update(JSON.stringify([PROMPT_CACHE_KEY_DOMAIN, apiUrl, externalModelName, identity[0], identity[1]]))
+        .digest();
+    return formatUuidV5FromDigest(digest);
+}
+function resolveUpstreamRetryAfterMs(status, retryAfterHeader, errorBody, decision) {
+    if (decision?.retryAfterMs !== undefined)
+        return decision.retryAfterMs;
+    const firstHeader = Array.isArray(retryAfterHeader) ? retryAfterHeader[0] : retryAfterHeader;
+    if (typeof firstHeader === 'string' && firstHeader.trim().length > 0) {
+        return (0, request_options_1.parseRetryAfter)(retryAfterHeader);
+    }
+    if (status === 408 || status === 429 || status >= 500) {
+        return (0, kernel_3.parseBodyRetryAfterMs)(errorBody);
+    }
+    return 0;
+}
+const counts = {
+    requests: 0,
+    active: 0,
+    succeeded: 0,
+    failed: 0,
+    cancelled: 0,
+    upstreamAttempts: 0,
+    retries: 0,
+    fallbacks: 0,
+    circuitSkips: 0,
+    accountSwitches: 0,
+};
+function getProxyMetrics() {
+    return { ...counts, circuits: circuits.snapshot(), uptimeSec: getProxyUptimeSec(), circuitDetails: circuits.details() };
+}
+function getProxyUptimeSec() {
+    return Math.max(0, Math.floor((Date.now() - proxyStartedAt) / 1000));
+}
+function getCircuitDetails() {
+    return circuits.details();
+}
+function resetCircuitBreakers() {
+    const reset = circuits.reset();
+    return { reset, circuits: circuits.snapshot() };
+}
+function stopCustomRequests() {
+    for (const controller of controllers)
+        controller.abort();
+    reasoning_replay_1.reasoningReplayCache.clear();
+    streamUsageOptOut.clear();
+    promptCacheKeyOptOut.clear();
+    anthropicBetaOptOut.clear();
+    anthropicCacheTtlOptOut.clear();
+    stopSequencesOptOut.clear();
+}
+function defaultRpcStatus(httpStatus) {
+    if (httpStatus === 400 || httpStatus === 413 || httpStatus === 422)
+        return 'INVALID_ARGUMENT';
+    if (httpStatus === 401)
+        return 'UNAUTHENTICATED';
+    if (httpStatus === 403)
+        return 'PERMISSION_DENIED';
+    if (httpStatus === 404)
+        return 'NOT_FOUND';
+    if (httpStatus === 408 || httpStatus === 504)
+        return 'DEADLINE_EXCEEDED';
+    if (httpStatus === 409)
+        return 'FAILED_PRECONDITION';
+    if (httpStatus === 429)
+        return 'RESOURCE_EXHAUSTED';
+    if (httpStatus === 500)
+        return 'INTERNAL';
+    if (httpStatus === 502 || httpStatus === 503)
+        return 'UNAVAILABLE';
+    return httpStatus >= 500 ? 'UNAVAILABLE' : 'INVALID_ARGUMENT';
+}
+class UpstreamError extends Error {
+    constructor(message, status = 502, retryable = true, retryAfter = 0, mayFallback = true, googleRateLimit, rpcStatus, errorReason) {
+        super(message);
+        this.status = status;
+        this.retryable = retryable;
+        this.retryAfter = retryAfter;
+        this.mayFallback = mayFallback;
+        this.googleRateLimit = googleRateLimit;
+        this.errorReason = errorReason;
+        this.rpcStatus = rpcStatus ?? defaultRpcStatus(status);
+    }
+}
+function rpcErrorDetails(error) {
+    const details = [];
+    if (error.errorReason) {
+        details.push({
+            '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+            reason: error.errorReason,
+            domain: 'antigravity.local',
+        });
+    }
+    else if (error.status === 429) {
+        details.push({
+            '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+            reason: error.googleRateLimit?.reason === 'quota-exhausted' ? 'QUOTA_EXHAUSTED' : 'RATE_LIMIT_EXCEEDED',
+            domain: 'antigravity.local',
+        });
+    }
+    else if (error.status === 503) {
+        details.push({
+            '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+            reason: 'MODEL_CAPACITY_EXHAUSTED',
+            domain: 'antigravity.local',
+        });
+    }
+    if (error.status === 429 || error.status === 503) {
+        const seconds = Math.max(1, Math.ceil((error.retryAfter || 1000) / 1000));
+        details.push({
+            '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+            retryDelay: `${seconds}s`,
+        });
+    }
+    return details;
+}
+function rpcErrorPayload(error) {
+    const details = rpcErrorDetails(error);
+    return {
+        error: {
+            code: error.status,
+            status: error.rpcStatus,
+            message: error.message,
+            ...(details.length ? { details } : {}),
+        },
+    };
+}
+function shouldTripCircuit(error) {
+    return error.status === 408 || error.status === 429 || error.status >= 500;
+}
+function asUpstreamError(error) {
+    if (error instanceof subagent_routing_1.SubagentRoutingError)
+        return new UpstreamError(error.message, error.status, false, 0, false);
+    if (error instanceof tool_validation_1.ToolArgumentValidationError) {
+        return new UpstreamError(error.message, error.status, error.retryable, error.retryAfter, error.mayFallback);
+    }
+    if (error instanceof google_accounts_1.GoogleAccountError)
+        return new UpstreamError(error.message, error.status, false);
+    return error instanceof UpstreamError ? error : new UpstreamError('Upstream connection failed.');
+}
+function clearRequestState(key) {
+    shared_1.activeStreamContexts.delete(key);
+    shared_1.modelToolCallIds.delete(key);
+    for (const timestamps of Object.values(shared_1.stateTimestamps))
+        timestamps.delete(key);
+    (0, tool_validation_1.clearDeltaToolIndex)(key);
+}
+function envelope(value, cloud) {
+    return cloud ? { response: value, traceId: '', metadata: {} } : value;
+}
+/** Read only a bounded error body for classification; never expose or persist its contents. */
+async function boundedErrorBody(upstream) {
+    const chunks = [];
+    let size = 0;
+    const limit = 16 * 1024;
+    const timer = setTimeout(() => upstream.destroy(), 1000);
+    timer.unref();
+    try {
+        for await (const chunk of upstream) {
+            const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            const bounded = bytes.subarray(0, limit - size);
+            chunks.push(bounded);
+            size += bounded.length;
+            if (size >= limit)
+                break;
+        }
+    }
+    catch {
+        // Diagnostics must not replace the original HTTP status on a broken response.
+    }
+    finally {
+        clearTimeout(timer);
+        upstream.destroy();
+    }
+    let raw = Buffer.concat(chunks);
+    try {
+        raw = (0, stream_pipeline_1.decompressBoundedBuffer)(raw, upstream.headers['content-encoding']);
+    }
+    catch {
+        // Fall back to raw bytes when error response is truncated/corrupt compressed data.
+    }
+    return raw.toString('utf8').replace(/^\uFEFF/, '').trim();
+}
+const CONTEXT_OVERFLOW_MESSAGE = 'Request exceeds the model context window: the input token count exceeds the maximum number of tokens allowed.';
+function extractErrorFields(bodyOrObj) {
+    let rawText = '';
+    let parsed;
+    if (typeof bodyOrObj === 'string') {
+        rawText = bodyOrObj;
+        const trimmed = bodyOrObj.trim();
+        if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+            try {
+                const value = JSON.parse(trimmed);
+                if (value && typeof value === 'object' && !Array.isArray(value))
+                    parsed = value;
+            }
+            catch {
+                // Non-JSON error body
+            }
+        }
+    }
+    else if (bodyOrObj && typeof bodyOrObj === 'object' && !Array.isArray(bodyOrObj)) {
+        parsed = bodyOrObj;
+    }
+    const texts = [];
+    const safeIdentifiers = [];
+    let codeNum;
+    let errType;
+    const addId = (value) => {
+        if (typeof value === 'string' && /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(value.trim())) {
+            safeIdentifiers.push(value.trim());
+        }
+    };
+    if (parsed) {
+        const err = parsed.error && typeof parsed.error === 'object' && !Array.isArray(parsed.error)
+            ? parsed.error
+            : parsed;
+        if (typeof parsed.error === 'string')
+            texts.push(parsed.error);
+        if (typeof err.message === 'string')
+            texts.push(err.message);
+        if (typeof parsed.message === 'string')
+            texts.push(parsed.message);
+        if (Array.isArray(parsed.errors)) {
+            for (const item of parsed.errors) {
+                if (item && typeof item === 'object' && typeof item.message === 'string') {
+                    texts.push(item.message);
+                }
+            }
+        }
+        if (typeof err.type === 'string') {
+            errType = err.type.trim().toLowerCase();
+            addId(err.type);
+        }
+        if (typeof err.code === 'string')
+            addId(err.code);
+        if (typeof err.code === 'number' && Number.isInteger(err.code) && err.code >= 400 && err.code <= 599) {
+            codeNum = err.code;
+        }
+        if (typeof err.status === 'string')
+            addId(err.status);
+        if (typeof err.status === 'number' && Number.isInteger(err.status) && err.status >= 400 && err.status <= 599) {
+            codeNum = codeNum ?? err.status;
+        }
+        if (typeof err.param === 'string')
+            addId(err.param);
+    }
+    else if (rawText) {
+        texts.push(rawText);
+    }
+    return { rawText, texts, safeIdentifiers, codeNum, errType };
+}
+function isContextOverflowText(combinedText, identifiers) {
+    if (identifiers.some((id) => /^(?:context_length_exceeded|string_above_max_length|max_tokens_exceeded)$/i.test(id))) {
+        return true;
+    }
+    return (/context_length_exceeded/i.test(combinedText) ||
+        /maximum context length/i.test(combinedText) ||
+        /input token count exceeds the maximum/i.test(combinedText) ||
+        /exceeds the maximum number of tokens/i.test(combinedText) ||
+        /prompt is too long/i.test(combinedText) ||
+        /input is too long/i.test(combinedText) ||
+        /too many tokens/i.test(combinedText) ||
+        /reduce (?:the )?length of (?:the )?messages/i.test(combinedText) ||
+        /exceed(?:s|ed)? (?:the )?(?:n_ctx|context(?:[-_\s]?(?:window|length|size|limit))?|token\s*limit|configured contextwindow)/i.test(combinedText) ||
+        /context (?:window|length|size|limit).{0,40}exceed/i.test(combinedText) ||
+        /\bn_ctx\b/i.test(combinedText));
+}
+/** Classify schema errors without returning provider text, credentials or echoed prompts. */
+function toolSchemaErrorHint(body) {
+    const { texts } = extractErrorFields(body);
+    const message = texts.join('\n');
+    if (!/\b(?:schema|parameters)\b/i.test(message) || !/\b(?:invalid|rejected|not of type|must be)\b/i.test(message))
+        return '';
+    const bounds = [
+        'minLength',
+        'maxLength',
+        'minItems',
+        'maxItems',
+        'minProperties',
+        'maxProperties',
+        'minContains',
+        'maxContains',
+    ].filter((keyword) => new RegExp(`\\b${keyword}\\b`).test(message));
+    return bounds.length
+        ? ` Tool schema rejected; check non-negative integer constraints (${bounds.join(', ')}).`
+        : ' Tool schema rejected; check the declared parameter types and constraints.';
+}
+function classifyUpstreamFailure(rawStatus, bodyOrObj, options) {
+    const fields = extractErrorFields(bodyOrObj);
+    const combinedText = fields.texts.join('\n');
+    if (isContextOverflowText(combinedText, fields.safeIdentifiers)) {
+        return new UpstreamError(CONTEXT_OVERFLOW_MESSAGE, 400, false, 0, false, undefined, 'INVALID_ARGUMENT', 'CONTEXT_LENGTH_EXCEEDED');
+    }
+    let status = rawStatus;
+    if (options.fromStreamOrInline && rawStatus === 200) {
+        if (fields.codeNum)
+            status = fields.codeNum;
+        else if (fields.errType === 'overloaded_error')
+            status = 529;
+        else if (fields.errType === 'rate_limit_error' || fields.safeIdentifiers.includes('rate_limit_exceeded'))
+            status = 429;
+        else if (fields.errType === 'authentication_error' || fields.safeIdentifiers.includes('invalid_api_key'))
+            status = 401;
+        else if (fields.errType === 'permission_error')
+            status = 403;
+        else if (fields.errType === 'not_found_error')
+            status = 404;
+        else if (fields.errType === 'invalid_request_error')
+            status = 400;
+        else
+            status = 502;
+    }
+    if (status === 529 || fields.errType === 'overloaded_error') {
+        return new UpstreamError('Upstream model is temporarily overloaded (HTTP 503).', 503, true, options.retryAfterMs, true, options.decision, 'UNAVAILABLE', 'MODEL_CAPACITY_EXHAUSTED');
+    }
+    const hint = status === 400 || status === 422 ? toolSchemaErrorHint(typeof bodyOrObj === 'string' ? bodyOrObj : '') : '';
+    const safeTag = fields.safeIdentifiers.length > 0 && !options.cloudCode && !options.opencode
+        ? ` [${fields.safeIdentifiers.slice(0, 2).join(', ')}]`
+        : '';
+    if (options.cloudCode) {
+        const message = options.decision && status === 403
+            ? 'Google Cloud Code reported a rate or quota limit (HTTP 403). Respect the provider retry/reset delay; signing in again does not increase quota.'
+            : (0, google_access_errors_1.describeGoogleAccessError)(status).message;
+        return new UpstreamError(`${message}${hint}`, status, !!options.decision || status === 408 || status === 429 || status >= 500, options.retryAfterMs, status !== 400 && status !== 422, options.decision);
+    }
+    if (options.opencode && [401, 403].includes(status)) {
+        return new UpstreamError(`${(0, providers_1.describeOpencodeAccessError)(status, typeof bodyOrObj === 'string' ? bodyOrObj : combinedText)}${hint}`, status, false, options.retryAfterMs, true, options.decision);
+    }
+    let message;
+    if (status === 401)
+        message = `Upstream authentication failed (HTTP 401). Check your API key.${safeTag}`;
+    else if (status === 403)
+        message = `Upstream denied access (HTTP 403). Check permissions or model access.${safeTag}`;
+    else if (status === 404)
+        message = `Upstream model or endpoint not found (HTTP 404). Check externalModelName and apiUrl.${safeTag}`;
+    else if (status === 413)
+        message = `Upstream rejected request payload as too large (HTTP 413).${safeTag}`;
+    else if (status === 429)
+        message = `Upstream rate or quota limit exceeded (HTTP 429).${safeTag}`;
+    else if (status === 503)
+        message = `Upstream service temporarily unavailable (HTTP 503).${safeTag}`;
+    else if (status === 504)
+        message = `Upstream gateway timed out (HTTP 504).${safeTag}`;
+    else if (status >= 500)
+        message = `Upstream service error (HTTP ${status}).${safeTag}`;
+    else
+        message = `Upstream returned HTTP ${status}.${hint}`;
+    return new UpstreamError(message, status, status === 408 || status === 429 || status >= 500, options.retryAfterMs, ![400, 413, 422].includes(status), options.decision, undefined, status === 503 ? 'MODEL_CAPACITY_EXHAUSTED' : undefined);
+}
+function delay(ms, signal) {
+    return new Promise((resolve, reject) => {
+        if (signal.aborted) {
+            reject(new Error('Cancelled'));
+            return;
+        }
+        const abort = () => {
+            clearTimeout(timer);
+            reject(new Error('Cancelled'));
+        };
+        const timer = setTimeout(() => {
+            signal.removeEventListener('abort', abort);
+            resolve();
+        }, ms);
+        signal.addEventListener('abort', abort, { once: true });
+    });
+}
+function buildFallbackChain(primary, allModels) {
+    const names = new Set([primary.name]);
+    const chain = [primary];
+    for (const name of primary.fallbackModels || []) {
+        const model = allModels.find((candidate) => candidate.name === name && candidate.enabled !== false);
+        if (model && !names.has(name)) {
+            names.add(name);
+            chain.push(model);
+        }
+    }
+    return chain;
+}
+function resolveAttemptTimeoutMs(model, isThinking) {
+    return model.timeout ?? (isThinking ? 300000 : 120000);
+}
+function isThinkingRequestModel(model, capabilities = (0, kernel_2.detectModelCapabilities)(model)) {
+    return (capabilities.isThinking ||
+        (typeof model.thinkingBudget === 'number' && model.thinkingBudget > 0) ||
+        (0, kernel_2.hasActiveReasoningEffort)(model.reasoningEffort));
+}
+function isPlainRecord(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+function entryHasCacheControlTtl(entry) {
+    if (!isPlainRecord(entry))
+        return false;
+    const cacheControl = entry.cache_control;
+    return isPlainRecord(cacheControl) && cacheControl.ttl === '1h';
+}
+function hasAnthropicCacheControlTtl(payload) {
+    if (entryHasCacheControlTtl(payload))
+        return true;
+    if (Array.isArray(payload.system) && payload.system.some(entryHasCacheControlTtl))
+        return true;
+    if (Array.isArray(payload.tools) && payload.tools.some(entryHasCacheControlTtl))
+        return true;
+    if (Array.isArray(payload.messages)) {
+        for (const message of payload.messages) {
+            if (entryHasCacheControlTtl(message))
+                return true;
+            if (isPlainRecord(message) && Array.isArray(message.content) && message.content.some(entryHasCacheControlTtl)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+function omitCacheControl(entry) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+        return entry;
+    const record = entry;
+    if (!('cache_control' in record))
+        return entry;
+    const copy = { ...record };
+    delete copy.cache_control;
+    return copy;
+}
+function stripAnthropicCacheControl(payload) {
+    const next = { ...payload };
+    delete next.cache_control;
+    if (Array.isArray(next.system)) {
+        next.system = next.system.map(omitCacheControl);
+    }
+    if (Array.isArray(next.tools)) {
+        next.tools = next.tools.map(omitCacheControl);
+    }
+    if (Array.isArray(next.messages)) {
+        next.messages = next.messages.map((message) => {
+            if (!message || typeof message !== 'object' || Array.isArray(message))
+                return message;
+            const cleanedMessage = omitCacheControl(message);
+            if (Array.isArray(cleanedMessage.content)) {
+                return { ...cleanedMessage, content: cleanedMessage.content.map(omitCacheControl) };
+            }
+            return cleanedMessage;
+        });
+    }
+    return next;
+}
+async function runCustomModelRequest(res, primary, originalBody, isStream, allModels, cloudEnvelope = true, kind = 'request', preparedSubagent) {
+    const resolveSubagent = (selector) => (0, subagent_models_1.resolveConfiguredSubagentModel)(allModels, selector)?.name;
+    let prepared;
+    try {
+        prepared = preparedSubagent ?? subagent_routing_1.subagentRouting.prepareRequest(originalBody, resolveSubagent, primary.name);
+        originalBody = prepared.body;
+        if (prepared.modelName) {
+            const resolvedPrimary = (0, subagent_models_1.resolveConfiguredSubagentModel)(allModels, prepared.modelName);
+            if (!resolvedPrimary) {
+                throw new subagent_routing_1.SubagentRoutingError('The requested subagent model is not an enabled configured custom model.', 400);
+            }
+            primary = resolvedPrimary;
+        }
+    }
+    catch (error) {
+        const routingErr = error instanceof subagent_routing_1.SubagentRoutingError
+            ? new UpstreamError(error.message, error.status, false, 0, false)
+            : new UpstreamError('Invalid subagent routing request.', 400, false, 0, false);
+        res.writeHead(routingErr.status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(rpcErrorPayload(routingErr)));
+        return;
+    }
+    // Resolve once before trimming/translating; retries and fallback providers
+    // must preserve the primary model's choice for this compaction operation.
+    const compactionEffort = (0, request_options_1.isAntigravityCompactionRequest)(originalBody) ? primary.compactionReasoningEffort : undefined;
+    const toolSchemas = (0, utils_1.collectToolSchemas)(originalBody);
+    const artifactContext = (0, artifact_metadata_1.collectArtifactContext)(originalBody, toolSchemas);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const requestId = (0, crypto_1.randomUUID)();
+    controllers.add(controller);
+    counts.requests += 1;
+    counts.active += 1;
+    const onClose = () => {
+        if (!res.writableEnded)
+            controller.abort();
+    };
+    res.once('close', onClose);
+    let completed = false;
+    let upstreamOutput = false;
+    const chain = buildFallbackChain(primary, allModels);
+    const isProbe = kind !== 'request';
+    const primaryRetries = isProbe ? 0 : Math.min(5, Math.max(0, primary.maxRetries ?? 3));
+    const primaryAccounts = primary.provider === 'google-cloudcode' && !isProbe
+        ? (primary.googleAccounts || []).filter((account) => account.enabled !== false).length
+        : 0;
+    const hasRetryOrFallback = primaryRetries > 0 || chain.length > 1 || primaryAccounts > 1;
+    const baseAttemptTimeout = resolveAttemptTimeoutMs(primary, isThinkingRequestModel(primary));
+    const defaultBudgetMs = hasRetryOrFallback ? Math.max(baseAttemptTimeout * 2, 240000) : Math.max(baseAttemptTimeout, 120000);
+    const deadline = Date.now() + (primary.retryBudgetMs ?? defaultBudgetMs);
+    let failure = new UpstreamError('No configured model is currently available.', 503);
+    let effectiveModel = primary;
+    let currentFormat = (0, providers_1.resolveApiFormat)(primary.provider, primary.apiFormat);
+    const rawConversationId = getLabelCascadeId(originalBody) ??
+        nonEmptyTrimmedString(originalBody.conversationId) ??
+        nonEmptyTrimmedString(originalBody.sessionId);
+    const diagnostic = (0, diagnostics_1.beginDiagnosticRequest)({
+        model: primary.name,
+        provider: primary.provider,
+        stream: isStream,
+        kind,
+        conversationId: rawConversationId,
+    });
+    let lastHeaderLatencyMs;
+    let lastTtftMs;
+    let fallbackUsed = false;
+    const subagentRouted = Boolean(prepared.modelName);
+    const MAX_REPLAY_TEXT_BOUND = 256 * 1024;
+    const supportsReasoningReplay = (fmt) => fmt === 'openai' || fmt === 'openai-responses' || fmt === 'anthropic';
+    const extractReplayParts = (candidate) => {
+        if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate))
+            return [];
+        const content = Reflect.get(candidate, 'content');
+        if (!content || typeof content !== 'object' || Array.isArray(content))
+            return [];
+        const parts = Reflect.get(content, 'parts');
+        return Array.isArray(parts) ? parts : [];
+    };
+    const observeReplayCandidate = (candidate, state, fmt) => {
+        for (const rawPart of extractReplayParts(candidate)) {
+            if (state.overflow)
+                break;
+            const part = rawPart && typeof rawPart === 'object' && !Array.isArray(rawPart) ? rawPart : undefined;
+            if (fmt === 'anthropic') {
+                (0, reasoning_replay_1.observeSignedThoughtPart)(state.anthropic, rawPart);
+                if (part && Reflect.get(part, 'functionCall'))
+                    state.calls.push(part);
+                if (state.anthropic.overflow || state.calls.length > 128) {
+                    state.overflow = true;
+                    state.anthropic = (0, reasoning_replay_1.createSignedThoughtAccumulator)();
+                    state.calls.length = 0;
+                }
+                continue;
+            }
+            if (!part)
+                continue;
+            const text = Reflect.get(part, 'text');
+            const isThought = Reflect.get(part, 'thought') === true;
+            if (isThought && typeof text === 'string') {
+                state.reasoning += text;
+            }
+            else if (fmt === 'openai-responses' && !state.outputTextOverflow && typeof text === 'string' && text.length > 0) {
+                const chunkBytes = Buffer.byteLength(text, 'utf8');
+                if (state.outputText.length + text.length > MAX_REPLAY_TEXT_BOUND ||
+                    state.outputTextBytes + chunkBytes > MAX_REPLAY_TEXT_BOUND) {
+                    state.outputTextOverflow = true;
+                    state.outputText = '';
+                    state.outputTextBytes = 0;
+                }
+                else {
+                    state.outputText += text;
+                    state.outputTextBytes += chunkBytes;
+                }
+            }
+            if (Reflect.get(part, 'functionCall'))
+                state.calls.push(part);
+            if (state.reasoning.length > MAX_REPLAY_TEXT_BOUND || state.calls.length > 128) {
+                state.overflow = true;
+                state.reasoning = '';
+                state.outputText = '';
+                state.outputTextBytes = 0;
+                state.calls.length = 0;
+            }
+        }
+    };
+    try {
+        modelLoop: for (let modelIndex = 0; modelIndex < chain.length; modelIndex++) {
+            const model = chain[modelIndex];
+            if (signal.aborted)
+                break;
+            if (Date.now() >= deadline) {
+                failure = new UpstreamError('Request retry budget exhausted.', 504, false);
+                break;
+            }
+            // Include transport configuration so editing a broken endpoint does not retain its open circuit.
+            const circuitKey = JSON.stringify([model.name, model.apiUrl, model.apiFormat || model.provider]);
+            const permit = circuits.acquirePermit(circuitKey, model.circuitBreaker);
+            if (!permit.acquired) {
+                counts.circuitSkips += 1;
+                continue;
+            }
+            let circuitResolved = false;
+            try {
+                if (modelIndex > 0) {
+                    counts.fallbacks += 1;
+                    fallbackUsed = true;
+                }
+                let modelFailed = false;
+                const retries = isProbe ? 0 : Math.min(5, Math.max(0, model.maxRetries ?? 3));
+                const cloudCode = model.provider === 'google-cloudcode';
+                const opencode = !cloudCode && (0, providers_1.isOpencodeEndpoint)(model.apiUrl, model.provider);
+                const accountCount = cloudCode && !isProbe
+                    ? (model.googleAccounts || []).filter((account) => account.enabled !== false).length
+                    : 0;
+                let accountSwitches = 0;
+                let retryCount = 0;
+                const maxIterations = retries + Math.max(0, accountCount - 1) + 1;
+                let retriedWithoutStreamOptions = false;
+                let retriedWithoutPromptCacheKey = false;
+                let retriedWithoutAnthropicCacheControl = false;
+                let retriedWithoutAnthropicBeta = false;
+                let retriedWithoutCacheTtl = false;
+                let retriedWithoutStopSequences = false;
+                for (let iter = 0; iter < maxIterations; iter++) {
+                    const stateKey = (0, crypto_1.randomUUID)();
+                    const replayState = {
+                        reasoning: '',
+                        outputText: '',
+                        outputTextBytes: 0,
+                        outputTextOverflow: false,
+                        anthropic: (0, reasoning_replay_1.createSignedThoughtAccumulator)(),
+                        calls: [],
+                        overflow: false,
+                    };
+                    let replayEncryptedItems;
+                    const writeCandidate = (candidate, outerMeta) => {
+                        if (signal.aborted || res.destroyed)
+                            throw new Error('Cancelled');
+                        prepared.context.modelName = effectiveModel.name;
+                        const routed = subagent_routing_1.subagentRouting.rewriteCandidate(candidate, prepared.context, resolveSubagent);
+                        if (supportsReasoningReplay(currentFormat)) {
+                            observeReplayCandidate(routed, replayState, currentFormat);
+                        }
+                        const candidateObj = routed && typeof routed === 'object' && !Array.isArray(routed)
+                            ? { ...routed }
+                            : {};
+                        const metaObj = outerMeta;
+                        const outer = {};
+                        for (const key of ['usageMetadata', 'promptFeedback', 'modelVersion']) {
+                            const lifted = metaObj?.[key] !== undefined ? metaObj[key] : candidateObj[key];
+                            if (lifted !== undefined)
+                                outer[key] = lifted;
+                            delete candidateObj[key];
+                        }
+                        if (candidateObj.content === undefined && candidateObj.finishReason === undefined) {
+                            candidateObj.content = { parts: [], role: 'model' };
+                            if (candidateObj.index === undefined)
+                                candidateObj.index = 0;
+                        }
+                        if (!res.headersSent)
+                            res.writeHead(200, {
+                                'Content-Type': 'text/event-stream',
+                                'Cache-Control': 'no-cache',
+                                'X-Accel-Buffering': 'no',
+                            });
+                        const payloadObj = { candidates: [candidateObj], ...outer };
+                        res.write(`data: ${JSON.stringify(envelope(payloadObj, cloudEnvelope))}\n\n`);
+                    };
+                    let request;
+                    let upstreamRef;
+                    let accountLease;
+                    let totalTimer;
+                    let headerLatencyMs;
+                    let timeoutFailure;
+                    const abort = () => request?.destroy(new Error('Cancelled'));
+                    try {
+                        if (signal.aborted)
+                            break;
+                        const remaining = deadline - Date.now();
+                        if (remaining <= 0)
+                            throw new UpstreamError('Request retry budget exhausted.', 504, false);
+                        effectiveModel = model;
+                        lastHeaderLatencyMs = undefined;
+                        lastTtftMs = undefined;
+                        diagnostic.resetUsage();
+                        const format = (0, providers_1.resolveApiFormat)(model.provider, model.apiFormat);
+                        currentFormat = format;
+                        const externalName = model.externalModelName || model.name.replace(/^models\//, '');
+                        const optOutKey = (0, kernel_3.compatOptOutKey)(model.apiUrl, externalName);
+                        const userSetStreamOptions = model.extraBody !== undefined && Object.prototype.hasOwnProperty.call(model.extraBody, 'stream_options');
+                        const userSetPromptCacheKey = model.extraBody !== undefined && Object.prototype.hasOwnProperty.call(model.extraBody, 'prompt_cache_key');
+                        const shouldInjectStreamUsage = format === 'openai' &&
+                            isStream &&
+                            !userSetStreamOptions &&
+                            !retriedWithoutStreamOptions &&
+                            !streamUsageOptOut.has(optOutKey);
+                        const derivedPromptCacheKey = format === 'openai' &&
+                            !isProbe &&
+                            !userSetPromptCacheKey &&
+                            !retriedWithoutPromptCacheKey &&
+                            !promptCacheKeyOptOut.has(optOutKey)
+                            ? deriveOpenAIPromptCacheKey(originalBody, model.apiUrl, externalName)
+                            : undefined;
+                        const shouldInjectPromptCacheKey = derivedPromptCacheKey !== undefined;
+                        const hasConfiguredBetaList = format === 'anthropic' &&
+                            Array.isArray(model.anthropicBetas) &&
+                            model.anthropicBetas.some((token) => typeof token === 'string' && token.trim().length > 0);
+                        const modelRequestsAnthropicBeta = format === 'anthropic' && (hasConfiguredBetaList || model.anthropicCacheTtl === '1h');
+                        const skipAnthropicBeta = modelRequestsAnthropicBeta &&
+                            (retriedWithoutAnthropicBeta || anthropicBetaOptOut.has(optOutKey));
+                        const skipAnthropicCacheTtl = format === 'anthropic' &&
+                            model.anthropicCacheTtl === '1h' &&
+                            (retriedWithoutCacheTtl || anthropicCacheTtlOptOut.has(optOutKey));
+                        const suppressAutoCacheTtlBeta = skipAnthropicCacheTtl || retriedWithoutAnthropicCacheControl;
+                        const effectiveCacheTtl = format === 'anthropic' &&
+                            model.anthropicCacheTtl === '1h' &&
+                            !skipAnthropicCacheTtl &&
+                            !skipAnthropicBeta
+                            ? '1h'
+                            : undefined;
+                        const hasAutoOrConfiguredAnthropicBeta = format === 'anthropic' &&
+                            !skipAnthropicBeta &&
+                            (hasConfiguredBetaList || (model.anthropicCacheTtl === '1h' && !suppressAutoCacheTtlBeta));
+                        let sentConfiguredAnthropicBeta = false;
+                        let sentAnthropicCacheTtl = false;
+                        let sentStopSequences = false;
+                        if (cloudCode) {
+                            const identity = nonBlankString(originalBody.sessionId) ??
+                                nonBlankString(originalBody.conversationId) ??
+                                getLabelCascadeId(originalBody);
+                            accountLease = await (0, google_accounts_1.acquireGoogleAccount)(model.name, model.googleAccounts || [], model.googlePool, identity, externalName.replace(/^models\//, ''), model.apiUrl);
+                            if (signal.aborted)
+                                break;
+                        }
+                        let payload;
+                        let url;
+                        let headers;
+                        const capabilities = (0, kernel_2.detectModelCapabilities)(model);
+                        try {
+                            const rawCallerMax = originalBody.generationConfig?.maxOutputTokens;
+                            let callerMaxOutput;
+                            if (rawCallerMax !== undefined && rawCallerMax !== null) {
+                                const numericCallerMax = typeof rawCallerMax === 'number'
+                                    ? rawCallerMax
+                                    : typeof rawCallerMax === 'string' && rawCallerMax.trim()
+                                        ? Number(rawCallerMax)
+                                        : Number.NaN;
+                                if (!Number.isFinite(numericCallerMax) || numericCallerMax <= 0) {
+                                    throw new Error('Invalid generationConfig.maxOutputTokens');
+                                }
+                                callerMaxOutput = Math.floor(numericCallerMax);
+                            }
+                            const defaultContextOutput = model.contextWindow
+                                ? Math.min(Math.max(capabilities.maxOutputTokens, model.thinkingBudget ? model.thinkingBudget + 4096 : 0), Math.max(1, Math.floor(model.contextWindow / 4)))
+                                : 0;
+                            const configuredOrDefaultMax = model.maxOutputTokens ?? defaultContextOutput;
+                            const outputBudget = callerMaxOutput !== undefined && configuredOrDefaultMax > 0
+                                ? Math.min(configuredOrDefaultMax, callerMaxOutput)
+                                : callerMaxOutput ?? configuredOrDefaultMax;
+                            // The IDE can omit thought parts when replaying completed tool calls.
+                            // Recover only this conversation/provider's matching turn before budgeting.
+                            let history = supportsReasoningReplay(format)
+                                ? reasoning_replay_1.reasoningReplayCache.restore(originalBody, model)
+                                : originalBody;
+                            if (format === 'openai-responses') {
+                                history = reasoning_replay_1.reasoningReplayCache.restoreEncryptedTurns(history, model);
+                            }
+                            // Each attempt uses its own model's prompt, so a fallback never inherits the
+                            // primary's. Added before trimming so the context budget counts it.
+                            const prompted = (0, request_options_1.appendModelSystemPrompt)(history, model.systemPrompt);
+                            // A text-only provider fails the whole request when it receives an image,
+                            // so strip tool-result media the model cannot use before trimming and
+                            // translating. Google's native format already carried nested tool media,
+                            // so it keeps its bytes to stay identical to the pre-fix behaviour.
+                            const guardedBody = format === 'google'
+                                ? prompted
+                                : (0, images_1.omitUnsupportedToolImages)(prompted, capabilities.supportsImages);
+                            const body = (0, request_options_1.trimContext)(guardedBody, model.contextWindow, outputBudget);
+                            const effectiveBudgetModel = outputBudget ? { ...model, maxOutputTokens: outputBudget } : model;
+                            const translateOptions = format === 'anthropic' && (retriedWithoutAnthropicCacheControl || effectiveCacheTtl)
+                                ? {
+                                    ...(retriedWithoutAnthropicCacheControl ? { skipCacheControl: true } : {}),
+                                    ...(effectiveCacheTtl ? { cacheTtl: effectiveCacheTtl } : {}),
+                                }
+                                : undefined;
+                            payload = (0, request_options_1.applyRequestOptions)(registry.translateRequest(model.provider, body, externalName, format, stateKey, translateOptions), effectiveBudgetModel, format, isStream, compactionEffort, { includeStreamUsage: shouldInjectStreamUsage, promptCacheKey: derivedPromptCacheKey });
+                            if (format === 'anthropic' && retriedWithoutAnthropicCacheControl) {
+                                payload = stripAnthropicCacheControl(payload);
+                            }
+                            sentAnthropicCacheTtl =
+                                format === 'anthropic' && effectiveCacheTtl === '1h' && hasAnthropicCacheControlTtl(payload);
+                            if (format === 'anthropic' || format === 'openai') {
+                                const stopField = format === 'anthropic' ? 'stop_sequences' : 'stop';
+                                if (payload[stopField] !== undefined) {
+                                    if (retriedWithoutStopSequences || stopSequencesOptOut.has(optOutKey)) {
+                                        const withoutStop = { ...payload };
+                                        delete withoutStop[stopField];
+                                        payload = withoutStop;
+                                    }
+                                    else {
+                                        sentStopSequences = true;
+                                    }
+                                }
+                            }
+                            if (format === 'google') {
+                                payload = (0, kernel_1.sanitizeGoogleRequestObject)(payload).value;
+                            }
+                            const target = cloudCode || model.rawUrl
+                                ? model.apiUrl
+                                : registry.getProviderUrl(model.apiUrl, externalName, isStream, registry.getTranslator(model.provider, format));
+                            url = new URL(target);
+                            if (!['http:', 'https:'].includes(url.protocol))
+                                throw new Error('Unsupported endpoint protocol');
+                            const customHeaders = model.customHeaders || {};
+                            for (const [key, value] of Object.entries(customHeaders)) {
+                                if (/^(host|content-length|connection|transfer-encoding)$/i.test(key))
+                                    throw new Error('Reserved HTTP header');
+                                if (cloudCode && /^authorization$/i.test(key))
+                                    throw new Error('Google pool authorization comes from the selected account');
+                                http.validateHeaderName(key);
+                                http.validateHeaderValue(key, value);
+                            }
+                            headers = registry.getProviderHeaders(model.provider, cloudCode ? '' : model.apiKey, format, model.apiUrl, modelRequestsAnthropicBeta
+                                ? {
+                                    anthropicBetas: model.anthropicBetas,
+                                    anthropicCacheTtl: model.anthropicCacheTtl,
+                                    skipAnthropicBeta,
+                                    skipAnthropicCacheTtl: suppressAutoCacheTtlBeta,
+                                    existingHeaders: customHeaders,
+                                }
+                                : undefined);
+                            if (headers['anthropic-beta'] !== undefined) {
+                                http.validateHeaderValue('anthropic-beta', headers['anthropic-beta']);
+                            }
+                            sentConfiguredAnthropicBeta =
+                                hasAutoOrConfiguredAnthropicBeta &&
+                                    typeof headers['anthropic-beta'] === 'string' &&
+                                    headers['anthropic-beta'].length > 0;
+                            if (accountLease) {
+                                url = new URL((0, google_accounts_1.googleAccountEndpoint)(accountLease.account, model.apiUrl));
+                                if (accountLease.account.authMode === 'antigravity' && !accountLease.account.project)
+                                    throw new Error('Prepare this Antigravity account in the model manager before generating a response');
+                                url.pathname = `/v1internal:${isStream ? 'streamGenerateContent' : 'generateContent'}`;
+                                url.search = isStream ? '?alt=sse' : '';
+                                headers.Authorization = `Bearer ${accountLease.account.accessToken}`;
+                                headers['User-Agent'] = google_accounts_1.GOOGLE_CLOUD_CODE_USER_AGENT;
+                                const project = accountLease.account.project || model.googleProject;
+                                payload = { model: externalName, ...(project ? { project } : {}), request: payload };
+                            }
+                            if (opencode) {
+                                const identity = nonBlankString(originalBody.sessionId) ??
+                                    nonBlankString(originalBody.conversationId) ??
+                                    getLabelCascadeId(originalBody);
+                                // Preserve conversation affinity without putting arbitrary Unicode or control characters in a header.
+                                headers['x-opencode-session'] = identity
+                                    ? (0, crypto_1.createHash)('sha256').update(identity).digest('hex')
+                                    : requestId;
+                            }
+                            if (model.gateway) {
+                                const identity = nonBlankString(originalBody.conversationId) ??
+                                    nonBlankString(originalBody.sessionId) ??
+                                    getLabelCascadeId(originalBody);
+                                if (identity) {
+                                    // Stable across turns and safe as a header, even when callers use Unicode/control characters.
+                                    headers['x-antigravity-conversation-id'] = (0, crypto_1.createHash)('sha256').update(identity).digest('hex');
+                                }
+                            }
+                            for (const [key, value] of Object.entries(customHeaders)) {
+                                const lowerKey = key.toLowerCase();
+                                if (lowerKey === 'anthropic-beta' &&
+                                    (sentConfiguredAnthropicBeta ||
+                                        skipAnthropicBeta ||
+                                        (modelRequestsAnthropicBeta && suppressAutoCacheTtlBeta))) {
+                                    continue;
+                                }
+                                for (const existingKey of Object.keys(headers)) {
+                                    if (existingKey.toLowerCase() === lowerKey)
+                                        delete headers[existingKey];
+                                }
+                                headers[key] = value;
+                            }
+                        }
+                        catch (error) {
+                            const msg = error.message || '';
+                            if (isContextOverflowText(msg, [])) {
+                                throw new UpstreamError(CONTEXT_OVERFLOW_MESSAGE, 400, false, 0, false, undefined, 'INVALID_ARGUMENT', 'CONTEXT_LENGTH_EXCEEDED');
+                            }
+                            throw new UpstreamError(`Invalid model configuration: ${msg}`, 400, false, 0, false);
+                        }
+                        counts.upstreamAttempts += 1;
+                        const upstreamStartedAt = Date.now();
+                        const isThinkingModel = isThinkingRequestModel(model, capabilities);
+                        const defaultIdleTimeout = isThinkingModel ? 90000 : 30000;
+                        const effectiveIdleTimeout = model.idleTimeout ?? defaultIdleTimeout;
+                        const attemptTimeoutMs = resolveAttemptTimeoutMs(model, isThinkingModel);
+                        const upstream = await new Promise((resolve, reject) => {
+                            request = (url.protocol === 'https:' ? https : http).request(url, { method: 'POST', headers, rejectUnauthorized: !model.allowUnauthorized }, resolve);
+                            request.once('error', reject);
+                            request.setTimeout(effectiveIdleTimeout, () => {
+                                timeoutFailure = new UpstreamError('Upstream idle timeout.', 504);
+                                request?.destroy(timeoutFailure);
+                                upstreamRef?.destroy(timeoutFailure);
+                            });
+                            totalTimer = setTimeout(() => {
+                                timeoutFailure = new UpstreamError('Upstream request timeout.', 504);
+                                request?.destroy(timeoutFailure);
+                                upstreamRef?.destroy(timeoutFailure);
+                            }, Math.min(attemptTimeoutMs, remaining));
+                            signal.addEventListener('abort', abort, { once: true });
+                            request.end(JSON.stringify(payload));
+                        });
+                        upstreamRef = upstream;
+                        headerLatencyMs = Date.now() - upstreamStartedAt;
+                        lastHeaderLatencyMs = headerLatencyMs;
+                        const status = upstream.statusCode || 502;
+                        if (status < 200 || status >= 300) {
+                            const shouldReadBody = [400, 401, 403, 404, 413, 422, 429, 529].includes(status) || status >= 500;
+                            const errorBody = shouldReadBody ? await boundedErrorBody(upstream) : '';
+                            const errorFields = errorBody ? extractErrorFields(errorBody) : undefined;
+                            const isOverflowError = errorFields !== undefined &&
+                                isContextOverflowText([...errorFields.texts, errorFields.rawText].join(' '), errorFields.safeIdentifiers);
+                            if (format === 'anthropic' &&
+                                status === 400 &&
+                                !res.headersSent &&
+                                !upstreamOutput &&
+                                !isOverflowError) {
+                                const mentionsExtendedCacheTtlBeta = errorBody
+                                    .toLowerCase()
+                                    .includes(registry.ANTHROPIC_EXTENDED_CACHE_TTL_BETA.toLowerCase());
+                                const mentionsCacheControlTtl = /\bcache_control(?:\.[a-z0-9_]+)*\.ttl\b/i.test(errorBody);
+                                if (sentAnthropicCacheTtl &&
+                                    !retriedWithoutCacheTtl &&
+                                    (mentionsExtendedCacheTtlBeta || mentionsCacheControlTtl)) {
+                                    retriedWithoutCacheTtl = true;
+                                    upstream.destroy();
+                                    iter -= 1;
+                                    continue;
+                                }
+                                if (sentConfiguredAnthropicBeta &&
+                                    !retriedWithoutAnthropicBeta &&
+                                    /\banthropic-beta\b/i.test(errorBody)) {
+                                    retriedWithoutAnthropicBeta = true;
+                                    upstream.destroy();
+                                    iter -= 1;
+                                    continue;
+                                }
+                                if (sentAnthropicCacheTtl && !retriedWithoutCacheTtl && /\bttl\b/i.test(errorBody)) {
+                                    retriedWithoutCacheTtl = true;
+                                    upstream.destroy();
+                                    iter -= 1;
+                                    continue;
+                                }
+                                if (!retriedWithoutAnthropicCacheControl && /\bcache_control\b/i.test(errorBody)) {
+                                    retriedWithoutAnthropicCacheControl = true;
+                                    upstream.destroy();
+                                    iter -= 1;
+                                    continue;
+                                }
+                            }
+                            if ((status === 400 || status === 422) &&
+                                sentStopSequences &&
+                                !retriedWithoutStopSequences &&
+                                !res.headersSent &&
+                                !upstreamOutput &&
+                                !isOverflowError &&
+                                (0, kernel_3.isStopParameterUnsupportedError)(errorBody)) {
+                                retriedWithoutStopSequences = true;
+                                upstream.destroy();
+                                iter -= 1;
+                                continue;
+                            }
+                            if ((status === 400 || status === 422) &&
+                                (shouldInjectStreamUsage || shouldInjectPromptCacheKey) &&
+                                !res.headersSent &&
+                                !upstreamOutput &&
+                                !isOverflowError) {
+                                const mentionsStreamOptions = /\bstream_options\b|include_usage/i.test(errorBody);
+                                const mentionsPromptCacheKey = /\bprompt_cache_key\b/i.test(errorBody);
+                                const repeatedStopRejection = retriedWithoutStopSequences &&
+                                    !mentionsStreamOptions &&
+                                    !mentionsPromptCacheKey &&
+                                    (0, kernel_3.isStopParameterUnsupportedError)(errorBody);
+                                let strippedCompatField = false;
+                                if (repeatedStopRejection) {
+                                    strippedCompatField = false;
+                                }
+                                else if (shouldInjectPromptCacheKey && mentionsPromptCacheKey && !mentionsStreamOptions) {
+                                    retriedWithoutPromptCacheKey = true;
+                                    strippedCompatField = true;
+                                }
+                                else if (shouldInjectStreamUsage && mentionsStreamOptions && !mentionsPromptCacheKey) {
+                                    retriedWithoutStreamOptions = true;
+                                    strippedCompatField = true;
+                                }
+                                else if (shouldInjectStreamUsage && !(mentionsPromptCacheKey && !shouldInjectPromptCacheKey)) {
+                                    retriedWithoutStreamOptions = true;
+                                    if (shouldInjectPromptCacheKey)
+                                        retriedWithoutPromptCacheKey = true;
+                                    strippedCompatField = true;
+                                }
+                                else if (shouldInjectPromptCacheKey &&
+                                    !mentionsStreamOptions &&
+                                    (0, kernel_3.isUnknownParameterErrorBody)(errorBody)) {
+                                    retriedWithoutPromptCacheKey = true;
+                                    strippedCompatField = true;
+                                }
+                                if (strippedCompatField) {
+                                    upstream.destroy();
+                                    iter -= 1;
+                                    continue;
+                                }
+                            }
+                            const decision = cloudCode && (0, google_pool_failover_1.isGoogleQuotaFailure)(status, errorBody)
+                                ? (0, google_pool_policy_1.classifyGoogleRateLimit)(errorBody, upstream.headers['retry-after'])
+                                : undefined;
+                            const retryAfter = resolveUpstreamRetryAfterMs(status, upstream.headers['retry-after'], errorBody, decision);
+                            upstream.destroy();
+                            throw classifyUpstreamFailure(status, errorBody, {
+                                cloudCode,
+                                opencode,
+                                decision,
+                                retryAfterMs: retryAfter,
+                            });
+                        }
+                        if (retriedWithoutStreamOptions) {
+                            streamUsageOptOut.mark(optOutKey);
+                        }
+                        if (retriedWithoutPromptCacheKey) {
+                            promptCacheKeyOptOut.mark(optOutKey);
+                        }
+                        if (retriedWithoutAnthropicBeta) {
+                            anthropicBetaOptOut.mark(optOutKey);
+                        }
+                        if (retriedWithoutCacheTtl) {
+                            anthropicCacheTtlOptOut.mark(optOutKey);
+                        }
+                        if (retriedWithoutStopSequences) {
+                            stopSequencesOptOut.mark(optOutKey);
+                        }
+                        const createUpstreamError = (message, errStatus, retryable, retryAfter, mayFallback) => new UpstreamError(message, errStatus, retryable, retryAfter, mayFallback);
+                        const decoded = (0, stream_pipeline_1.openDecodedStream)(upstream, createUpstreamError);
+                        const responseContentType = String(upstream.headers['content-type'] || '')
+                            .split(';')[0]
+                            .trim()
+                            .toLowerCase();
+                        const pipelineParams = {
+                            decoded,
+                            res,
+                            signal,
+                            format,
+                            model,
+                            effectiveModelName: effectiveModel.name,
+                            externalName,
+                            stateKey,
+                            isStream,
+                            cloudCode,
+                            cloudEnvelope,
+                            opencode,
+                            kind,
+                            status,
+                            headerLatencyMs,
+                            upstreamStartedAt,
+                            toolSchemas,
+                            artifactContext,
+                            routingContext: prepared.context,
+                            resolveSubagent,
+                            accountLease,
+                            diagnostic,
+                            envelope,
+                            writeCandidate,
+                            observeReplayCandidate: (candidate) => observeReplayCandidate(candidate, replayState, format),
+                            createUpstreamError,
+                            classifyUpstreamFailure,
+                            onUpstreamOutput: () => {
+                                upstreamOutput = true;
+                            },
+                            onFirstToken: (ttftMs) => {
+                                if (lastTtftMs === undefined)
+                                    lastTtftMs = ttftMs;
+                            },
+                            onReplayEncryptedItems: (items) => {
+                                replayEncryptedItems = items;
+                            },
+                        };
+                        if (responseContentType === 'text/event-stream') {
+                            await (0, stream_pipeline_1.consumeSseUpstream)(pipelineParams);
+                        }
+                        else {
+                            await (0, stream_pipeline_1.consumeJsonUpstream)(pipelineParams);
+                        }
+                        // Do not retain partial, failed, cancelled, or retried output. This cache
+                        // outlives the per-attempt translator state, but never the proxy service.
+                        if (supportsReasoningReplay(format) && !replayState.overflow && !signal.aborted) {
+                            if (format === 'anthropic') {
+                                const signedParts = (0, reasoning_replay_1.finalizeSignedThoughtAccumulator)(replayState.anthropic);
+                                if (signedParts !== null) {
+                                    reasoning_replay_1.reasoningReplayCache.record(originalBody, model, [...signedParts, ...replayState.calls]);
+                                }
+                            }
+                            else if (format === 'openai-responses' && replayState.calls.length === 0) {
+                                if (!replayState.outputTextOverflow && replayState.outputText.trim().length > 0) {
+                                    reasoning_replay_1.reasoningReplayCache.record(originalBody, model, [{ text: replayState.outputText }], replayEncryptedItems);
+                                }
+                            }
+                            else {
+                                reasoning_replay_1.reasoningReplayCache.record(originalBody, model, [{ text: replayState.reasoning, thought: true }, ...replayState.calls], replayEncryptedItems);
+                            }
+                        }
+                        circuits.succeed(circuitKey, permit.token);
+                        circuitResolved = true;
+                        completed = true;
+                        accountLease?.release({ status, latencyMs: headerLatencyMs });
+                        counts.succeeded += 1;
+                        res.end();
+                        return;
+                    }
+                    catch (error) {
+                        failure = signal.aborted ? asUpstreamError(error) : timeoutFailure ?? asUpstreamError(error);
+                        const willSwitchAccount = !signal.aborted &&
+                            !res.headersSent &&
+                            !upstreamOutput &&
+                            Boolean(accountLease) &&
+                            accountSwitches < accountCount - 1 &&
+                            [401, 403, 408, 429, 500, 502, 503, 504].includes(failure.status) &&
+                            Date.now() < deadline;
+                        const willRetryAfterBackoff = !signal.aborted &&
+                            !res.headersSent &&
+                            !upstreamOutput &&
+                            !willSwitchAccount &&
+                            failure.retryable &&
+                            retryCount < retries &&
+                            Date.now() < deadline;
+                        const backoffMs = willRetryAfterBackoff
+                            ? Math.min(failure.retryAfter || 500 * 2 ** retryCount, Math.max(1, deadline - Date.now()))
+                            : 0;
+                        const leaseRetryAfterMs = willRetryAfterBackoff
+                            ? failure.googleRateLimit && failure.googleRateLimit.retryAfterMs > backoffMs
+                                ? failure.googleRateLimit.retryAfterMs
+                                : Math.max(0, Math.floor(backoffMs * 0.5))
+                            : failure.googleRateLimit
+                                ? failure.googleRateLimit.retryAfterMs
+                                : failure.retryAfter || undefined;
+                        accountLease?.release({
+                            status: failure.status,
+                            retryAfterMs: leaseRetryAfterMs,
+                            cooldownReason: failure.googleRateLimit?.reason,
+                            cancelled: signal.aborted,
+                        });
+                        if (signal.aborted) {
+                            circuits.cancel(circuitKey, permit.token);
+                            circuitResolved = true;
+                            break modelLoop;
+                        }
+                        if (res.headersSent || upstreamOutput) {
+                            if (shouldTripCircuit(failure))
+                                circuits.fail(circuitKey, model.circuitBreaker, permit.token);
+                            else
+                                circuits.cancel(circuitKey, permit.token);
+                            circuitResolved = true;
+                            break modelLoop;
+                        }
+                        if (willSwitchAccount) {
+                            accountSwitches += 1;
+                            counts.accountSwitches += 1;
+                            continue;
+                        }
+                        if (willRetryAfterBackoff) {
+                            retryCount += 1;
+                            counts.retries += 1;
+                            // Tear down the old attempt before waiting; timeout and error cannot each schedule a retry.
+                            request?.destroy();
+                            if (totalTimer)
+                                clearTimeout(totalTimer);
+                            signal.removeEventListener('abort', abort);
+                            await delay(backoffMs, signal);
+                        }
+                        else {
+                            modelFailed = shouldTripCircuit(failure);
+                            break;
+                        }
+                    }
+                    finally {
+                        if (totalTimer)
+                            clearTimeout(totalTimer);
+                        signal.removeEventListener('abort', abort);
+                        request?.destroy();
+                        accountLease?.release();
+                        clearRequestState(stateKey);
+                    }
+                }
+                if (modelFailed)
+                    circuits.fail(circuitKey, model.circuitBreaker, permit.token);
+                else
+                    circuits.cancel(circuitKey, permit.token);
+                circuitResolved = true;
+                if (!failure.mayFallback)
+                    break;
+            }
+            finally {
+                if (!circuitResolved)
+                    circuits.cancel(circuitKey, permit.token);
+            }
+        }
+        if (!signal.aborted && !res.writableEnded && !res.destroyed) {
+            if (res.headersSent) {
+                res.write(`event: error\ndata: ${JSON.stringify(rpcErrorPayload(failure))}\n\n`);
+            }
+            else {
+                const headers = { 'Content-Type': 'application/json' };
+                if (failure.status === 429 || failure.status === 503) {
+                    headers['Retry-After'] = String(Math.max(1, Math.ceil((failure.retryAfter || 1000) / 1000)));
+                }
+                res.writeHead(failure.status, headers);
+                res.write(JSON.stringify(rpcErrorPayload(failure)));
+            }
+            res.end();
+        }
+    }
+    catch {
+        if (!signal.aborted && !res.writableEnded && !res.destroyed) {
+            const fallbackErr = new UpstreamError('Model request failed.', 502);
+            if (!res.headersSent)
+                res.writeHead(502, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(rpcErrorPayload(fallbackErr)));
+        }
+    }
+    finally {
+        res.removeListener('close', onClose);
+        controllers.delete(controller);
+        counts.active -= 1;
+        const routeReason = fallbackUsed
+            ? 'fallback'
+            : subagentRouted
+                ? 'subagent'
+                : isProbe
+                    ? kind
+                    : 'explicit';
+        diagnostic.finish({
+            outcome: signal.aborted ? 'cancelled' : completed ? 'succeeded' : 'failed',
+            status: signal.aborted ? undefined : completed ? 200 : failure.status,
+            model: effectiveModel.name,
+            provider: effectiveModel.provider,
+            headerLatencyMs: lastHeaderLatencyMs,
+            ttftMs: lastTtftMs,
+            routeReason,
+            fallbackUsed: fallbackUsed || undefined,
+            cacheUnknown: completed && diagnostic.isCacheUnknown() ? true : undefined,
+        });
+        if (!completed) {
+            if (signal.aborted)
+                counts.cancelled += 1;
+            else
+                counts.failed += 1;
+        }
+    }
+}
+//# sourceMappingURL=request-executor.js.map

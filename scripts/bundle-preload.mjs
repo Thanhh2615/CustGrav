@@ -14,17 +14,17 @@ import ts from 'typescript';
 import { planRuntimePatch, validatePreloadSandboxAst } from './runtime-patch.mjs';
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
-const DEFAULT_PRELOAD_DIR = path.join(REPO_ROOT, 'src', 'preload');
-const DEFAULT_OUTPUT_FILE = path.join(REPO_ROOT, 'dist', 'customPreload.js');
-const DEFAULT_ORPHAN_DIR = path.join(REPO_ROOT, 'dist', 'preload');
-const DEFAULT_TSCONFIG_PATH = path.join(REPO_ROOT, 'tsconfig.preload.json');
+const DEFAULT_PRELOAD_DIR = path.join(REPO_ROOT, 'packages', 'runtime', 'src', 'overlay');
+const DEFAULT_OUTPUT_FILE = path.join(REPO_ROOT, 'packages', 'runtime', 'dist', 'overlay.js');
+const DEFAULT_ORPHAN_DIR = path.join(REPO_ROOT, 'packages', 'runtime', 'dist', 'overlay');
+const DEFAULT_TSCONFIG_PATH = path.join(REPO_ROOT, 'packages', 'runtime', 'tsconfig.overlay.json');
 
 export const PRELOAD_MODULES = [
   'types',
-  'themeAndDom',
-  'googleFleetPanel',
-  'modelManagerPanel',
-  'pickerObserver',
+  'theme-and-dom',
+  'google-fleet-panel',
+  'model-manager-panel',
+  'picker-observer',
   'index',
 ];
 
@@ -305,10 +305,13 @@ export function buildPreloadSource(options = {}) {
 
   const moduleFiles = PRELOAD_MODULES.map((name) => ({
     name,
-    relName: `src/preload/${name}.ts`,
+    relName: `packages/runtime/src/overlay/${name}.ts`,
     filePath: path.join(preloadDir, `${name}.ts`),
   }));
-  const rootNames = [...moduleFiles.map((entry) => entry.filePath), path.join(REPO_ROOT, 'src', 'types.d.ts')];
+  const rootNames = [
+    ...moduleFiles.map((entry) => entry.filePath),
+    path.join(REPO_ROOT, 'packages', 'runtime', 'src', 'types.d.ts'),
+  ];
   const program = ts.createProgram({ rootNames, options: compilerOptions, host });
 
   for (const entry of moduleFiles) {
@@ -380,15 +383,15 @@ export function buildPreloadSource(options = {}) {
     '',
   ].join('\n');
 
-  const parsedBundle = ts.createSourceFile('customPreload.js', bundle, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-  validatePreloadSandboxAst('customPreload.js', parsedBundle, (name, reason) => {
+  const parsedBundle = ts.createSourceFile('overlay.js', bundle, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  validatePreloadSandboxAst('overlay.js', parsedBundle, (name, reason) => {
     throw new Error(`Bundled ${name} failed AST guard: ${reason}`);
   });
   return bundle;
 }
 
 function verifyWithRuntimePatch(bundle) {
-  const contextUsagePath = path.join(REPO_ROOT, 'dist', 'contextUsagePreload.js');
+  const contextUsagePath = path.join(REPO_ROOT, 'packages', 'runtime', 'dist', 'host', 'context-usage-preload.js');
   const contextUsage = fs.existsSync(contextUsagePath) ? fs.readFileSync(contextUsagePath) : Buffer.from('');
   const vendorFixtures = {
     'dist/main.js': Buffer.from(
@@ -402,8 +405,8 @@ function verifyWithRuntimePatch(bundle) {
     ),
   };
   const buildFixtures = {
-    'customPreload.js': Buffer.from(bundle, 'utf8'),
-    'contextUsagePreload.js': contextUsage,
+    'overlay.js': Buffer.from(bundle, 'utf8'),
+    'host/context-usage-preload.js': contextUsage,
   };
   planRuntimePatch(
     (name) => vendorFixtures[name],

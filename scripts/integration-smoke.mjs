@@ -71,13 +71,13 @@ try {
     return originalLoad.call(this, id, ...args);
   };
   const require = createRequire(import.meta.url);
-  const { createModelManager } = require(path.join(root, 'dist/catalog/model-management.js'));
-  const codec = require(path.join(root, 'dist/vault/crypto-store.js'));
+  const { createModelManager } = require(path.join(root, 'packages/runtime/dist/catalog/model-management.js'));
+  const codec = require(path.join(root, 'packages/runtime/dist/vault/crypto-store.js'));
   const manager = createModelManager(path.join(home, '.gemini', 'antigravity'), codec, async () => {});
   assert.equal((await manager.importGatewayModels({ url: gatewayUrl, token, dashboardUrl: `http://127.0.0.1:${runtime.dashboardPort}` })).count, 1);
   assert.equal(manager.store.list()[0].apiKey, '********');
   assert.equal((await manager.testModel(manager.store.list()[0])).success, true);
-  proxy = require(path.join(root, 'dist/proxy.js'));
+  proxy = require(path.join(root, 'packages/runtime/dist/engine/server.js'));
   const port = await proxy.startProxy();
   const body = { conversationId: 'smoke-conversation', contents: [{ role: 'user', parts: [{ text: 'Hello' }] }] };
   const generate = await fetch(`http://127.0.0.1:${port}/v1beta/models/gateway-demo:generateContent`, {
