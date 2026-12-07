@@ -28,7 +28,7 @@ function readJson(file: string) {
 
 // A fake "official app": the plist is JSON so the stubbed plist operations work on any platform.
 async function fixture() {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'antigravity-clone-test-')));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'custgrav-clone-test-')));
   roots.push(root);
   const source = path.join(root, 'Official', 'Antigravity.app');
   const resources = path.join(source, 'Contents', 'Resources');

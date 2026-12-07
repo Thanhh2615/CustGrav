@@ -39,7 +39,7 @@ export function install(getLanguageServerPort: () => number): void {
   app.on('browser-window-created', (_event, win) => {
     win.webContents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
       if (!isMainFrame || code === -3 || win.isDestroyed()) return;
-      console.error('[Model Patch] Desktop page failed to load:', code, description);
+      console.error('[CustGrav] Desktop page failed to load:', code, description);
       dialog.showErrorBox(
         'Antigravity could not load',
         `${description} (${code})\n\nCheck the Electron and language-server logs. ` +
@@ -47,7 +47,7 @@ export function install(getLanguageServerPort: () => number): void {
       );
     });
     win.webContents.on('preload-error', (_event, _preload, error) => {
-      console.error('[Model Patch] Preload failed:', error);
+      console.error('[CustGrav] Preload failed:', error);
     });
   });
   app.on('will-quit', () => {

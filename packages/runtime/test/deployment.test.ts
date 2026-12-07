@@ -107,7 +107,7 @@ async function installVendor(
 }
 
 async function fixture(options: { binary?: string; main?: string } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'antigravity-deployment-test-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'custgrav-deployment-test-'));
   roots.push(root);
   const resources = path.join(root, 'App With Spaces', 'resources');
   const dist = path.join(root, 'build');
@@ -124,7 +124,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) {
     const resolved = path.resolve(root);
     expect(path.dirname(resolved)).toBe(path.resolve(os.tmpdir()));
-    expect(path.basename(resolved)).toMatch(/^antigravity-deployment-test-/);
+    expect(path.basename(resolved)).toMatch(/^custgrav-deployment-test-/);
     fs.rmSync(resolved, { recursive: true, force: true });
   }
 });

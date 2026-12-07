@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'antigravity-gateway-smoke-'));
+const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'custgrav-hub-smoke-'));
 const gatewayData = path.join(temporary, 'gateway');
 const home = path.join(temporary, 'home');
 const token = 'integration-fixture-token-not-a-real-secret';

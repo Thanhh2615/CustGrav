@@ -199,7 +199,7 @@
     },
     {
       "path": "host/desktop-hook.js",
-      "sha256": "7267238bf5f1881c04f2019524fde21632a3739cabc9110f4d8e8ee822148a40"
+      "sha256": "c8e67ea62d6159a7d8b3a822b72cb30e0db6c634aa14620d66dca04276091978"
     },
     {
       "path": "host/ipc-bridge.js",

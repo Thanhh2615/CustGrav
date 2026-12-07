@@ -25,7 +25,7 @@ let localTextUri: string;
 let emptyImageUri: string;
 
 beforeAll(() => {
-  fixtureDirectory = mkdtempSync(join(tmpdir(), 'antigravity-image-inputs-'));
+  fixtureDirectory = mkdtempSync(join(tmpdir(), 'custgrav-image-inputs-'));
   const imagePath = join(fixtureDirectory, 'screenshot # ü.png');
   const textPath = join(fixtureDirectory, 'notes # ü.txt');
   const emptyPath = join(fixtureDirectory, 'empty.png');

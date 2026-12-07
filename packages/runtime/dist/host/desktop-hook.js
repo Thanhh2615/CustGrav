@@ -42,12 +42,12 @@ function install(getLanguageServerPort) {
         win.webContents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
             if (!isMainFrame || code === -3 || win.isDestroyed())
                 return;
-            console.error('[Model Patch] Desktop page failed to load:', code, description);
+            console.error('[CustGrav] Desktop page failed to load:', code, description);
             electron_1.dialog.showErrorBox('Antigravity could not load', `${description} (${code})\n\nCheck the Electron and language-server logs. ` +
                 'If this began after an update, reinstall a clean vendor build and run the patch preflight again.');
         });
         win.webContents.on('preload-error', (_event, _preload, error) => {
-            console.error('[Model Patch] Preload failed:', error);
+            console.error('[CustGrav] Preload failed:', error);
         });
     });
     electron_1.app.on('will-quit', () => {
