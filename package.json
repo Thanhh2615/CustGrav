@@ -7,8 +7,11 @@
   "author": "Thanhh2615",
   "license": "Apache-2.0",
   "main": "dist/desktop.js",
+  "workspaces": [
+    "packages/*"
+  ],
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.13.0"
   },
   "scripts": {
     "build": "npx tsc && node scripts/bundle-preload.mjs",
