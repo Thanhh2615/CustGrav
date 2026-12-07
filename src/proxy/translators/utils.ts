@@ -56,26 +56,8 @@ export interface FileListResponse {
 
 export type ToolResponse = string | DirectoryItem[] | MatchResult[] | FileListResponse;
 
-/** Tool declarations belong to one request, never to a shared model/session cache. */
-export type ToolSchemas = ReadonlyMap<string, unknown>;
-
-export function collectToolSchemas(body: unknown): ToolSchemas {
-  const schemas = new Map<string, unknown>();
-  if (!body || typeof body !== 'object') return schemas;
-  const tools = (body as { tools?: unknown }).tools;
-  if (!Array.isArray(tools)) return schemas;
-  for (const group of tools) {
-    if (!group || !Array.isArray(group.functionDeclarations)) continue;
-    for (const declaration of group.functionDeclarations) {
-      if (!declaration || typeof declaration.name !== 'string') continue;
-      schemas.set(
-        declaration.name,
-        schemas.has(declaration.name) ? undefined : (declaration.parametersJsonSchema ?? declaration.parameters),
-      );
-    }
-  }
-  return schemas;
-}
+import { collectToolSchemas, type ToolSchemas } from '@custgrav/kernel';
+export { collectToolSchemas, type ToolSchemas };
 
 // ─── Tool Parameter Normalization ──────────────────────────────────────────
 

@@ -12,19 +12,15 @@ import {
   hasNoThinkPrefix,
   isGatewayUnknownParameterErrorBody,
   isOpenAIKeepaliveChunk,
+  resolveDeltaToolIndex,
   safeTokenCount,
+  type ToolCallBuffer,
 } from '@custgrav/kernel';
 
 const OPEN_THINK = '<think>';
 const CLOSE_THINK = '</think>';
 
-export { COMPAT_OPT_OUT_MAX };
-
-export interface ToolCallBuffer {
-  id?: string;
-  name?: string;
-  arguments: string;
-}
+export { COMPAT_OPT_OUT_MAX, resolveDeltaToolIndex, type ToolCallBuffer };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
@@ -49,43 +45,6 @@ function createRetryableStreamError(provider: string): Error & { retryable: bool
     retryable: true,
     status: 502,
   });
-}
-
-function nextToolIndex(buffers: Map<number, ToolCallBuffer>): number {
-  let max = -1;
-  for (const key of buffers.keys()) {
-    if (Number.isFinite(key) && key > max) max = key;
-  }
-  return max + 1;
-}
-
-export function resolveDeltaToolIndex(
-  buffers: Map<number, ToolCallBuffer>,
-  lastIdx: number | undefined,
-  tc: Record<string, unknown>,
-  batchSize: number,
-): number {
-  if (typeof tc.index === 'number' && Number.isInteger(tc.index) && tc.index >= 0) {
-    return tc.index;
-  }
-  if (typeof tc.id === 'string' && tc.id) {
-    for (const [key, buf] of buffers) {
-      if (buf.id === tc.id) return key;
-    }
-    return nextToolIndex(buffers);
-  }
-  const fn = isRecord(tc.function) ? tc.function : undefined;
-  const fnName = typeof fn?.name === 'string' ? fn.name : '';
-  if (fnName && lastIdx !== undefined) {
-    const prev = buffers.get(lastIdx);
-    if (prev?.name) {
-      const prevArgs = prev.arguments.trim();
-      if (batchSize > 1 || fnName !== prev.name || (prevArgs.startsWith('{') && prevArgs.endsWith('}'))) {
-        return nextToolIndex(buffers);
-      }
-    }
-  }
-  return lastIdx ?? 0;
 }
 
 export function isKeepaliveChunk(chunk: unknown): boolean {

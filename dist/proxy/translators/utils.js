@@ -40,7 +40,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.collectToolSchemas = collectToolSchemas;
+exports.collectToolSchemas = void 0;
 exports.resolveUndeclaredToolAlias = resolveUndeclaredToolAlias;
 exports.normalizeToolArgs = normalizeToolArgs;
 exports.normalizeToolSchema = normalizeToolSchema;
@@ -57,24 +57,8 @@ const path = __importStar(require("path"));
 const node_crypto_1 = require("node:crypto");
 const electron_log_1 = __importDefault(require("electron-log"));
 const images_1 = require("./images");
-function collectToolSchemas(body) {
-    const schemas = new Map();
-    if (!body || typeof body !== 'object')
-        return schemas;
-    const tools = body.tools;
-    if (!Array.isArray(tools))
-        return schemas;
-    for (const group of tools) {
-        if (!group || !Array.isArray(group.functionDeclarations))
-            continue;
-        for (const declaration of group.functionDeclarations) {
-            if (!declaration || typeof declaration.name !== 'string')
-                continue;
-            schemas.set(declaration.name, schemas.has(declaration.name) ? undefined : (declaration.parametersJsonSchema ?? declaration.parameters));
-        }
-    }
-    return schemas;
-}
+const kernel_1 = require("../../kernel/index.js");
+Object.defineProperty(exports, "collectToolSchemas", { enumerable: true, get: function () { return kernel_1.collectToolSchemas; } });
 // ─── Tool Parameter Normalization ──────────────────────────────────────────
 const TOOL_PARAM_NORMALIZATION = {
     view_file: {

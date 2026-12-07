@@ -1,8 +1,2 @@
-import type { AnthropicMessage } from './anthropic';
-export interface SanitizeAnthropicMessagesResult {
-    messages: AnthropicMessage[];
-    neutralizedCount: number;
-}
-export declare function stripModelControlMarkup(text: string): string;
-export declare function sanitizeAnthropicHistory(messages: AnthropicMessage[]): SanitizeAnthropicMessagesResult;
+export { sanitizeAnthropicHistory, stripModelControlMarkup, type SanitizeAnthropicMessagesResult, } from '@custgrav/kernel';
 //# sourceMappingURL=degradedToolSanitizer.d.ts.map

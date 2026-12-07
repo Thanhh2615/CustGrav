@@ -84,4 +84,19 @@ describe('@custgrav/kernel dual exports and core invariants', () => {
     expect(esmKernel.parseBodyRetryAfterMs('{"retry_after": 2.5}')).toBe(2500);
     expect(esmKernel.parseRetryAfterHeaderMs('12')).toBe(12000);
   });
+
+  it('normalizes Ollama/Google URLs, tool args, and strips control markup outside code fences', () => {
+    expect(esmKernel.normalizeOllamaApiUrl('http://localhost')).toEqual({
+      url: 'http://localhost:11434/v1/chat/completions',
+      addedDefaultPort: true,
+    });
+    expect(esmKernel.getGoogleApiUrl('https://generativelanguage.googleapis.com', 'gemini-3-pro', true)).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro:streamGenerateContent?alt=sse',
+    );
+    expect(esmKernel.parseToolArgs('{"path":"a.ts"}')).toEqual({ path: 'a.ts' });
+    expect(esmKernel.parseToolArgs('{invalid')).toEqual({});
+    expect(esmKernel.stripModelControlMarkup('hi<|endoftext|> ```\n<|endoftext|>\n```')).toBe(
+      'hi ```\n<|endoftext|>\n```',
+    );
+  });
 });

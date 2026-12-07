@@ -81,6 +81,13 @@ export const REQUIRED_BUILD_FILES = [
   'kernel/signatures.js',
   'kernel/usage.js',
   'kernel/compat-cache.js',
+  'kernel/codecs/index.js',
+  'kernel/codecs/types.js',
+  'kernel/codecs/media.js',
+  'kernel/codecs/tools.js',
+  'kernel/codecs/degraded-tools.js',
+  'kernel/codecs/google.js',
+  'kernel/codecs/ollama.js',
 ];
 
 function fail(code, message) {
