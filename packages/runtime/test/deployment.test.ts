@@ -46,7 +46,7 @@ function readArchive(resources: string, filename: string) {
 
 function expectNoRestoreData(resources: string) {
   expect(fs.existsSync(stateDirectory(resources))).toBe(false);
-  expect(fs.existsSync(path.join(resources, '.antigravity-model-patch'))).toBe(false);
+  expect(fs.existsSync(path.join(resources, '.custgrav-runtime'))).toBe(false);
 }
 
 /** Turns the restore data of the last deployment into the layout of 2.0.x and earlier, inside the installation. */
@@ -54,7 +54,7 @@ function moveRestoreDataIntoInstallation(resources: string) {
   const directory = stateDirectory(resources);
   const current = JSON.parse(fs.readFileSync(path.join(directory, 'state.json'), 'utf8'));
   const legacyId = `v-${current.version}-${createHash('sha256').update(JSON.stringify(current.original)).digest('hex')}`;
-  const legacy = path.join(resources, '.antigravity-model-patch');
+  const legacy = path.join(resources, '.custgrav-runtime');
   fs.mkdirSync(path.join(legacy, 'backups'), { recursive: true });
   fs.renameSync(path.join(directory, 'backups', current.backupId), path.join(legacy, 'backups', legacyId));
   fs.writeFileSync(path.join(legacy, 'state.json'), JSON.stringify({ ...current, schema: 1, backupId: legacyId }));
@@ -141,7 +141,7 @@ describe('standalone deployment with real ASAR fixtures', () => {
     expect(readArchive(f.resources, 'dist/languageServer.js')).toContain('args[args.indexOf(flag) + 1]');
     await deploy(f, noRunningProcesses);
     expect(readArchive(f.resources, 'dist/lsDefaults.js')).toBe(sharedLsDefaults);
-    expect(readArchive(f.resources, 'dist/languageServer.js').match(/const __antigravityModelPatchUrl/g)).toHaveLength(
+    expect(readArchive(f.resources, 'dist/languageServer.js').match(/const __custgravProxyUrl/g)).toHaveLength(
       1,
     );
     await deploy({ resources: f.resources, restore: true }, noRunningProcesses);
@@ -210,14 +210,14 @@ describe('standalone deployment with real ASAR fixtures', () => {
     const original = fingerprint(f.resources);
     await deploy(f);
     expect(readArchive(f.resources, 'dist/main.js')).toContain('// original 2.0.1');
-    expect(readArchive(f.resources, 'dist/main.js')).toContain('modelPatch/host/desktop-hook');
+    expect(readArchive(f.resources, 'dist/main.js')).toContain('custgrav/host/desktop-hook');
     expect(readArchive(f.resources, 'dist/preload.js')).toContain("exposeInMainWorld('wsl'");
     expect(readArchive(f.resources, 'dist/ipcHandlers.js')).toBe('// vendor WSL and IPC handlers\n');
     expect(readArchive(f.resources, 'dist/utils.js')).toBe('// vendor window and certificate settings\n');
-    expect(readArchive(f.resources, 'dist/modelPatch/host/desktop-hook.js')).toBe('// patch host/desktop-hook.js\n');
+    expect(readArchive(f.resources, 'dist/custgrav/host/desktop-hook.js')).toBe('// patch host/desktop-hook.js\n');
     const installedFiles = asar.listPackage(path.join(f.resources, 'app.asar'));
     expect(
-      installedFiles.some((file) => file.replace(/\\/g, '/').startsWith('/dist/modelPatch/') && file.endsWith('.map')),
+      installedFiles.some((file) => file.replace(/\\/g, '/').startsWith('/dist/custgrav/') && file.endsWith('.map')),
     ).toBe(false);
     expect(installedFiles.some((file) => file.endsWith('unrelated-debug-file.js'))).toBe(false);
     expect(readArchive(f.resources, 'dist/vendor-only.js')).toBe('// vendor 2.0.1\n');
@@ -240,7 +240,7 @@ describe('standalone deployment with real ASAR fixtures', () => {
     await installVendor(f.root, f.resources, '2.0.1', 'dist/main.js', '{native,dist}');
     await deploy(f);
     const archive = path.join(f.resources, 'app.asar');
-    const helper = path.normalize('dist/modelPatch/engine/listen.js');
+    const helper = path.normalize('dist/custgrav/engine/listen.js');
     expect(asar.statFile(archive, helper).unpacked).toBe(true);
     expect(fs.readFileSync(path.join(`${archive}.unpacked`, helper), 'utf8')).toBe('// patch engine/listen.js\n');
     expect(readArchive(f.resources, 'dist/main.js')).toContain('// original 2.0.1');
@@ -350,8 +350,8 @@ describe('standalone deployment with real ASAR fixtures', () => {
     await deploy(f, noRunningProcesses);
     expect(fs.existsSync(legacy)).toBe(false);
     expect(state(f.resources).original).toEqual(original);
-    expect(readArchive(f.resources, 'dist/modelPatch/host/desktop-hook.js')).toBe('// second patch\n');
-    expect(readArchive(f.resources, 'dist/main.js').match(/modelPatch\/host\/desktop-hook/g)).toHaveLength(1);
+    expect(readArchive(f.resources, 'dist/custgrav/host/desktop-hook.js')).toBe('// second patch\n');
+    expect(readArchive(f.resources, 'dist/main.js').match(/custgrav\/host\/desktop-hook/g)).toHaveLength(1);
     await deploy({ resources: f.resources, restore: true }, noRunningProcesses);
     expect(fingerprint(f.resources)).toEqual(original);
     expectNoRestoreData(f.resources);
@@ -406,8 +406,8 @@ describe('standalone deployment with real ASAR fixtures', () => {
     await deploy(f, noRunningProcesses);
     expect(state(f.resources).backupId).toBe(first.backupId);
     expect(state(f.resources).original).toEqual(original);
-    expect(readArchive(f.resources, 'dist/modelPatch/host/desktop-hook.js')).toBe('// second patch\n');
-    expect(readArchive(f.resources, 'dist/main.js').match(/modelPatch\/host\/desktop-hook/g)).toHaveLength(1);
+    expect(readArchive(f.resources, 'dist/custgrav/host/desktop-hook.js')).toBe('// second patch\n');
+    expect(readArchive(f.resources, 'dist/main.js').match(/custgrav\/host\/desktop-hook/g)).toHaveLength(1);
     await deploy({ resources: f.resources, restore: true }, noRunningProcesses);
     expect(fingerprint(f.resources)).toEqual(original);
     expect(fs.existsSync(path.join(stateDirectory(f.resources), 'state.json'))).toBe(false);
@@ -471,7 +471,7 @@ describe('standalone deployment with real ASAR fixtures', () => {
     ).rejects.toThrow('simulated pack failure');
     expect(fingerprint(f.resources)).toEqual(original);
     expect(fs.existsSync(path.join(stateDirectory(f.resources), 'state.json'))).toBe(false);
-    expect(fs.readdirSync(f.resources).some((item) => item.startsWith('.antigravity-patch-'))).toBe(false);
+    expect(fs.readdirSync(f.resources).some((item) => item.startsWith('.custgrav-patch-'))).toBe(false);
   });
 
   it('rolls back both archive and unpacked files when the unpacked swap fails', async () => {
@@ -691,11 +691,11 @@ describe('running-process guard and non-fatal staging cleanup', () => {
     );
 
     expect(result.action).toBe('apply');
-    expect(result.warnings?.some((warning: string) => warning.includes('.antigravity-patch-'))).toBe(true);
+    expect(result.warnings?.some((warning: string) => warning.includes('.custgrav-patch-'))).toBe(true);
     expect(fs.existsSync(path.join(stateDirectory(f.resources), 'deploy.lock'))).toBe(false);
-    expect(fs.readdirSync(f.resources).some((name) => name.startsWith('.antigravity-patch-'))).toBe(true);
+    expect(fs.readdirSync(f.resources).some((name) => name.startsWith('.custgrav-patch-'))).toBe(true);
     expect(state(f.resources).patched).toEqual(fingerprint(f.resources));
-    expect(readArchive(f.resources, 'dist/modelPatch/host/desktop-hook.js')).toBe('// patch host/desktop-hook.js\n');
+    expect(readArchive(f.resources, 'dist/custgrav/host/desktop-hook.js')).toBe('// patch host/desktop-hook.js\n');
 
     await deploy({ resources: f.resources, restore: true }, { listRunningProcesses: () => [] });
     expect(fingerprint(f.resources)).toEqual(original);
@@ -717,7 +717,7 @@ describe('running-process guard and non-fatal staging cleanup', () => {
       /APP_RUNNING[\s\S]*6840[\s\S]*language_server\.exe/,
     );
     expect(fs.existsSync(path.join(stateDirectory(f.resources), 'deploy.lock'))).toBe(false);
-    expect(fs.readdirSync(f.resources).some((name) => name.startsWith('.antigravity-patch-'))).toBe(false);
+    expect(fs.readdirSync(f.resources).some((name) => name.startsWith('.custgrav-patch-'))).toBe(false);
     expectNoRestoreData(f.resources);
     expect(fingerprint(f.resources)).toEqual(original);
 
@@ -731,7 +731,7 @@ describe('running-process guard and non-fatal staging cleanup', () => {
       deploy({ resources: f.resources, restore: true }, { listRunningProcesses: () => running }),
     ).rejects.toThrow(/APP_RUNNING[\s\S]*6840[\s\S]*language_server\.exe/);
     expect(fs.existsSync(path.join(stateDirectory(f.resources), 'deploy.lock'))).toBe(false);
-    expect(fs.readdirSync(f.resources).some((name) => name.startsWith('.antigravity-patch-'))).toBe(false);
+    expect(fs.readdirSync(f.resources).some((name) => name.startsWith('.custgrav-patch-'))).toBe(false);
     expect(fingerprint(f.resources)).toEqual(patched);
 
     await deploy({ resources: f.resources, restore: true }, { listRunningProcesses: () => [] });

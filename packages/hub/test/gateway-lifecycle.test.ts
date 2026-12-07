@@ -20,7 +20,7 @@ test('CLI setup/start/status/stop works in an isolated profile without desktop p
     const first = JSON.parse(fs.readFileSync(path.join(profile, 'runtime.json'), 'utf8'));
     assert.match(await run(['start']), /already running/);
     assert.equal(JSON.parse(fs.readFileSync(path.join(profile, 'runtime.json'), 'utf8')).pid, first.pid);
-    assert.match(await run(['status']), /antigravity-model-gateway/);
+    assert.match(await run(['status']), /custgrav-hub/);
     assert.ok(fs.existsSync(path.join(profile, 'data', 'gateway.db')));
     assert.match(await run(['stop']), /shutdown requested/);
     for (let i = 0; i < 30 && fs.existsSync(path.join(profile, 'runtime.json')); i++) await new Promise(resolve => setTimeout(resolve, 100));

@@ -258,10 +258,10 @@ describe('Windows update recovery', () => {
   it('rejects corrupted IDE backups and external endpoint conflicts before service shutdown', async () => {
     for (const problem of ['backup', 'malformed-backup', 'endpoint']) {
       const f = ide(); configureIde({ ...f, action: 'apply' });
-      if (problem === 'backup') fs.writeFileSync(`${f.settings}.antigravity-model-patch/original.jsonc`, '{}');
+      if (problem === 'backup') fs.writeFileSync(`${f.settings}.custgrav-runtime/original.jsonc`, '{}');
       else if (problem === 'malformed-backup') {
-        fs.writeFileSync(`${f.settings}.antigravity-model-patch/original.jsonc`, '{invalid');
-        const stateFile = `${f.settings}.antigravity-model-patch/state.json`;
+        fs.writeFileSync(`${f.settings}.custgrav-runtime/original.jsonc`, '{invalid');
+        const stateFile = `${f.settings}.custgrav-runtime/state.json`;
         const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
         state.originalHash = createHash('sha256').update('{invalid').digest('hex');
         fs.writeFileSync(stateFile, JSON.stringify(state));

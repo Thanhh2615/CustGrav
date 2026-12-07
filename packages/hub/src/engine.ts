@@ -128,7 +128,7 @@ function normalizeToolArgs(args: Record<string, unknown>, toolName: string): Rec
 
 export type StreamResponseChunk =
   | { type: 'text'; content: string; provider?: string; resolvedModel?: string; sessionId?: string }
-  | { type: 'thought'; content: string; provider?: string; resolvedModel?: string; sessionId?: string }
+  | { type: 'thought'; content: string; thoughtSignature?: string; redactedThinking?: string; provider?: string; resolvedModel?: string; sessionId?: string }
   | { type: 'tool-call'; id?: string; name: string; args: Record<string, unknown>; provider?: string; resolvedModel?: string }
   | { type: 'done'; finishReason?: string; usage?: StreamUsage; provider?: string; resolvedModel?: string }
   | { type: 'attempt'; provider: string; resolvedModel: string; attempt: number; status: string; fallback?: boolean };
@@ -171,7 +171,15 @@ export async function* streamResponse(
       if (chunk.type === 'text') {
         yield { type: 'text', content: chunk.content || '', provider: prov, resolvedModel: rmodel, sessionId: sid };
       } else if (chunk.type === 'thought') {
-        yield { type: 'thought', content: chunk.content || '', provider: prov, resolvedModel: rmodel, sessionId: sid };
+        yield {
+          type: 'thought',
+          content: chunk.content || '',
+          ...(chunk.thoughtSignature ? { thoughtSignature: chunk.thoughtSignature } : {}),
+          ...(chunk.redactedThinking ? { redactedThinking: chunk.redactedThinking } : {}),
+          provider: prov,
+          resolvedModel: rmodel,
+          sessionId: sid,
+        };
       } else if (chunk.type === 'tool-call') {
         const toolName = chunk.name || 'unknown';
         const cleaned = Object.fromEntries(Object.entries(chunk.args || {}).filter(([key]) => !ANTIGRAVITY_INTERNAL_ONLY.has(key)));

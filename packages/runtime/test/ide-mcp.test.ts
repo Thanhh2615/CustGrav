@@ -12,7 +12,7 @@ function fixture(source: string | null = '{}\n') {
   const dataDir = path.join(root, 'models with spaces');
   fs.mkdirSync(path.dirname(config), { recursive: true });
   if (source !== null) fs.writeFileSync(config, source);
-  return { root, config, dataDir, state: `${config}.antigravity-custom-models/state.json`, backup: `${config}.antigravity-custom-models/original.jsonc` };
+  return { root, config, dataDir, state: `${config}.custgrav-models/state.json`, backup: `${config}.custgrav-models/original.jsonc` };
 }
 function read(config: string) { return fs.readFileSync(config, 'utf8'); }
 afterEach(() => {

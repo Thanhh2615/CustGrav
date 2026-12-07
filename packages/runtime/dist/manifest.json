@@ -95,7 +95,7 @@
     },
     {
       "path": "engine/prompt-cache.js",
-      "sha256": "c9de70f08f14c593b58ec3b77ae54e4a57c5a4112c51e5c8bc2741c77140601d"
+      "sha256": "b374dd27a7a918b41092b695e040d08b26d7a71fe89c31e0afa78f2e693a9fed"
     },
     {
       "path": "engine/protobuf-codec.js",
@@ -167,7 +167,7 @@
     },
     {
       "path": "engine/upstream-errors.js",
-      "sha256": "2260091b01edd4b1f0bf28dcfca55543fa5260dc09d6e97a3cdf2a9d44ff318c"
+      "sha256": "6e1ea32400c0a0cd4654f5cbf89ccf8635fdd14428035e0357b8a094b5b6e66e"
     },
     {
       "path": "fleet/google-access-errors.js",
@@ -207,7 +207,7 @@
     },
     {
       "path": "host/loopback-service.js",
-      "sha256": "e3a220e6776c099af66ef0a9b00a26e4b20add031155f6e42efe7eeee36186a9"
+      "sha256": "ec7c5037ceaf05b2f386ba210d73e17404b3e63d85236e4856187557d07c8c0e"
     },
     {
       "path": "kernel/capabilities.js",

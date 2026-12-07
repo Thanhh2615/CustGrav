@@ -458,7 +458,7 @@ async function standaloneFixture(): Promise<StandaloneFixture> {
     requests.push({ url: req.url, authorization: req.headers.authorization, body: text ? JSON.parse(text) : undefined });
     res.setHeader('Content-Type', 'application/json');
     if (req.url === '/_addon/health') {
-      res.end(JSON.stringify({ service: 'antigravity-model-proxy', instance: state.instance, pid: state.pid, port: state.port }));
+      res.end(JSON.stringify({ service: 'custgrav-proxy', instance: state.instance, pid: state.pid, port: state.port }));
     } else if (req.url === '/_addon/rpc') {
       res.end(JSON.stringify(overview));
     } else if (req.url === '/health') {

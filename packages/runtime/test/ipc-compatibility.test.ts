@@ -49,7 +49,7 @@ function createFixture() {
   const listeners = new Map<string, Set<Handler>>();
   const exposed: Record<string, Record<string, Handler>> = {};
   const stat = vi.fn();
-  const homePath = mkdtempSync(path.join(tmpdir(), 'antigravity-ipc-'));
+  const homePath = mkdtempSync(path.join(tmpdir(), 'custgrav-ipc-'));
   fixtureHomes.push(homePath);
   let savedModels = '{"models":[]}';
   const readFile = vi.fn(async () => savedModels);

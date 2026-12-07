@@ -7,6 +7,7 @@ import { modelResolver } from './models.js';
 import { createDashboardHandler } from './console-api.js';
 import { mapContentsToMessages, mapTools, mapGenerationConfig } from './mapper.js';
 import { streamResponse, extractConvId, injectReasoning, saveReasoning, getRouter, reloadRouter } from './engine.js';
+import { clearAnthropicCompatOptOuts } from './adapters/anthropic.js';
 import type { StreamUsage } from './adapters/types.js';
 import { injectContext } from './context/context-injector.js';
 import { compactIfNeeded } from './context/compaction.js';
@@ -134,6 +135,8 @@ async function generate(req: http.IncomingMessage, res: http.ServerResponse, mod
   db.upsertSession(conversation, { startedAt: now });
   requestStore.push({ id: `${id}:in`, sessionId: conversation, timestamp: now, model, resolvedModel: '', direction: 'incoming', type: 'text', content: fullPrompt, promptTokens: 0, requestInput: requestSnapshot });
   let text = '', thought = '', provider = '', resolvedModel = model;
+  const thoughtSignatures: string[] = [];
+  const redactedThinkings: string[] = [];
   let actualUsage: StreamUsage | undefined;
   let actualFinishReason: string | undefined;
   const calls: { id?: string; name: string; args: Record<string, unknown> }[] = [];
@@ -173,13 +176,36 @@ async function generate(req: http.IncomingMessage, res: http.ServerResponse, mod
         });
       }
       if (chunk.type === 'text') { text += chunk.content; if (streaming) await emit([{ text: chunk.content }]); }
-      if (chunk.type === 'thought') { thought += chunk.content; if (streaming) await emit([{ thought: true, text: chunk.content }]); }
+      if (chunk.type === 'thought') {
+        thought += chunk.content;
+        const part: Record<string, unknown> = { thought: true, text: chunk.content };
+        if (chunk.thoughtSignature) part.thoughtSignature = chunk.thoughtSignature;
+        if (chunk.redactedThinking) part.redactedThinking = chunk.redactedThinking;
+        if (streaming) {
+          await emit([part]);
+        } else {
+          if (chunk.thoughtSignature) thoughtSignatures.push(chunk.thoughtSignature);
+          if (chunk.redactedThinking) redactedThinkings.push(chunk.redactedThinking);
+        }
+      }
     }
     if (controller.signal.aborted) return;
     if (thought) saveReasoning(conversation, thought);
     const parts: unknown[] = [];
     if (!streaming && text) parts.push({ text });
-    if (!streaming && thought) parts.push({ thought: true, text: thought });
+    if (!streaming && (thought || thoughtSignatures.length > 0)) {
+      const lastSignature = thoughtSignatures[thoughtSignatures.length - 1];
+      parts.push({
+        thought: true,
+        text: thought,
+        ...(lastSignature ? { thoughtSignature: lastSignature } : {}),
+      });
+    }
+    if (!streaming) {
+      for (const redacted of redactedThinkings) {
+        parts.push({ thought: true, text: '', redactedThinking: redacted });
+      }
+    }
     for (const call of calls) parts.push({ functionCall: call });
     await emit(parts, true);
     if (streaming) res.end();
@@ -242,7 +268,7 @@ export async function startGateway(): Promise<GatewayInstance> {
     try {
       if (!secureOrigin(req, host)) { json(res, 403, { error: 'Origin or host rejected' }); return; }
       const url = new URL(req.url || '/', 'http://localhost');
-      if (req.method === 'GET' && url.pathname === '/health') { json(res, 200, { status: 'ok', service: 'antigravity-model-gateway', uptime: process.uptime() }); return; }
+      if (req.method === 'GET' && url.pathname === '/health') { json(res, 200, { status: 'ok', service: 'custgrav-hub', uptime: process.uptime() }); return; }
       if (req.method === 'POST' && url.pathname === '/admin/shutdown') {
         if (!isLoopbackRemoteAddress(req.socket?.remoteAddress)) {
           json(res, 403, { error: 'Shutdown endpoint requires a loopback client' });
@@ -300,6 +326,7 @@ export async function startGateway(): Promise<GatewayInstance> {
     if (closed) return; closed = true;
     for (const server of [endpoint, dashboard]) { server.closeAllConnections(); server.close(); }
     await httpPool.closeAll();
+    clearAnthropicCompatOptOuts();
     try { fs.unlinkSync(path.join(USER_DATA_DIR, 'runtime.json')); } catch { /* no runtime record */ }
     db.close();
   } };

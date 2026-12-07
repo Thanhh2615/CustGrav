@@ -45,7 +45,7 @@ async function fixture() {
     res.setHeader('Content-Type', 'application/json');
     if (req.url === '/_addon/health') {
       f.healthRequests++;
-      res.end(JSON.stringify({ service: 'antigravity-model-proxy', instance: state.instance, pid: state.pid, port: state.port, ...f.health }));
+      res.end(JSON.stringify({ service: 'custgrav-proxy', instance: state.instance, pid: state.pid, port: state.port, ...f.health }));
     } else if (req.url?.startsWith('/_addon/delegation/models')) {
       const cursor = Number(new URL(req.url, 'http://127.0.0.1').searchParams.get('cursor') || 0);
       const nextCursor = cursor + 100 < f.models.length ? cursor + 100 : undefined;

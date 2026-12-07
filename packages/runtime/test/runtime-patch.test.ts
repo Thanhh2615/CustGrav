@@ -95,7 +95,7 @@ function serverFixture(source = vendorServer, defaults?: string) {
     record,
     require: (name: string) => {
       if (name === './lsDefaults') return sharedExports;
-      expect(name).toBe('./modelPatch/proxy');
+      expect(name).toBe('./custgrav/engine/server');
       return { startProxy };
     },
   });
@@ -270,7 +270,7 @@ describe('vendor runtime adapter', () => {
         ({
           electron: { app: { whenReady: () => ({ then: () => calls.push('vendor-ready') }) } },
           './hostBridgeServer': {},
-          './modelPatch/host/desktop-hook': {
+          './custgrav/host/desktop-hook': {
             install: (getter: () => number) => {
               getPort = getter;
               calls.push('patch-install');
@@ -472,7 +472,7 @@ describe('vendor runtime adapter', () => {
 
   it.each([
     "require('./proxy');",
-    "require('./modelPatch/host/desktop-hook').install();",
+    "require('./custgrav/host/desktop-hook').install();",
     'session.defaultSession.webRequest.onBeforeRequest(() => {});',
     "session.defaultSession.webRequest['onBeforeRequest'](() => {});",
   ])('rejects conflicting or older runtime patches with clean reinstall guidance: %s', (conflict) => {
@@ -487,5 +487,15 @@ describe('vendor runtime adapter', () => {
     "import('./other.js');",
   ])('rejects a custom preload that breaks its isolated sandbox contract: %s', (source) => {
     expect(() => fixture({}, source).plan()).toThrow('UNSUPPORTED_RUNTIME');
+  });
+
+  it('injects ./custgrav/* module requires that resolve to built runtime source modules', () => {
+    const plan = fixture().plan();
+    const injected = [
+      plan.get('dist/main.js')!.toString('utf8'),
+      plan.get('dist/languageServer.js')!.toString('utf8'),
+    ].join('\n');
+    const targets = [...injected.matchAll(/require\('\.\/custgrav\/([^']+)'\)/g)].map((m) => m[1]);
+    expect(targets.sort()).toEqual(['engine/server', 'host/desktop-hook']);
   });
 });

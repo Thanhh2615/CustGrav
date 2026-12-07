@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import type { GeminiBody } from './request-options';
 
-export const PROMPT_CACHE_KEY_DOMAIN = 'antigravity-add-model:openai-prompt-cache-key:v1';
+export const PROMPT_CACHE_KEY_DOMAIN = 'custgrav:openai-prompt-cache-key:v2';
 const FALLBACK_FINGERPRINT_CHAR_LIMIT = 16_384;
 const MAX_FINGERPRINT_CONTENTS = 16;
 const MAX_FINGERPRINT_PARTS = 64;

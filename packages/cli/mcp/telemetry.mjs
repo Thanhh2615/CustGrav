@@ -355,7 +355,7 @@ async function collectStandalone(dataDirectory, timeoutMs) {
   if (!state) return undefined;
   const health = await requestJson(state.port, '/_addon/health', { token: state.token, timeoutMs, limit: 8192 });
   if (
-    health?.service !== 'antigravity-model-proxy' ||
+    health?.service !== 'custgrav-proxy' ||
     health.instance !== state.instance ||
     health.pid !== state.pid ||
     health.port !== state.port
@@ -522,7 +522,7 @@ function validateArguments(name, args) {
 
 export function createTelemetryServer(options, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const server = new Server(
-    { name: 'antigravity-models-telemetry', version: '1.0.0' },
+    { name: 'custgrav-telemetry', version: '2.0.0' },
     {
       capabilities: { tools: {} },
       instructions:

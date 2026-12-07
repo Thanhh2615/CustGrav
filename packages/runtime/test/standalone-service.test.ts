@@ -87,7 +87,7 @@ describe('owned Node proxy and management HTTP', () => {
     expect(status).not.toHaveProperty('managementUrl');
     await expect(serviceCommand({ ...options, port: await unusedPort() })).rejects.toThrow('already uses port');
     const health = await request(options.port, '/_addon/health', { headers: { Authorization: `Bearer ${token}` } });
-    expect(JSON.parse(health.text)).toMatchObject({ service: 'antigravity-model-proxy', port: options.port, pid });
+    expect(JSON.parse(health.text)).toMatchObject({ service: 'custgrav-proxy', port: options.port, pid });
   });
   it('serves a browser manager with restrictive headers and no embedded credentials', async () => {
     const html = await request(options.port, '/_addon/');
@@ -117,7 +117,7 @@ describe('owned Node proxy and management HTTP', () => {
       await vi.waitFor(() => expect(dom.window.document.querySelector('#agy-custom-models-section')).not.toBeNull());
       await vi.waitFor(() => expect(observed).toContain('/_addon/rpc'));
       expect(dom.window.location.hash).toBe('');
-      expect(dom.window.sessionStorage.getItem('antigravity-addon-token')).toBe(token);
+      expect(dom.window.sessionStorage.getItem('custgrav-session-token')).toBe(token);
       expect(dom.window.document.body.textContent).toContain('Add model');
       const add = Array.from(dom.window.document.querySelectorAll('button')).find(button => button.textContent === 'Add model')!;
       add.click();
@@ -168,7 +168,7 @@ describe('owned Node proxy and management HTTP', () => {
       dom.window.eval(script.text);
       dom.window.dispatchEvent(new dom.window.Event('DOMContentLoaded'));
       expect(dom.window.location.hash).toBe('');
-      await vi.waitFor(() => expect(dom.window.sessionStorage.getItem('antigravity-addon-token')).toBe(token));
+      await vi.waitFor(() => expect(dom.window.sessionStorage.getItem('custgrav-session-token')).toBe(token));
       await vi.waitFor(() => expect(dom.window.document.body.textContent).toContain('Add model'));
       expect(observed.indexOf('/_addon/redeem')).toBe(0);
       expect(observed).toContain('/_addon/rpc');
@@ -315,7 +315,7 @@ describe('owned Node proxy and management HTTP', () => {
       if (req.headers.authorization !== `Bearer ${state.token}`) { res.writeHead(401).end(); return; }
       res.setHeader('Content-Type', 'application/json');
       if (req.url === '/_addon/health') {
-        res.end(JSON.stringify({ service: 'antigravity-model-proxy', instance: state.instance, pid: state.pid, port: state.port }));
+        res.end(JSON.stringify({ service: 'custgrav-proxy', instance: state.instance, pid: state.pid, port: state.port }));
       } else if (req.url === '/_addon/stop' && req.method === 'POST') {
         stopRequests++;
         fs.unlinkSync(path.join(serviceDirectory, 'state.json'));

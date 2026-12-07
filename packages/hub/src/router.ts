@@ -546,7 +546,7 @@ export class Router {
             for await (const chunk of gen) {
               if (chunk.type === 'error') throw new Error(chunk.content || 'provider error');
               if (chunk.type === 'done') { pendingDone = chunk; continue; }
-              if (((chunk.type === 'text' || chunk.type === 'thought') && chunk.content) || chunk.type === 'tool-call') hasStreamedData = true;
+              if ((chunk.type === 'text' && chunk.content) || (chunk.type === 'thought' && (chunk.content || chunk.thoughtSignature || chunk.redactedThinking)) || chunk.type === 'tool-call') hasStreamedData = true;
               yield { ...chunk, provider: providerId, resolvedModel };
             }
             if (!hasStreamedData && !isValidTerminalWithoutContent(pendingDone)) throw new Error('Provider returned an empty completion');
@@ -720,7 +720,7 @@ export class Router {
               for await (const chunk of gen) {
                 if (chunk.type === 'error') throw new Error(chunk.content || 'provider error');
                 if (chunk.type === 'done') { pendingDone = chunk; continue; }
-                if (((chunk.type === 'text' || chunk.type === 'thought') && chunk.content) || chunk.type === 'tool-call') hasStreamedData = true;
+                if ((chunk.type === 'text' && chunk.content) || (chunk.type === 'thought' && (chunk.content || chunk.thoughtSignature || chunk.redactedThinking)) || chunk.type === 'tool-call') hasStreamedData = true;
                 yield { ...chunk, provider: providerId, resolvedModel };
               }
               if (!hasStreamedData && !isValidTerminalWithoutContent(pendingDone)) throw new Error('Provider returned an empty completion');

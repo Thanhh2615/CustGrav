@@ -27,7 +27,8 @@ import {
 } from './auth.js';
 import {
   getReasoningEffortConfig, setModelReasoningEffort, supportsReasoningEffort,
-  getReasoningLabel, REASONING_EFFORT_PATTERNS, reload as reloadReasoningEffort,
+  getReasoningLabel, REASONING_EFFORT_PATTERNS, VALID_REASONING_EFFORTS,
+  reload as reloadReasoningEffort,
   type ReasoningEffort,
 } from './reasoning-effort.js';
 
@@ -847,9 +848,13 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
         try {
           const { model, effort } = JSON.parse(body);
           if (!model) { jsonResp(res, { ok: false, error: 'model required' }, 400); return; }
-          const validEfforts: ReasoningEffort[] = ['default', 'low', 'medium', 'high', 'max'];
-          if (effort && !validEfforts.includes(effort)) {
-            jsonResp(res, { ok: false, error: `effort must be one of: ${validEfforts.join(', ')}` }, 400);
+          if (
+            effort !== undefined &&
+            effort !== null &&
+            effort !== '' &&
+            (typeof effort !== 'string' || !VALID_REASONING_EFFORTS.includes(effort as ReasoningEffort))
+          ) {
+            jsonResp(res, { ok: false, error: `effort must be one of: ${VALID_REASONING_EFFORTS.join(', ')}` }, 400);
             return;
           }
           const ok = setModelReasoningEffort(model, effort || 'default');

@@ -1,5 +1,5 @@
 import type { GeminiBody } from './request-options';
-export declare const PROMPT_CACHE_KEY_DOMAIN = "antigravity-add-model:openai-prompt-cache-key:v1";
+export declare const PROMPT_CACHE_KEY_DOMAIN = "custgrav:openai-prompt-cache-key:v2";
 export declare function nonEmptyTrimmedString(value: unknown): string | undefined;
 export declare function nonBlankString(value: unknown): string | undefined;
 export declare function getLabelCascadeId(body: GeminiBody): string | undefined;

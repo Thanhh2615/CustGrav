@@ -9,7 +9,7 @@ import {
   GoogleAccountLease,
   GOOGLE_CLOUD_CODE_USER_AGENT,
 } from '../fleet/google-accounts';
-import { classifyGoogleRateLimit, type GoogleRateLimitDecision } from '../fleet/google-pool-policy';
+import { classifyGoogleRateLimit } from '../fleet/google-pool-policy';
 import { beginDiagnosticRequest } from './diagnostics';
 import * as registry from './registry';
 import { CircuitBreaker, type CircuitPermit } from './circuit-breaker';

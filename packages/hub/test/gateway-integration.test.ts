@@ -497,7 +497,7 @@ test('safe CLI status reports only gateway and config is masked by default', asy
     let result = ''; child.stdout.on('data', c => result += c); child.stderr.on('data', c => result += c);
     child.on('exit', code => code ? reject(new Error(result)) : resolve(result));
   });
-  assert.match(await run(['status']), /antigravity-model-gateway/);
+  assert.match(await run(['status']), /custgrav-hub/);
   const shown = await run(['config']); assert.ok(!shown.includes(token)); assert.match(shown, /\*{8}/);
 });
 
@@ -643,5 +643,57 @@ test('D3: server usage helper avoids thoughtTokens double-count (100/30/20 -> 15
     assert.equal(requested.length - before, 2);
   } finally {
     responseMode = 'normal';
+  }
+});
+
+test('POST /api/reasoning-effort validates against shared VALID_REASONING_EFFORTS from kernel', async () => {
+  try {
+    for (const effort of ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'default']) {
+      const ok = await api('/api/reasoning-effort', { model: 'demo', effort });
+      assert.equal(ok.status, 200, `expected 200 for effort=${effort}`);
+    }
+    const invalid = await api('/api/reasoning-effort', { model: 'demo', effort: 'turbo' });
+    assert.equal(invalid.status, 400);
+    const invalidBody = await invalid.json() as any;
+    assert.match(invalidBody.error, /xhigh/);
+    assert.match(invalidBody.error, /minimal/);
+    const nonString = await api('/api/reasoning-effort', { model: 'demo', effort: 123 });
+    assert.equal(nonString.status, 400);
+  } finally {
+    await api('/api/reasoning-effort', { model: 'demo', effort: 'default' });
+  }
+});
+
+test('hub forwards thoughtSignature and redactedThinking across streaming and non-streaming responses', async () => {
+  const { getRouter } = await import('../src/engine.js');
+  const router = getRouter();
+  const originalExecute = router.execute.bind(router);
+  router.execute = (async function* () {
+    yield { type: 'thought', content: 'step 1', provider: 'mock', resolvedModel: 'claude-test' };
+    yield { type: 'thought', content: '', thoughtSignature: 'EqoBCkYIAxgC', provider: 'mock', resolvedModel: 'claude-test' };
+    yield { type: 'thought', content: '', redactedThinking: 'cmVkYWN0ZWQ=', provider: 'mock', resolvedModel: 'claude-test' };
+    yield { type: 'text', content: 'final answer', provider: 'mock', resolvedModel: 'claude-test' };
+    yield { type: 'done', finishReason: 'STOP', provider: 'mock', resolvedModel: 'claude-test' };
+  }) as typeof router.execute;
+  try {
+    const streamRes = await generate(true);
+    assert.equal(streamRes.status, 200);
+    const sseText = await streamRes.text();
+    const events = sseText
+      .split('\n\n')
+      .filter(line => line.startsWith('data: '))
+      .map(line => JSON.parse(line.slice(6)));
+    const allStreamParts = events.flatMap((ev: any) => ev.candidates?.[0]?.content?.parts ?? []);
+    assert.ok(allStreamParts.some((p: any) => p.thought === true && p.thoughtSignature === 'EqoBCkYIAxgC'));
+    assert.ok(allStreamParts.some((p: any) => p.thought === true && p.redactedThinking === 'cmVkYWN0ZWQ='));
+
+    const unaryRes = await generate(false);
+    assert.equal(unaryRes.status, 200);
+    const unaryBody = await unaryRes.json() as any;
+    const unaryParts = unaryBody.candidates?.[0]?.content?.parts ?? [];
+    assert.ok(unaryParts.some((p: any) => p.thought === true && p.text === 'step 1' && p.thoughtSignature === 'EqoBCkYIAxgC'));
+    assert.ok(unaryParts.some((p: any) => p.thought === true && p.redactedThinking === 'cmVkYWN0ZWQ='));
+  } finally {
+    router.execute = originalExecute;
   }
 });

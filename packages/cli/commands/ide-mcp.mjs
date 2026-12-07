@@ -137,7 +137,7 @@ export function configureIdeMcp(options = {}) {
   if (!['apply', 'status', 'restore'].includes(action)) fail('INVALID_ARGUMENT', 'Use ide-mcp apply|status|restore.');
   const config = path.resolve(options.config || path.join(os.homedir(), '.gemini', 'config', 'mcp_config.json'));
   const dataDir = path.resolve(options.dataDir || path.join(os.homedir(), '.gemini', 'antigravity'));
-  const directory = `${config}.antigravity-custom-models`;
+  const directory = `${config}.custgrav-models`;
   const names = { directory, state: path.join(directory, 'state.json'), backup: path.join(directory, 'original.jsonc'), lock: path.join(directory, 'lock') };
   let now = current(config);
   let state = loadState(config, names);

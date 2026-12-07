@@ -237,12 +237,11 @@ function currentLanguageServerPort(): number | undefined {
 
 import * as cryptoStore from '../vault/crypto-store';
 import {
-  DecompressedResponseLimitError,
   decompressBuffer as decompressResponseBuffer,
   estimateCustomModelTokens,
   sendJsonErrorResponse,
 } from './http-helpers';
-import { LocalFileValidationError, resolveRequestFileData } from './file-resolver';
+import { resolveRequestFileData } from './file-resolver';
 
 function decompressBuffer(
   buffer: Buffer,

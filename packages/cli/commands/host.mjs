@@ -12,9 +12,9 @@ import { planRuntimePatch } from '../patcher/runtime-patch.mjs';
 import { planLanguageServerBinary } from '../patcher/binary-patch.mjs';
 
 const PROJECT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-// Where 2.0.x and earlier kept restore data: inside the installation. Still read, and moved out.
-const LEGACY_STATE_DIR = '.antigravity-model-patch';
-const STATE_HOME_ENV = 'ANTIGRAVITY_ADDON_STATE_DIR';
+// Where older installers kept restore data: inside the installation. Still read, and moved out.
+const LEGACY_STATE_DIR = '.custgrav-runtime';
+const STATE_HOME_ENV = 'CUSTGRAV_STATE_DIR';
 const ISSUE = 'https://github.com/Thanhh2615/CustGrav/issues';
 const HASH = /^[a-f0-9]{64}$/;
 const DEFAULT_DIST_DIR = path.join(PROJECT, 'packages', 'runtime', 'dist');
@@ -234,9 +234,9 @@ function stateHome(options = {}) {
   if (process.env[STATE_HOME_ENV]) return path.resolve(process.env[STATE_HOME_ENV]);
   const home = os.homedir();
   if (process.platform === 'win32')
-    return path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'antigravity-add-model');
-  if (process.platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'antigravity-add-model');
-  return path.join(process.env.XDG_STATE_HOME || path.join(home, '.local', 'state'), 'antigravity-add-model');
+    return path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'custgrav');
+  if (process.platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'custgrav');
+  return path.join(process.env.XDG_STATE_HOME || path.join(home, '.local', 'state'), 'custgrav');
 }
 /**
  * Restore data (state and the original backup) of one installation. It lives outside the
@@ -791,7 +791,7 @@ export async function deploy(options = {}, operations = {}) {
   try {
     if (!equal(fingerprint(resources), current))
       fail('APP_CHANGED', 'The app changed during preflight. Close Antigravity and retry.');
-    staging = fs.mkdtempSync(path.join(resources, '.antigravity-patch-'));
+    staging = fs.mkdtempSync(path.join(resources, '.custgrav-patch-'));
     const candidateRoot = path.join(staging, 'candidate');
     const candidate = locations(candidateRoot);
     fs.mkdirSync(candidateRoot);
@@ -806,7 +806,7 @@ export async function deploy(options = {}, operations = {}) {
       // directory; only three validated integration hooks change vendor files.
       asar.extractAll(info.vendorFiles.archive, source);
       for (const file of info.buildFiles) {
-        const target = path.join(source, 'dist', 'modelPatch', file);
+        const target = path.join(source, 'dist', 'custgrav', file);
         assertNoLinks(source, target);
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.copyFileSync(path.join(info.dist, file), target);
@@ -828,7 +828,7 @@ export async function deploy(options = {}, operations = {}) {
       verifyArchiveIntegrity(candidate.archive);
       for (const file of info.buildFiles) {
         if (
-          !extractFile(candidate.archive, `dist/modelPatch/${file}`).equals(fs.readFileSync(path.join(info.dist, file)))
+          !extractFile(candidate.archive, `dist/custgrav/${file}`).equals(fs.readFileSync(path.join(info.dist, file)))
         )
           fail('PACK_INVALID', `Packaged patch does not match the build: ${file}`);
       }

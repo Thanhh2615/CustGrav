@@ -108,7 +108,7 @@ async function health(state) {
   if (!state) return false;
   const value = await request(state, 'health');
   return (
-    value?.service === 'antigravity-model-proxy' &&
+    value?.service === 'custgrav-proxy' &&
     value.instance === state.instance &&
     value.pid === state.pid &&
     value.port === state.port

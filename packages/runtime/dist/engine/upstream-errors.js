@@ -72,21 +72,21 @@ function rpcErrorDetails(error) {
         details.push({
             '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
             reason: error.errorReason,
-            domain: 'antigravity.local',
+            domain: 'custgrav.local',
         });
     }
     else if (error.status === 429) {
         details.push({
             '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
             reason: error.googleRateLimit?.reason === 'quota-exhausted' ? 'QUOTA_EXHAUSTED' : 'RATE_LIMIT_EXCEEDED',
-            domain: 'antigravity.local',
+            domain: 'custgrav.local',
         });
     }
     else if (error.status === 503) {
         details.push({
             '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
             reason: 'MODEL_CAPACITY_EXHAUSTED',
-            domain: 'antigravity.local',
+            domain: 'custgrav.local',
         });
     }
     if (error.status === 429 || error.status === 503) {

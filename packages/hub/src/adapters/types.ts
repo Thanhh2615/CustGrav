@@ -13,6 +13,8 @@ export interface StreamChunk {
   type: 'text' | 'tool-call' | 'error' | 'done' | 'thought' | 'attempt' | 'session-id';
   id?: string;
   content?: string;
+  thoughtSignature?: string;
+  redactedThinking?: string;
   name?: string;
   args?: Record<string, unknown>;
   finishReason?: string;

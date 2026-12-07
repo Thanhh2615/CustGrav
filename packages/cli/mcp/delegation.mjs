@@ -116,7 +116,7 @@ function requestJson(state, route, { signal, body, limit = MAX_RESPONSE_BYTES })
 async function verifiedState(options, signal) {
   const state = readState(options.dataDirectory);
   const health = await requestJson(state, '/_addon/health', { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]), limit: 8192 });
-  if (health?.service !== 'antigravity-model-proxy' || health.instance !== state.instance || health.pid !== state.pid || health.port !== state.port)
+  if (health?.service !== 'custgrav-proxy' || health.instance !== state.instance || health.pid !== state.pid || health.port !== state.port)
     throw fail('Proxy identity does not match its saved state. Restart the owned proxy before delegating.');
   return state;
 }
@@ -201,7 +201,7 @@ export const DELEGATION_TOOLS = [
 ];
 
 export function createDelegationServer(options, { timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
-  const server = new Server({ name: 'antigravity-custom-model-delegation', version: '1.0.0' }, {
+  const server = new Server({ name: 'custgrav-delegation', version: '2.0.0' }, {
     capabilities: { tools: {} },
     instructions: 'Use saved custom models for independent text-only tasks. This server does not implement native IDE subagents or provide child tools/files. The owned model proxy must already be running.',
   });

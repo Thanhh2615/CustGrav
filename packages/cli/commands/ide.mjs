@@ -380,7 +380,7 @@ export function inspectIde(options = {}) {
   fail('IDE_NOT_FOUND', 'No supported IDE found. Pass --resources PATH and, for a custom profile, --settings FILE.');
 }
 function paths(info) {
-  const directory = `${info.settings}.antigravity-model-patch`;
+  const directory = `${info.settings}.custgrav-runtime`;
   return { directory, state: path.join(directory, 'state.json'), backup: path.join(directory, 'original.jsonc'), lock: path.join(directory, 'lock') };
 }
 function atomic(filename, contents) {

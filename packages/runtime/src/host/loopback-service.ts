@@ -105,7 +105,7 @@ const HTML = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="v
 <p id="connection-status" role="status"></p><section id="settings"><h2>Models &amp; Usage</h2></section></main>
 <script src="/_addon/app.js"></script></body></html>`;
 const STYLE = `:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#111318;color:#e7e9ed}body{margin:0}main{max-width:1100px;margin:3rem auto;padding:0 1.5rem}button,input,select,textarea{font:inherit}button{cursor:pointer}h1{font-size:1.8rem}p{color:#b7bfcc}a{color:#91bcff}`;
-const BRIDGE = `const key='antigravity-addon-token';
+const BRIDGE = `const key='custgrav-session-token';
 const fragment=new URLSearchParams(location.hash.slice(1));
 if(fragment.has('token')||fragment.has('code'))history.replaceState(null,'',location.pathname);
 if(fragment.has('token'))sessionStorage.setItem(key,fragment.get('token'));
@@ -209,7 +209,7 @@ export async function startStandaloneService(
     if (handleDelegation(req, res)) return true;
     if (req.method === 'GET' && url.pathname === '/_addon/health') {
       respond(res, 200, {
-        service: 'antigravity-model-proxy',
+        service: 'custgrav-proxy',
         instance: options.instance,
         pid: process.pid,
         port: options.port,

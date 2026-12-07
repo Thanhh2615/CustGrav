@@ -2,8 +2,8 @@
 import { Script } from 'node:vm';
 import ts from 'typescript';
 
-const MARKER = '/* antigravity-model-patch: vendor-runtime-v1 */';
-const LOCAL_URL = '__antigravityModelPatchUrl';
+const MARKER = '/* custgrav-runtime: vendor-runtime-v2 */';
+const LOCAL_URL = '__custgravProxyUrl';
 
 function unsupported(file, reason) {
   const error = new Error(
@@ -33,7 +33,7 @@ function parse(file, bytes, allowMarker = false) {
         target.text === 'require' &&
         call.arguments[0] &&
         ts.isStringLiteral(call.arguments[0]) &&
-        /^\.\/(?:proxy(?:\.js)?$|modelPatch\/)/.test(call.arguments[0].text)
+        /^\.\/(?:proxy(?:\.js)?$|custgrav\/)/.test(call.arguments[0].text)
       ) {
         unsupported(file, 'found an existing model proxy patch instead of a clean vendor runtime');
       }
@@ -125,7 +125,7 @@ function patchMain(bytes, userDataDir) {
     ...profileEdit,
     {
       start: statement.getStart(tree),
-      text: `${MARKER}\nrequire('./modelPatch/host/desktop-hook').install(() => require('./languageServer').getLsPort());\n`,
+      text: `${MARKER}\nrequire('./custgrav/host/desktop-hook').install(() => require('./languageServer').getLsPort());\n`,
     },
   ]);
 }
@@ -406,7 +406,7 @@ function patchLanguageServer(bytes, readVendorFile) {
     start: fn.body.getStart(tree) + 1,
     text:
       `\n    ${MARKER}\n    const ${LOCAL_URL} = ${hasOptions ? 'options.wsl ? undefined : ' : ''}` +
-      `'http://localhost:' + await require('./modelPatch/proxy').startProxy();\n`,
+      `'http://localhost:' + await require('./custgrav/engine/server').startProxy();\n`,
   });
   return applyEdits(file, source, edits);
 }
@@ -616,7 +616,7 @@ function patchPreload(vendorBytes, augmentations) {
 /**
  * Return only the three modified vendor files. Callbacks synchronously return
  * Buffer/string contents. Vendor paths are archive-relative; build paths are
- * relative to dist. The caller separately copies its build into dist/modelPatch.
+ * relative to dist. The caller separately copies its build into dist/custgrav.
  */
 export function planRuntimePatch(readVendorFile, readBuildFile, userDataDir) {
   return new Map([

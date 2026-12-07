@@ -14,7 +14,7 @@ afterEach(async () => {
 });
 
 function fixture() {
-  const directory = mkdtempSync(join(tmpdir(), 'antigravity-port-'));
+  const directory = mkdtempSync(join(tmpdir(), 'custgrav-port-'));
   directories.push(directory);
   return directory;
 }
