@@ -329,7 +329,7 @@ async function setupWorkersAi(options, dependencies = {}) {
                 throw fail('Exactly one account-scoped Workers AI Write permission is required; no substitute permission was selected.');
             if (options.confirmCreate && !(await options.confirmCreate(account, expiry)))
                 throw fail('Token creation cancelled; nothing was created.');
-            const name = `antigravity-workers-ai-${new Date(now()).toISOString().replace(/[:.]/g, '-')}`;
+            const name = `custgrav-workers-ai-${new Date(now()).toISOString().replace(/[:.]/g, '-')}`;
             creationAttempted = true;
             const created = await request(`/accounts/${account}/tokens`, inputToken, 'POST', {
                 name,

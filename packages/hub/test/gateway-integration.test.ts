@@ -672,6 +672,8 @@ test('hub forwards thoughtSignature and redactedThinking across streaming and no
     yield { type: 'thought', content: 'step 1', provider: 'mock', resolvedModel: 'claude-test' };
     yield { type: 'thought', content: '', thoughtSignature: 'EqoBCkYIAxgC', provider: 'mock', resolvedModel: 'claude-test' };
     yield { type: 'thought', content: '', redactedThinking: 'cmVkYWN0ZWQ=', provider: 'mock', resolvedModel: 'claude-test' };
+    yield { type: 'thought', content: 'step 2', provider: 'mock', resolvedModel: 'claude-test' };
+    yield { type: 'thought', content: '', thoughtSignature: 'ErMBCkYIAxgD', provider: 'mock', resolvedModel: 'claude-test' };
     yield { type: 'text', content: 'final answer', provider: 'mock', resolvedModel: 'claude-test' };
     yield { type: 'done', finishReason: 'STOP', provider: 'mock', resolvedModel: 'claude-test' };
   }) as typeof router.execute;
@@ -686,13 +688,18 @@ test('hub forwards thoughtSignature and redactedThinking across streaming and no
     const allStreamParts = events.flatMap((ev: any) => ev.candidates?.[0]?.content?.parts ?? []);
     assert.ok(allStreamParts.some((p: any) => p.thought === true && p.thoughtSignature === 'EqoBCkYIAxgC'));
     assert.ok(allStreamParts.some((p: any) => p.thought === true && p.redactedThinking === 'cmVkYWN0ZWQ='));
+    assert.ok(allStreamParts.some((p: any) => p.thought === true && p.thoughtSignature === 'ErMBCkYIAxgD'));
 
     const unaryRes = await generate(false);
     assert.equal(unaryRes.status, 200);
     const unaryBody = await unaryRes.json() as any;
     const unaryParts = unaryBody.candidates?.[0]?.content?.parts ?? [];
-    assert.ok(unaryParts.some((p: any) => p.thought === true && p.text === 'step 1' && p.thoughtSignature === 'EqoBCkYIAxgC'));
-    assert.ok(unaryParts.some((p: any) => p.thought === true && p.redactedThinking === 'cmVkYWN0ZWQ='));
+    const thoughtOnly = unaryParts.filter((p: any) => p.thought === true);
+    assert.deepEqual(thoughtOnly, [
+      { thought: true, text: 'step 1', thoughtSignature: 'EqoBCkYIAxgC' },
+      { thought: true, text: '', redactedThinking: 'cmVkYWN0ZWQ=' },
+      { thought: true, text: 'step 2', thoughtSignature: 'ErMBCkYIAxgD' },
+    ]);
   } finally {
     router.execute = originalExecute;
   }

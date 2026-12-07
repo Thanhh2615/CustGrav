@@ -135,8 +135,8 @@ async function generate(req: http.IncomingMessage, res: http.ServerResponse, mod
   db.upsertSession(conversation, { startedAt: now });
   requestStore.push({ id: `${id}:in`, sessionId: conversation, timestamp: now, model, resolvedModel: '', direction: 'incoming', type: 'text', content: fullPrompt, promptTokens: 0, requestInput: requestSnapshot });
   let text = '', thought = '', provider = '', resolvedModel = model;
-  const thoughtSignatures: string[] = [];
-  const redactedThinkings: string[] = [];
+  const thoughtParts: Record<string, unknown>[] = [];
+  let openThoughtPart: Record<string, unknown> | null = null;
   let actualUsage: StreamUsage | undefined;
   let actualFinishReason: string | undefined;
   const calls: { id?: string; name: string; args: Record<string, unknown> }[] = [];
@@ -183,9 +183,23 @@ async function generate(req: http.IncomingMessage, res: http.ServerResponse, mod
         if (chunk.redactedThinking) part.redactedThinking = chunk.redactedThinking;
         if (streaming) {
           await emit([part]);
+        } else if (chunk.redactedThinking) {
+          openThoughtPart = null;
+          thoughtParts.push(part);
+        } else if (chunk.thoughtSignature) {
+          if (openThoughtPart && !openThoughtPart.thoughtSignature) {
+            if (chunk.content) openThoughtPart.text = `${String(openThoughtPart.text)}${chunk.content}`;
+            openThoughtPart.thoughtSignature = chunk.thoughtSignature;
+            openThoughtPart = null;
+          } else {
+            openThoughtPart = null;
+            thoughtParts.push(part);
+          }
+        } else if (openThoughtPart) {
+          openThoughtPart.text = `${String(openThoughtPart.text)}${chunk.content}`;
         } else {
-          if (chunk.thoughtSignature) thoughtSignatures.push(chunk.thoughtSignature);
-          if (chunk.redactedThinking) redactedThinkings.push(chunk.redactedThinking);
+          openThoughtPart = part;
+          thoughtParts.push(openThoughtPart);
         }
       }
     }
@@ -193,17 +207,11 @@ async function generate(req: http.IncomingMessage, res: http.ServerResponse, mod
     if (thought) saveReasoning(conversation, thought);
     const parts: unknown[] = [];
     if (!streaming && text) parts.push({ text });
-    if (!streaming && (thought || thoughtSignatures.length > 0)) {
-      const lastSignature = thoughtSignatures[thoughtSignatures.length - 1];
-      parts.push({
-        thought: true,
-        text: thought,
-        ...(lastSignature ? { thoughtSignature: lastSignature } : {}),
-      });
-    }
     if (!streaming) {
-      for (const redacted of redactedThinkings) {
-        parts.push({ thought: true, text: '', redactedThinking: redacted });
+      for (const thoughtPart of thoughtParts) {
+        if (thoughtPart.text || thoughtPart.thoughtSignature || thoughtPart.redactedThinking) {
+          parts.push(thoughtPart);
+        }
       }
     }
     for (const call of calls) parts.push({ functionCall: call });

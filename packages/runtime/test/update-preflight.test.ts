@@ -250,7 +250,7 @@ describe('Windows update recovery', () => {
 
   // Two real PowerShell probes, each allowed up to 60 s, must fit inside the test timeout.
   it.skipIf(process.platform !== 'win32')('can read absence of a unique Windows mutex without creating it', async () => {
-    const name = `antigravity-test-${randomUUID()}`;
+    const name = `custgrav-test-${randomUUID()}`;
     expect(await probeWindowsMutexes([name])).toEqual([{ name, status: 'absent' }]);
     expect(await probeWindowsMutexes([name])).toEqual([{ name, status: 'absent' }]);
   }, 130000);

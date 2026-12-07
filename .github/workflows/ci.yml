@@ -95,7 +95,7 @@ jobs:
             throw new Error(`Docs EN/VI parity mismatch (EN=${enDocs.length}, VI=${viDocs.length})`);
           }
           const linkRe = /!?\[[^\]]*\]\(([^)]+)\)/g;
-          for (const file of ['README.md', 'README.vi.md', 'CHANGELOG.md', ...allDocs.map((p) => `docs/${p}`)]) {
+          for (const file of ['README.md', 'README.vi.md', 'CHANGELOG.md', 'NOTICE', ...allDocs.map((p) => `docs/${p}`)]) {
             const buf = fs.readFileSync(file);
             if (buf.includes(0x0d)) throw new Error(`CRLF byte found in ${file}`);
             const stripped = buf.toString('utf8').replace(/```[\s\S]*?```/g, '');

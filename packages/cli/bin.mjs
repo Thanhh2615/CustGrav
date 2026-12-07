@@ -60,7 +60,7 @@ export function resolveCommand(argv) {
     doctor: 'commands/doctor.mjs',
     'workers-ai': 'commands/workers-ai.mjs',
   };
-  if (topLevel[first]) {
+  if (Object.hasOwn(topLevel, first)) {
     return { script: topLevel[first], args: argv.slice(1) };
   }
   return { error: `Unknown command "${first}". Run "custgrav --help" for usage.` };
@@ -98,6 +98,15 @@ function main(argv) {
   process.on('SIGTERM', () => child.kill('SIGTERM'));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+function isDirectInvocation(argv1) {
+  if (!argv1) return false;
+  try {
+    return fs.realpathSync(argv1) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return import.meta.url === pathToFileURL(path.resolve(argv1)).href;
+  }
+}
+
+if (isDirectInvocation(process.argv[1])) {
   main(process.argv.slice(2));
 }

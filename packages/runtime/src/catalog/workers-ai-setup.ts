@@ -345,7 +345,7 @@ export async function setupWorkersAi(options: WorkersAiSetupOptions, dependencie
         );
       if (options.confirmCreate && !(await options.confirmCreate(account, expiry!)))
         throw fail('Token creation cancelled; nothing was created.');
-      const name = `antigravity-workers-ai-${new Date(now()).toISOString().replace(/[:.]/g, '-')}`;
+      const name = `custgrav-workers-ai-${new Date(now()).toISOString().replace(/[:.]/g, '-')}`;
       creationAttempted = true;
       const created = await request(`/accounts/${account}/tokens`, inputToken, 'POST', {
         name,

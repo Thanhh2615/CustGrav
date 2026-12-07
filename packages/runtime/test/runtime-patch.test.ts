@@ -473,6 +473,7 @@ describe('vendor runtime adapter', () => {
   it.each([
     "require('./proxy');",
     "require('./custgrav/host/desktop-hook').install();",
+    "require('./modelPatch/host/desktop-hook').install();",
     'session.defaultSession.webRequest.onBeforeRequest(() => {});',
     "session.defaultSession.webRequest['onBeforeRequest'](() => {});",
   ])('rejects conflicting or older runtime patches with clean reinstall guidance: %s', (conflict) => {

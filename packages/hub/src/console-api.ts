@@ -175,7 +175,7 @@ function getSessionsForDate(date: string): SessionSummary[] {
 function getSessionContent(filename: string, maxBytes = 2_000_000): { content: string; truncated: boolean; sizeBytes: number } | null {
   try {
     const filepath = path.join(logDir, path.basename(filename));
-    if (!filepath.startsWith(logDir)) return null;
+    if (!filepath.startsWith(logDir + path.sep)) return null;
     const stat = fs.statSync(filepath);
     const fd = fs.openSync(filepath, 'r');
     try {
@@ -194,7 +194,7 @@ function getSessionContent(filename: string, maxBytes = 2_000_000): { content: s
 function deleteSessionFile(filename: string): boolean {
   try {
     const filepath = path.join(logDir, path.basename(filename));
-    if (!filepath.startsWith(logDir)) return false;
+    if (!filepath.startsWith(logDir + path.sep)) return false;
     fs.unlinkSync(filepath);
     invalidateSessionListCache();
     return true;
@@ -295,15 +295,28 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
       '.ico': 'image/x-icon',
     };
     const ext = path.extname(url.pathname).toLowerCase();
-    if (ext && staticExts[ext] && !url.pathname.startsWith('/api/')) {
+    if ((method === 'GET' || method === 'HEAD') && ext && Object.hasOwn(staticExts, ext) && !url.pathname.startsWith('/api/')) {
       const filePath = path.resolve(dashboardDir, '.' + url.pathname);
-      if (filePath.startsWith(dashboardDir + path.sep) && fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
-        res.writeHead(200, {
-          'content-type': staticExts[ext],
-          'cache-control': 'public, max-age=3600',
-        });
-        fs.createReadStream(filePath).pipe(res);
-        return;
+      if (filePath.startsWith(dashboardDir + path.sep)) {
+        try {
+          const linkStat = fs.lstatSync(filePath);
+          if (!linkStat.isSymbolicLink() && linkStat.isFile()) {
+            const realRoot = fs.realpathSync(dashboardDir);
+            const realFile = fs.realpathSync(filePath);
+            if (realFile.startsWith(realRoot + path.sep)) {
+              res.writeHead(200, {
+                'content-type': staticExts[ext],
+                'cache-control': 'public, max-age=3600',
+                'x-content-type-options': 'nosniff',
+              });
+              if (method === 'HEAD') { res.end(); return; }
+              fs.createReadStream(realFile).pipe(res);
+              return;
+            }
+          }
+        } catch {
+          // Missing or unreadable static asset — fall through to normal routing/404.
+        }
       }
     }
 

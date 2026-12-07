@@ -498,7 +498,8 @@ function runWatchDev() {
     onBuild: (out) => console.log(`[bundle-preload] Updated ${path.relative(REPO_ROOT, out)}`),
   });
   const tscBin = path.join(REPO_ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
-  const tscChild = spawn(process.execPath, [tscBin, '--watch', '--preserveWatchOutput'], {
+  const runtimeTsconfig = path.join(REPO_ROOT, 'packages', 'runtime', 'tsconfig.json');
+  const tscChild = spawn(process.execPath, [tscBin, '-p', runtimeTsconfig, '--watch', '--preserveWatchOutput'], {
     cwd: REPO_ROOT,
     stdio: 'inherit',
   });

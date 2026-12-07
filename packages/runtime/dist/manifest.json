@@ -27,7 +27,7 @@
     },
     {
       "path": "catalog/workers-ai-setup.js",
-      "sha256": "725ba9bee9103a6739123bc2ad76c17a0caa69084c2f09013de2aa6ce1843de0"
+      "sha256": "f0ccb6c30e6320f127487b2f60efdd2359a432b228acea69f29e2f0dbf1d91bc"
     },
     {
       "path": "engine/artifact-metadata.js",

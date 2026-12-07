@@ -33,7 +33,7 @@ function parse(file, bytes, allowMarker = false) {
         target.text === 'require' &&
         call.arguments[0] &&
         ts.isStringLiteral(call.arguments[0]) &&
-        /^\.\/(?:proxy(?:\.js)?$|custgrav\/)/.test(call.arguments[0].text)
+        /^\.\/(?:proxy(?:\.js)?$|custgrav\/|modelPatch\/)/.test(call.arguments[0].text)
       ) {
         unsupported(file, 'found an existing model proxy patch instead of a clean vendor runtime');
       }
