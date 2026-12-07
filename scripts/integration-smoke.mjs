@@ -46,7 +46,7 @@ try {
   };
   fs.writeFileSync(path.join(gatewayData, '.env'), Object.entries(settings).map(([key, value]) => `${key}=${value}`).join('\n'));
   fs.writeFileSync(path.join(gatewayData, 'models.json'), JSON.stringify({ demo: 'mock-model', _provider_models: { demo: { openai: 'mock-model' } }, _global_provider_priority: ['openai'], _compaction_enabled: false }));
-  child = spawn(process.execPath, [path.join(root, 'gateway/dist/cli.js'), 'start', '--foreground'], {
+  child = spawn(process.execPath, [path.join(root, 'packages/hub/dist/cli.js'), 'start', '--foreground'], {
     cwd: root, env: { ...process.env, ...settings, AG_GATEWAY_DATA_DIR: gatewayData }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout.on('data', chunk => { output += chunk; });

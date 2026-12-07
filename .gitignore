@@ -15,6 +15,7 @@ Thumbs.db
 scratch/
 .utilix/
 packages/kernel/dist/
+packages/hub/dist/
 
 # Compiled binary mocks
 dist/__mocks__/
