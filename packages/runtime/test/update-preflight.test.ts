@@ -5,7 +5,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
 import * as asar from '@electron/asar';
-import { deploy, fingerprint, REQUIRED_BUILD_FILES, stateDirectory } from '../../../scripts/deploy.mjs';
+import { deploy, fingerprint, REQUIRED_BUILD_FILES, stateDirectory, writeDistManifest } from '../../../scripts/deploy.mjs';
 import { configureIde } from '../../../scripts/ide.mjs';
 import { classifyUpdateProcesses, inspectUpdateInstallation, listWindowsProcesses, parseUpdateArgs, probeWindowsMutexes, updatePreflight } from '../../../scripts/update-preflight.mjs';
 
@@ -42,6 +42,7 @@ async function standalone() {
   put(path.join(source, 'dist/preload.js'), "const electron_1 = require('electron'); electron_1.contextBridge.exposeInMainWorld('wsl', { getState: () => electron_1.ipcRenderer.invoke('wsl:get-state') });\n");
   put(path.join(source, 'dist/languageServer.js'), "function startLanguageServer(port, csrf, options = {}) { const { headless, wsl } = options; return new Promise((resolve, reject) => { const args = ['--api_server_url', 'https://generativelanguage.googleapis.com', '--cloud_code_endpoint', 'https://daily-cloudcode-pa.googleapis.com']; resolve({port,args}); }); }\n");
   for (const file of REQUIRED_BUILD_FILES) put(path.join(dist, file), `// fixture ${file}\n`);
+  writeDistManifest(dist);
   fs.mkdirSync(resources, { recursive: true });
   await asar.createPackage(source, path.join(resources, 'app.asar'));
   const dataDirectory = path.join(directory, 'data');

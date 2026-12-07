@@ -17,76 +17,103 @@ const LEGACY_STATE_DIR = '.antigravity-model-patch';
 const STATE_HOME_ENV = 'ANTIGRAVITY_ADDON_STATE_DIR';
 const ISSUE = 'https://github.com/Thanhh2615/CustGrav/issues';
 const HASH = /^[a-f0-9]{64}$/;
-export const REQUIRED_BUILD_FILES = [
-  'host/desktop-hook.js',
-  'overlay.js',
-  'host/context-usage-preload.js',
-  'host/ipc-bridge.js',
-  'vault/file-lock.js',
-  'vault/model-store.js',
-  'catalog/model-management.js',
-  'catalog/model-actions.js',
-  'engine/chat-context.js',
-  'catalog/model-identity.js',
-  'catalog/catalog-manifest.js',
-  'engine/diagnostics.js',
-  'engine/generation-probe.js',
-  'fleet/google-accounts.js',
-  'fleet/google-pool-policy.js',
-  'fleet/google-oauth.js',
-  'fleet/google-native-client.js',
-  'fleet/google-onboarding.js',
-  'fleet/google-access-errors.js',
-  'catalog/providers.js',
-  'engine/server.js',
-  'vault/crypto-store.js',
-  'vault/schema-validator.js',
-  'engine/registry.js',
-  'engine/shared.js',
-  'engine/request-executor.js',
-  'engine/reasoning-replay.js',
-  'engine/artifact-metadata.js',
-  'engine/google-pool-failover.js',
-  'engine/subagent-routing.js',
-  'engine/subagent-models.js',
-  'engine/native-subagent-response.js',
-  'engine/request-options.js',
-  'engine/circuit-breaker.js',
-  'engine/translators/openai.js',
-  'engine/translators/openai-responses.js',
-  'engine/translators/anthropic.js',
-  'engine/translators/ollama.js',
-  'engine/listen.js',
-  'engine/loopback-security.js',
-  'engine/model-catalog.js',
-  'engine/model-cache.js',
-  'engine/cloud-code-routing.js',
-  'engine/protobuf-codec.js',
-  'engine/catalog-injector.js',
-  'engine/google-forwarder.js',
-  'engine/tool-validation.js',
-  'engine/stream-pipeline.js',
-  'engine/prompt-cache.js',
-  'engine/upstream-errors.js',
-  'engine/http-helpers.js',
-  'engine/file-resolver.js',
-  'engine/translators/utils.js',
-  'engine/translators/images.js',
-  'kernel/index.js',
-  'kernel/capabilities.js',
-  'kernel/reasoning.js',
-  'kernel/inline-think.js',
-  'kernel/signatures.js',
-  'kernel/usage.js',
-  'kernel/compat-cache.js',
-  'kernel/codecs/index.js',
-  'kernel/codecs/types.js',
-  'kernel/codecs/media.js',
-  'kernel/codecs/tools.js',
-  'kernel/codecs/degraded-tools.js',
-  'kernel/codecs/google.js',
-  'kernel/codecs/ollama.js',
-];
+const DEFAULT_DIST_DIR = path.join(PROJECT, 'packages', 'runtime', 'dist');
+export const DIST_MANIFEST_FILENAME = 'manifest.json';
+
+function isSafeManifestRelPath(entryPath) {
+  if (typeof entryPath !== 'string' || !entryPath.endsWith('.js')) return false;
+  if (entryPath.startsWith('/') || entryPath.includes('\\') || entryPath.includes('\0')) return false;
+  const segments = entryPath.split('/');
+  if (segments.some((seg) => !seg || seg === '.' || seg === '..')) return false;
+  return path.posix.normalize(entryPath) === entryPath;
+}
+
+export function readBuildManifest(dist = DEFAULT_DIST_DIR) {
+  const manifestPath = path.join(dist, DIST_MANIFEST_FILENAME);
+  if (!exists(manifestPath)) {
+    fail('BUILD_MISSING', `Missing build manifest ${manifestPath}. Run npm ci and npm run build first.`);
+  }
+  const manifestStat = fs.lstatSync(manifestPath);
+  if (manifestStat.isSymbolicLink()) {
+    fail('UNSAFE_BUILD', `Build manifest must not be a symlink: ${manifestPath}`);
+  }
+  if (!manifestStat.isFile()) {
+    fail('BUILD_INVALID', `Build manifest must be a regular file: ${manifestPath}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  } catch (err) {
+    fail('BUILD_INVALID', `Invalid JSON in build manifest ${manifestPath}: ${err.message}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || parsed.version !== 1 || !Array.isArray(parsed.files) || parsed.files.length === 0) {
+    fail('BUILD_INVALID', `Build manifest ${manifestPath} must declare version 1 and a non-empty files array.`);
+  }
+  const seen = new Set();
+  const entries = [];
+  for (const item of parsed.files) {
+    if (!item || typeof item !== 'object' || !isSafeManifestRelPath(item.path) || typeof item.sha256 !== 'string' || !HASH.test(item.sha256)) {
+      fail('BUILD_INVALID', `Invalid build manifest entry in ${manifestPath}: ${JSON.stringify(item?.path ?? item)}`);
+    }
+    if (seen.has(item.path)) {
+      fail('BUILD_INVALID', `Duplicate build manifest entry: ${item.path}`);
+    }
+    seen.add(item.path);
+    entries.push({ path: item.path, sha256: item.sha256 });
+  }
+  return entries;
+}
+
+export function verifyBuildManifest(dist = DEFAULT_DIST_DIR) {
+  const entries = readBuildManifest(dist);
+  if (walk(dist).some(({ stat }) => stat.isSymbolicLink())) {
+    fail('UNSAFE_BUILD', 'Compiled dist must not contain symlinks.');
+  }
+  const files = [];
+  for (const entry of entries) {
+    const filename = path.join(dist, entry.path);
+    if (!exists(filename) || !fs.statSync(filename).isFile() || fs.statSync(filename).size === 0) {
+      fail('BUILD_MISSING', `Missing compiled patch ${filename}. Run npm ci and npm run build first.`);
+    }
+    const actual = createHash('sha256').update(fs.readFileSync(filename)).digest('hex');
+    if (actual !== entry.sha256) {
+      fail('BUILD_INVALID', `Build manifest checksum mismatch for ${entry.path}. Run npm run build.`);
+    }
+    files.push(entry.path);
+  }
+  return files;
+}
+
+export function writeDistManifest(dist) {
+  const rootDir = path.resolve(dist);
+  const files = [];
+  const visit = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const stat = fs.lstatSync(full);
+      if (stat.isSymbolicLink()) fail('UNSAFE_BUILD', `Compiled dist must not contain symlinks: ${full}`);
+      if (stat.isDirectory()) {
+        visit(full);
+      } else if (stat.isFile() && entry.name.endsWith('.js')) {
+        const rel = path.relative(rootDir, full).split(path.sep).join('/');
+        files.push({ path: rel, sha256: hashFile(full) });
+      }
+    }
+  };
+  visit(rootDir);
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const manifestPath = path.join(rootDir, DIST_MANIFEST_FILENAME);
+  fs.writeFileSync(manifestPath, `${JSON.stringify({ version: 1, files }, null, 2)}\n`, 'utf8');
+  return manifestPath;
+}
+
+export function loadRequiredBuildFiles(dist = DEFAULT_DIST_DIR) {
+  return readBuildManifest(dist).map((entry) => entry.path);
+}
+
+export const REQUIRED_BUILD_FILES = exists(path.join(DEFAULT_DIST_DIR, DIST_MANIFEST_FILENAME))
+  ? loadRequiredBuildFiles(DEFAULT_DIST_DIR)
+  : [];
 
 function fail(code, message) {
   const error = new Error(`${code}: ${message}`);
@@ -352,14 +379,9 @@ export function preflight(options = {}) {
   const dist = path.resolve(options.dist || path.join(PROJECT, 'packages', 'runtime', 'dist'));
   let vendorFiles = files;
   let runtimePatch;
+  let buildFiles = [];
   if (!options.restore) {
-    for (const item of REQUIRED_BUILD_FILES) {
-      const filename = path.join(dist, item);
-      if (!exists(filename) || !fs.statSync(filename).isFile() || fs.statSync(filename).size === 0)
-        fail('BUILD_MISSING', `Missing compiled patch ${filename}. Run npm ci and npm run build first.`);
-    }
-    if (walk(dist).some(({ stat }) => stat.isSymbolicLink()))
-      fail('UNSAFE_BUILD', 'Compiled dist must not contain symlinks.');
+    buildFiles = verifyBuildManifest(dist);
     // A repeated installation (including upgrades from the old overlay installer)
     // must start from the verified original for THIS exact installed version.
     // Never compose hooks on already patched files or reuse a stale legacy backup.
@@ -380,7 +402,7 @@ export function preflight(options = {}) {
       'The current app does not match this installer’s last patched archive, unpacked files, and binary. An app update or external change must not be overwritten.',
     );
   }
-  return { resources, files, ...info, state, current, dist, plan, vendorFiles, runtimePatch };
+  return { resources, files, ...info, state, current, dist, plan, vendorFiles, runtimePatch, buildFiles };
 }
 function copyIfPresent(source, destination) {
   if (exists(source))
@@ -783,7 +805,7 @@ export async function deploy(options = {}, operations = {}) {
       // Preserve the installed vendor runtime. Our modules live in their own
       // directory; only three validated integration hooks change vendor files.
       asar.extractAll(info.vendorFiles.archive, source);
-      for (const file of REQUIRED_BUILD_FILES) {
+      for (const file of info.buildFiles) {
         const target = path.join(source, 'dist', 'modelPatch', file);
         assertNoLinks(source, target);
         fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -804,7 +826,7 @@ export async function deploy(options = {}, operations = {}) {
       fs.chmodSync(candidate.archive, fs.statSync(files.archive).mode & 0o777);
       inspectArchive(candidate.archive);
       verifyArchiveIntegrity(candidate.archive);
-      for (const file of REQUIRED_BUILD_FILES) {
+      for (const file of info.buildFiles) {
         if (
           !extractFile(candidate.archive, `dist/modelPatch/${file}`).equals(fs.readFileSync(path.join(info.dist, file)))
         )

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { preflight, REQUIRED_BUILD_FILES } from './deploy.mjs';
+import { preflight, verifyBuildManifest } from './deploy.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
@@ -77,8 +77,12 @@ export async function diagnose(options = {}) {
   const checks = [];
   const add = (name, status, message) => checks.push({ name, status, message });
   const dist = options.dist || path.join(root, 'packages', 'runtime', 'dist');
-  const missing = REQUIRED_BUILD_FILES.filter(name => !fs.existsSync(path.join(dist, name)));
-  add('build', missing.length ? 'error' : 'ok', missing.length ? `Run npm run build; missing: ${missing.join(', ')}` : 'All required addon modules are present');
+  try {
+    const verified = verifyBuildManifest(dist);
+    add('build', 'ok', `All ${verified.length} required addon modules match manifest.json`);
+  } catch (error) {
+    add('build', 'error', error.message || 'Run npm run build; dist/manifest.json verification failed');
+  }
   const modelsFile = options.models || path.join(os.homedir(), '.gemini', 'antigravity', 'custom_models.json');
   let optedInRoleCount = 0;
   if (!fs.existsSync(modelsFile)) add('models', 'info', 'No custom model configuration yet');

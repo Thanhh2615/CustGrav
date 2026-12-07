@@ -1,0 +1,289 @@
+{
+  "version": 1,
+  "files": [
+    {
+      "path": "catalog/catalog-manifest.js",
+      "sha256": "2842a1a4f25b1ed716cd0180221ac98dd624fcde6d8b93d719a3bbb33f48b75e"
+    },
+    {
+      "path": "catalog/model-actions.js",
+      "sha256": "07806125571df1f2b8e83871bd47f9a7f9a3fbb5e75b676befc833c89c6810ae"
+    },
+    {
+      "path": "catalog/model-delegation.js",
+      "sha256": "932c359e023136d33028ba42e9670dc9c1035243010249dc1375db8b0d93700c"
+    },
+    {
+      "path": "catalog/model-identity.js",
+      "sha256": "65cc400fd52f504d96c5df531b0ba5fbef89411cf624370fd195c1a1e1aaedcc"
+    },
+    {
+      "path": "catalog/model-management.js",
+      "sha256": "99fef051564112567b09d3fdd725f8bae7049bb5cc59337907fa3fd5e0e1feed"
+    },
+    {
+      "path": "catalog/providers.js",
+      "sha256": "a7c53844f8540f3bcde9db21f652911651d059a232f003193cf2e7c1dabada34"
+    },
+    {
+      "path": "catalog/workers-ai-setup.js",
+      "sha256": "725ba9bee9103a6739123bc2ad76c17a0caa69084c2f09013de2aa6ce1843de0"
+    },
+    {
+      "path": "engine/artifact-metadata.js",
+      "sha256": "ecc47caac57aa60c6652171d581646e8542b018f30703db9fa4c8cf129268212"
+    },
+    {
+      "path": "engine/catalog-injector.js",
+      "sha256": "79ad6c79b3f34036c2b99bee51937a0dc4aee5f4fdd5e13d159424b612c5b772"
+    },
+    {
+      "path": "engine/chat-context.js",
+      "sha256": "536dab5ab0513c2bb545bba3c5885d49ec3623f7862b7381c673dbc7695fcc16"
+    },
+    {
+      "path": "engine/circuit-breaker.js",
+      "sha256": "c2afb7012aa022daa51b156dee185e0ab30c6e4b9a8388393dba9fbd96e30412"
+    },
+    {
+      "path": "engine/cloud-code-routing.js",
+      "sha256": "40ae46313a08ba2864e05eda95d4f7d3f6cad35775d46e915e54c1d30d63b37c"
+    },
+    {
+      "path": "engine/diagnostics.js",
+      "sha256": "b3115b117269f7c6297f3c350094f81e9cf3044e34786bbefee8cd33ee591fe8"
+    },
+    {
+      "path": "engine/file-resolver.js",
+      "sha256": "20aa96c95aeb9ff890a22f6736a42915798c6ff2aea971994ea7f0c8b7985e9e"
+    },
+    {
+      "path": "engine/generation-probe.js",
+      "sha256": "bdb2db17b671d52bdefa8999948dd5c4feae7459d2d27a12a850155781ea8975"
+    },
+    {
+      "path": "engine/google-forwarder.js",
+      "sha256": "b3ca277adad9d8f8e047e75d25393b1ac8c3876faa0053300d1109161a1c68df"
+    },
+    {
+      "path": "engine/google-pool-failover.js",
+      "sha256": "626ecc81c4d20e175e6921db7cebb0d2e859c5ab4a310d97e8abd88b5a8a7911"
+    },
+    {
+      "path": "engine/http-helpers.js",
+      "sha256": "c5118332dba74c96b5ab1a4ae81901d2fced810082cea41be7abcd929ae38dc1"
+    },
+    {
+      "path": "engine/listen.js",
+      "sha256": "1d827b9429e33db80e3ee624cf8f0755c64010ddb34c9f08175db27f5e8de1af"
+    },
+    {
+      "path": "engine/loopback-security.js",
+      "sha256": "d0b2a4d5dee7365956101cacad5fd69c9e0d9fe588212f74bbb49f4a43212127"
+    },
+    {
+      "path": "engine/model-cache.js",
+      "sha256": "9dc24b6279dee496c5dd3e495f1ab8d78c25b0f0a5bfacb2dcf01dcc9a797614"
+    },
+    {
+      "path": "engine/model-catalog.js",
+      "sha256": "92e13bf90ee8eea0e717aee32759bf3a932401a2b83eabe911f1eba2f8c399fb"
+    },
+    {
+      "path": "engine/native-subagent-response.js",
+      "sha256": "8846d536d8d13a9188814d267009efea3ecf36a25768c82dd3656d232af5d6a3"
+    },
+    {
+      "path": "engine/prompt-cache.js",
+      "sha256": "c9de70f08f14c593b58ec3b77ae54e4a57c5a4112c51e5c8bc2741c77140601d"
+    },
+    {
+      "path": "engine/protobuf-codec.js",
+      "sha256": "f99cde1abad2f78538cc424b68e7ab82dd3ca81e10961c4a60b2193675823740"
+    },
+    {
+      "path": "engine/reasoning-replay.js",
+      "sha256": "7083f7fb4a22222ac5ad5961398d57e11b534043206e90c43b94a2e0f24ac0df"
+    },
+    {
+      "path": "engine/registry.js",
+      "sha256": "fca2d436f61534e103cd057a49a11d22f9909973640b18b46a0158fc994826d6"
+    },
+    {
+      "path": "engine/request-executor.js",
+      "sha256": "7ad0804df92776760b4dbb61343e03fd29a32410b826036672ec09020d70eb93"
+    },
+    {
+      "path": "engine/request-options.js",
+      "sha256": "9b6c9dcce680012541c23f7d8abdb1a1e486d834c11d5b1e6c515fee452a73d7"
+    },
+    {
+      "path": "engine/server.js",
+      "sha256": "fb60a79828611cbb4d0fe18d0e9c2702c6be7a21a2722c3a659a652dfefaf68d"
+    },
+    {
+      "path": "engine/shared.js",
+      "sha256": "fe6713e906721f9010a62e51d9e8647557dae34942bc60317af965a6abad80b2"
+    },
+    {
+      "path": "engine/stream-pipeline.js",
+      "sha256": "72747164498e3e2b202b7718d1379edd0c09202ecefb9cb9a6d10c24e76a8754"
+    },
+    {
+      "path": "engine/subagent-models.js",
+      "sha256": "e66f9e74a29f35588a6b631517d94ee9e926a96f7d41c9c616b65dec338ae0dc"
+    },
+    {
+      "path": "engine/subagent-routing.js",
+      "sha256": "4b697a0b168cc6f9269b382096132fb3dea76f510c7e97112d6281d631ea89ba"
+    },
+    {
+      "path": "engine/tool-validation.js",
+      "sha256": "e61c6288e852a5fb28a4f5948879a16ee7bd661076b56a5a7c3f5aa2d83bf01c"
+    },
+    {
+      "path": "engine/translators/anthropic.js",
+      "sha256": "2d1c585dca6c770e92d40f8d9cf84a9e35dc5b2f7bc4aca5095b21b053b482ce"
+    },
+    {
+      "path": "engine/translators/images.js",
+      "sha256": "7e102a6d3c9284d8c4a710b6aefe2ac0cb2b348f297d1d55eb2f66a770c6b7c9"
+    },
+    {
+      "path": "engine/translators/ollama.js",
+      "sha256": "333aa4cf07eabd4f49cf679a6b45de5f04e22f9d327fc396dbb514b570d03a70"
+    },
+    {
+      "path": "engine/translators/openai-responses.js",
+      "sha256": "2877a4816587be29f58b7c03d5cb6d954b55a8d938b137bda8ab0975f119f738"
+    },
+    {
+      "path": "engine/translators/openai.js",
+      "sha256": "f6fc19d84a38dd4d0cd00862f7ccf1349072ee527b5141e701668a21a9736d77"
+    },
+    {
+      "path": "engine/translators/utils.js",
+      "sha256": "2ff88d94607842577f5e446d5423be696f41d7a5376c8fbed3f92c6deb30bdef"
+    },
+    {
+      "path": "engine/upstream-errors.js",
+      "sha256": "2260091b01edd4b1f0bf28dcfca55543fa5260dc09d6e97a3cdf2a9d44ff318c"
+    },
+    {
+      "path": "fleet/google-access-errors.js",
+      "sha256": "9be5e4cb2d11bbc26914899bd4e79b505d2299f699014515baa669030ed63ba1"
+    },
+    {
+      "path": "fleet/google-accounts.js",
+      "sha256": "6b5294629c5de56279121fe2fa0db33169be14d5fe21c7ee030e828efaf6d46c"
+    },
+    {
+      "path": "fleet/google-native-client.js",
+      "sha256": "9d10e4c516c962a98bea28a83da877138015f2b53a72ad0dbff4c5374a7eea48"
+    },
+    {
+      "path": "fleet/google-oauth.js",
+      "sha256": "579adbd17d756100158e064907f1ee9db882b888ac69d68df6223eff418cc70e"
+    },
+    {
+      "path": "fleet/google-onboarding.js",
+      "sha256": "da1637bd6b9373d2ccf2a4bf861ba58f881629c567d4e1ad6586f3e01c4db160"
+    },
+    {
+      "path": "fleet/google-pool-policy.js",
+      "sha256": "b55a02ac241dc2b18895d72330e787fecbc1b536526ea343e39cc885af1cc1f4"
+    },
+    {
+      "path": "host/context-usage-preload.js",
+      "sha256": "aac55e2895b61bcd3dbda0a2456af2f273bd04ad39e44b2444d91e8e9e7aff53"
+    },
+    {
+      "path": "host/desktop-hook.js",
+      "sha256": "7267238bf5f1881c04f2019524fde21632a3739cabc9110f4d8e8ee822148a40"
+    },
+    {
+      "path": "host/ipc-bridge.js",
+      "sha256": "2ed7ceda04c621a4dffc0e2d46572c0fa07e7e02448574c8b7f11035c321ba2c"
+    },
+    {
+      "path": "host/loopback-service.js",
+      "sha256": "e3a220e6776c099af66ef0a9b00a26e4b20add031155f6e42efe7eeee36186a9"
+    },
+    {
+      "path": "kernel/capabilities.js",
+      "sha256": "704fb6017bea84d87dc472c8d443c02cf77ed98a12737dfd54d32ea42899d387"
+    },
+    {
+      "path": "kernel/codecs/degraded-tools.js",
+      "sha256": "3bb599051c3c8aff4b57daf50b37e15af883a6905f601093a7282a7697c95271"
+    },
+    {
+      "path": "kernel/codecs/google.js",
+      "sha256": "fa6d1aa209d30f376f2d0ec3f03c41ee9167a733550c7d146f97d9670aed9c14"
+    },
+    {
+      "path": "kernel/codecs/index.js",
+      "sha256": "8122156eb4ff36878d8cde1ac432846e687a7e8a50f068304f702389839e0129"
+    },
+    {
+      "path": "kernel/codecs/media.js",
+      "sha256": "69083bf90d7d13ce4018ef949568fa685fc324d3a1d435d76b3bbdb9fe7385ff"
+    },
+    {
+      "path": "kernel/codecs/ollama.js",
+      "sha256": "e8549ae15b27ddb300c10745ae7118762222bf01bda8a51ea23fc76c46f00de9"
+    },
+    {
+      "path": "kernel/codecs/tools.js",
+      "sha256": "f713ed1eef3fc4114f63942bd8e0e0e05309132434f9bf9e34481d0d6681bc42"
+    },
+    {
+      "path": "kernel/codecs/types.js",
+      "sha256": "b0d2bc4142d0c62d43f996aaeb64f22c4889ac853f8a3765758b505d972d0149"
+    },
+    {
+      "path": "kernel/compat-cache.js",
+      "sha256": "8f3589ce895bb073e82dd82338e0dae8d8cf289fb95c5d9440454bfebdc25328"
+    },
+    {
+      "path": "kernel/index.js",
+      "sha256": "7ed7b948224d6e2e5e2aa2b0d92aa6dff13dd908c485e97ab46658a641c442e3"
+    },
+    {
+      "path": "kernel/inline-think.js",
+      "sha256": "756a07c70bf4acb22a1e5bd39fbf55ad19c1f1785861d4bd953c79f57c987b5e"
+    },
+    {
+      "path": "kernel/reasoning.js",
+      "sha256": "0f13919cf48bfb1c76590db0a1fed20619a8b72b466226819d0d7e54aa2ca7ab"
+    },
+    {
+      "path": "kernel/signatures.js",
+      "sha256": "cc787f5160c100d1a996b816604fde76a31145a42a7d9b288d3019292ba6120d"
+    },
+    {
+      "path": "kernel/usage.js",
+      "sha256": "37aee93777bf63cf0fdf8e9ca2247defb7b77c68db3ce28bd86440492424998b"
+    },
+    {
+      "path": "overlay.js",
+      "sha256": "f5a57170e445e57dba17f90713333859032fed4c0a40edbf572cc06a0baba18c"
+    },
+    {
+      "path": "vault/crypto-store.js",
+      "sha256": "327ca46fbab90fb04a8a215fd6725b4aa8b0837dd96e6b552c937e5440ded3ac"
+    },
+    {
+      "path": "vault/file-lock.js",
+      "sha256": "af5c8de3caeee1e4547faa909e19a612c2614c242c6c78b9d40e8036ac239e80"
+    },
+    {
+      "path": "vault/model-store.js",
+      "sha256": "10da8e07ba02f23d51bb53c5d40bfb5c4326ddc3b7bd93d83c6e3dd79a6dc4fe"
+    },
+    {
+      "path": "vault/schema-validator.js",
+      "sha256": "627e4a4a6d9d5fab04bcda6363bae3331d70bf270c42a965891c49e60e9a8f36"
+    }
+  ]
+}

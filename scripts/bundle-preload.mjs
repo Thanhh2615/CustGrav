@@ -6,6 +6,7 @@
  * whose only external require() is require('electron'), preserving patchPreload()
  * and standaloneService.ts sandbox invariants without creating dist/preload/*.js.
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -15,8 +16,10 @@ import { planRuntimePatch, validatePreloadSandboxAst } from './runtime-patch.mjs
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DEFAULT_PRELOAD_DIR = path.join(REPO_ROOT, 'packages', 'runtime', 'src', 'overlay');
-const DEFAULT_OUTPUT_FILE = path.join(REPO_ROOT, 'packages', 'runtime', 'dist', 'overlay.js');
-const DEFAULT_ORPHAN_DIR = path.join(REPO_ROOT, 'packages', 'runtime', 'dist', 'overlay');
+const DEFAULT_DIST_DIR = path.join(REPO_ROOT, 'packages', 'runtime', 'dist');
+const DEFAULT_OUTPUT_FILE = path.join(DEFAULT_DIST_DIR, 'overlay.js');
+const DEFAULT_ORPHAN_DIR = path.join(DEFAULT_DIST_DIR, 'overlay');
+const DEFAULT_MANIFEST_FILE = path.join(DEFAULT_DIST_DIR, 'manifest.json');
 const DEFAULT_TSCONFIG_PATH = path.join(REPO_ROOT, 'packages', 'runtime', 'tsconfig.overlay.json');
 
 export const PRELOAD_MODULES = [
@@ -512,6 +515,48 @@ function runWatchDev() {
   });
 }
 
+export function emitDistManifest(distDir = DEFAULT_DIST_DIR) {
+  const rootDir = path.resolve(distDir);
+  const orphanDir = path.join(rootDir, 'overlay');
+  if (fs.existsSync(orphanDir)) {
+    throw new Error(`Orphaned directory detected at ${orphanDir}; remove it before generating manifest.json.`);
+  }
+  const files = [];
+  const visit = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const stat = fs.lstatSync(full);
+      if (stat.isSymbolicLink()) {
+        throw new Error(`Compiled dist must not contain symlinks: ${full}`);
+      }
+      if (stat.isDirectory()) {
+        visit(full);
+      } else if (stat.isFile() && entry.name.endsWith('.js')) {
+        const rel = path.relative(rootDir, full).split(path.sep).join('/');
+        const sha256 = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+        files.push({ path: rel, sha256 });
+      }
+    }
+  };
+  visit(rootDir);
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const manifestPath = distDir === DEFAULT_DIST_DIR ? DEFAULT_MANIFEST_FILE : path.join(rootDir, 'manifest.json');
+  const payload = `${JSON.stringify({ version: 1, files }, null, 2)}\n`;
+  const tempFile = `${manifestPath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tempFile, payload, 'utf8');
+    fs.renameSync(tempFile, manifestPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile);
+    } catch {
+      /* ignore cleanup error */
+    }
+    throw err;
+  }
+  return manifestPath;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   if (process.argv.includes('--watch-dev')) {
     runWatchDev();
@@ -521,5 +566,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     });
   } else {
     emitPreloadBundle();
+    emitDistManifest();
   }
 }

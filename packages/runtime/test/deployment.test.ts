@@ -13,6 +13,7 @@ import {
   parseArgs,
   preflight,
   REQUIRED_BUILD_FILES,
+  writeDistManifest,
   stateDirectory,
 } from '../../../scripts/deploy.mjs';
 import {
@@ -111,6 +112,7 @@ async function fixture(options: { binary?: string; main?: string } = {}) {
   const resources = path.join(root, 'App With Spaces', 'resources');
   const dist = path.join(root, 'build');
   for (const file of REQUIRED_BUILD_FILES) put(path.join(dist, file), `// patch ${file}\n`);
+  writeDistManifest(dist);
   await installVendor(root, resources, '2.0.1', options.main);
   if (options.binary)
     put(path.join(resources, 'bin/language_server.exe'), Buffer.from(`MZ\0\x01vendor ${options.binary}\0suffix`));
@@ -160,6 +162,7 @@ describe('standalone deployment with real ASAR fixtures', () => {
   });
 
   it('includes every relative runtime dependency in the deployed addon', () => {
+    expect(REQUIRED_BUILD_FILES.length).toBeGreaterThan(0);
     const packaged = new Set(REQUIRED_BUILD_FILES);
     for (const file of REQUIRED_BUILD_FILES) {
       const filename = path.resolve('packages/runtime/dist', file);
@@ -171,6 +174,25 @@ describe('standalone deployment with real ASAR fixtures', () => {
         expect(packaged.has(dependency), `${file} requires missing addon module ${dependency}`).toBe(true);
       }
     }
+  });
+  it('rejects missing manifest, checksum mismatch, and path traversal entries in dist/manifest.json', async () => {
+    const f = await fixture();
+    const manifestPath = path.join(f.dist, 'manifest.json');
+    const validManifest = fs.readFileSync(manifestPath, 'utf8');
+
+    fs.unlinkSync(manifestPath);
+    await expect(deploy({ ...f, check: true })).rejects.toThrow(/BUILD_MISSING/);
+
+    fs.writeFileSync(manifestPath, validManifest, 'utf8');
+    fs.writeFileSync(path.join(f.dist, 'overlay.js'), '// tampered overlay\n', 'utf8');
+    await expect(deploy({ ...f, check: true })).rejects.toThrow(/BUILD_INVALID.*checksum/i);
+
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify({ version: 1, files: [{ path: '../escape.js', sha256: '0'.repeat(64) }] }),
+      'utf8',
+    );
+    await expect(deploy({ ...f, check: true })).rejects.toThrow(/BUILD_INVALID/);
   });
   it('checks a recognized install without writing anything', async () => {
     const f = await fixture();
@@ -324,6 +346,7 @@ describe('standalone deployment with real ASAR fixtures', () => {
     await deploy(f, noRunningProcesses);
     const legacy = moveRestoreDataIntoInstallation(f.resources);
     put(path.join(f.dist, 'host/desktop-hook.js'), '// second patch\n');
+    writeDistManifest(f.dist);
     await deploy(f, noRunningProcesses);
     expect(fs.existsSync(legacy)).toBe(false);
     expect(state(f.resources).original).toEqual(original);
@@ -379,6 +402,7 @@ describe('standalone deployment with real ASAR fixtures', () => {
     await deploy(f, noRunningProcesses);
     const first = state(f.resources);
     put(path.join(f.dist, 'host/desktop-hook.js'), '// second patch\n');
+    writeDistManifest(f.dist);
     await deploy(f, noRunningProcesses);
     expect(state(f.resources).backupId).toBe(first.backupId);
     expect(state(f.resources).original).toEqual(original);
