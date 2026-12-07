@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import dotenv from 'dotenv';
 import { USER_ENV_PATH, migrateUserData, dataFile } from './data-paths.js';
-import { workersAIBaseUrl } from './provider-endpoints.js';
+import { workersAIBaseUrl } from '../support.js';
 import { validateCompactionEffort } from '@custgrav/kernel';
 
 /** Validation errors are safe to show; filesystem failures remain generic in the dashboard. */

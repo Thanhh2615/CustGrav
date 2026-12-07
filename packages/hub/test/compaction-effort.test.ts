@@ -1,7 +1,7 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { dataFile } from '../src/data-paths.js';
+import { dataFile } from '../src/storage/data-paths.js';
 import { ModelResolver, modelResolver, validateModels } from '../src/models.js';
 import {
   buildSummarizationPrompt,
@@ -9,7 +9,7 @@ import {
   getCompactionConfig,
   needsCompaction,
   selectMessagesToCompact,
-} from '../src/compaction.js';
+} from '../src/context/compaction.js';
 import { OpenAICompatAdapter } from '../src/adapters/openai.js';
 import { AnthropicAdapter } from '../src/adapters/anthropic.js';
 import { GatewayMessagesAdapter } from '../src/adapters/gateway-messages.js';

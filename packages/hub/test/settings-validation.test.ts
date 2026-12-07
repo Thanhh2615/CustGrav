@@ -1,7 +1,7 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { readSettings, writeSettings, initializeConfig } from '../src/settings.js';
+import { readSettings, writeSettings, initializeConfig } from '../src/storage/settings.js';
 
 const filename = initializeConfig();
 const original = fs.readFileSync(filename, 'utf8');

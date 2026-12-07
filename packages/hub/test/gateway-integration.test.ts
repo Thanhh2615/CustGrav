@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { BUILTIN_PROVIDERS } from '../src/provider-catalog.js';
+import { BUILTIN_PROVIDERS } from '../src/providers/provider-catalog.js';
 
 process.env.AG_GATEWAY_DATA_DIR ||= fs.mkdtempSync(path.join(os.tmpdir(), 'ag-gateway-integration-'));
 const token = 'gateway-test-token-only-0123456789';
@@ -57,7 +57,7 @@ before(async () => {
   });
   await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
   const port = (upstream.address() as any).port;
-  const { writeSettings } = await import('../src/settings.js');
+  const { writeSettings } = await import('../src/storage/settings.js');
   writeSettings({ PROXY_PORT: '0', API_PORT: '0', AG_GATEWAY_TOKEN: token, DASHBOARD_USER: 'admin', DASHBOARD_PASSWORD: password,
     PROVIDER_PRIORITY: 'openai,nvidia', OPENAI_API_KEY: 'fake-primary-key', NVIDIA_API_KEY: 'fake-secondary-key', OPENAI_BASE_URL: `http://127.0.0.1:${port}/primary/v1`, NVIDIA_BASE_URL: `http://127.0.0.1:${port}/secondary/v1`, PROXY_RETRIES: '0', LOG_LEVEL: 'error' });
   fs.writeFileSync(path.join(process.env.AG_GATEWAY_DATA_DIR!, 'models.json'), JSON.stringify(setup));
@@ -109,7 +109,7 @@ test('malformed dashboard request targets return 400 without stopping either lis
 test('config reads mask credentials while preserving nonsecret settings', async () => {
   assert.equal((await api('/api/config', { OAUTH_CLIENT_SECRET: 'fixture-private-client-secret' })).status, 400);
   // Legacy/CLI settings can still contain arbitrary secrets and must remain masked.
-  (await import('../src/settings.js')).writeSettings({ OAUTH_CLIENT_SECRET: 'fixture-private-client-secret' });
+  (await import('../src/storage/settings.js')).writeSettings({ OAUTH_CLIENT_SECRET: 'fixture-private-client-secret' });
   const settings = await (await api('/api/config')).json() as any;
   for (const key of ['OPENAI_API_KEY', 'NVIDIA_API_KEY', 'AG_GATEWAY_TOKEN', 'DASHBOARD_PASSWORD', 'OAUTH_CLIENT_SECRET']) assert.equal(settings[key], '********');
   assert.match(settings.OPENAI_BASE_URL, /\/primary\/v1$/);
@@ -143,7 +143,7 @@ test('provider metadata and settings support every catalog entry without exposin
 });
 
 test('invalid Workers AI dashboard updates leave settings and routing intact', async () => {
-  const { initializeConfig } = await import('../src/settings.js');
+  const { initializeConfig } = await import('../src/storage/settings.js');
   const filename = initializeConfig();
   const before = fs.readFileSync(filename, 'utf8');
   const modelsFilename = path.join(process.env.AG_GATEWAY_DATA_DIR!, 'models.json');

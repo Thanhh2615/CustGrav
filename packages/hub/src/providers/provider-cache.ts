@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { poolFetch } from './http-pool.js';
-import { logger } from './logger.js';
+import { poolFetch } from '../http-pool.js';
+import { logger } from '../logger.js';
 import { BUILTIN_PROVIDERS, getProviderApiKey, getProviderDefinition } from './provider-catalog.js';
-import { openAIEndpoint, providerUrl, workersAIBaseUrl } from './provider-endpoints.js';
+import { openAIEndpoint, providerUrl, workersAIBaseUrl } from '../support.js';
 
 export interface ProviderModelDetails {
   id: string;

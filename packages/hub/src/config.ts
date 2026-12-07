@@ -3,11 +3,11 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { logger } from './logger.js';
-import { initializeConfig } from './settings.js';
-import { dataFile } from './data-paths.js';
+import { initializeConfig } from './storage/settings.js';
+import { dataFile } from './storage/data-paths.js';
 import type { ProviderConfig, ProviderId } from './adapter.js';
-import type { LocalProviderInfo } from './local-discovery.js';
-import { getProviderApiKey, getProviderDefinition } from './provider-catalog.js';
+import type { LocalProviderInfo } from './providers/local-discovery.js';
+import { getProviderApiKey, getProviderDefinition } from './providers/provider-catalog.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 

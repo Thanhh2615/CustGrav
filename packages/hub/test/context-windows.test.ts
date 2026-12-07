@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { getContextWindow, setContextWindow, loadContextWindowsFromModels } from '../src/context-windows.js';
+import { getContextWindow, setContextWindow, loadContextWindowsFromModels } from '../src/support.js';
 
 describe('ContextWindowRegistry', () => {
   it('returns default 128000 for unknown models', () => {

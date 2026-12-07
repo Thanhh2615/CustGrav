@@ -19,8 +19,8 @@
  * ```
  */
 
-import type { ModelAdapter } from './adapters/types.js';
-import type { ProviderConfig } from './adapter.js';
+import type { ModelAdapter } from '../adapters/types.js';
+import type { ProviderConfig } from '../adapter.js';
 
 /**
  * Capability metadata for a provider plugin.

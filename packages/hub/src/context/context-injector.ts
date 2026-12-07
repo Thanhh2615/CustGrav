@@ -1,5 +1,5 @@
 import { ANTIGRAVITY_CONTEXT } from './antigravity-context.js';
-import type { MappedRequest } from './mapper.js';
+import type { MappedRequest } from '../mapper.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -15,7 +15,7 @@ function getLiteContextContent(): string | null {
   // Try to find agent-context-lite.md
   // Check env var first, then fall back to path relative to proxy/src (two levels up to repo root)
   const litePath = process.env.AGENT_CONTEXT_LITE_PATH
-    || path.resolve(__dirname, '..', 'templates', 'context-lite.md');
+    || path.resolve(__dirname, '..', '..', 'templates', 'context-lite.md');
 
   if (fs.existsSync(litePath)) {
     _liteContextContent = fs.readFileSync(litePath, 'utf-8');

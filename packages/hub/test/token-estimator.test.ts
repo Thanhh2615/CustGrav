@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { estimateTokens, estimateMessageTokens, estimateSystemTokens, estimateToolTokens } from '../src/token-estimator.js';
+import { estimateTokens, estimateMessageTokens, estimateSystemTokens, estimateToolTokens } from '../src/context/token-estimator.js';
 import type { OpenAIMessage } from '../src/mapper.js';
 
 describe('TokenEstimator', () => {

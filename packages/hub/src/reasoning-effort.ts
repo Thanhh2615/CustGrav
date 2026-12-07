@@ -1,4 +1,4 @@
-import { dataFile } from './data-paths.js';
+import { dataFile } from './storage/data-paths.js';
 import fs from 'fs';
 import { logger } from './logger.js';
 import {

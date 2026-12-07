@@ -15,7 +15,7 @@
 
 import { NO_THINK_PREFIX_PATTERN } from '@custgrav/kernel';
 import { logger } from './logger.js';
-import type { LocalProviderInfo } from './local-discovery.js';
+import type { LocalProviderInfo } from './providers/local-discovery.js';
 
 // ─── Types ─────────────────────────────────────────────────────────────
 

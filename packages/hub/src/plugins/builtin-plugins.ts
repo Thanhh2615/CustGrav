@@ -9,8 +9,8 @@
  */
 
 import { logger } from '../logger.js';
-import { providerRegistry } from '../provider-registry.js';
-import type { IProviderPlugin, ProviderCapabilities } from '../provider-plugin.js';
+import { providerRegistry } from '../providers/provider-registry.js';
+import type { IProviderPlugin, ProviderCapabilities } from '../providers/provider-plugin.js';
 import type { ProviderConfig } from '../adapter.js';
 import type { ModelAdapter } from '../adapters/types.js';
 import { OpenAICompatAdapter } from '../adapters/openai.js';
@@ -20,8 +20,8 @@ import { GroqAdapter } from '../adapters/groq.js';
 import { ZenAdapter } from '../adapters/zen.js';
 import { OpencodeGoAdapter } from '../adapters/opencode-go.js';
 import { NvidiaAdapter } from '../adapters/nvidia.js';
-import { DEFAULT_CAPABILITIES } from '../provider-plugin.js';
-import { BUILTIN_PROVIDERS, getProviderApiKey, type ProviderDef } from '../provider-catalog.js';
+import { DEFAULT_CAPABILITIES } from '../providers/provider-plugin.js';
+import { BUILTIN_PROVIDERS, getProviderApiKey, type ProviderDef } from '../providers/provider-catalog.js';
 
 // ─── Plugin factory ────────────────────────────────────────────────────
 

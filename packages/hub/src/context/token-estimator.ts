@@ -1,4 +1,4 @@
-import type { OpenAIMessage } from './mapper.js';
+import type { OpenAIMessage } from '../mapper.js';
 
 const CHARS_PER_TOKEN = 4;
 const ROLE_OVERHEAD_TOKENS = 4; // Approximate tokens for role/formatting per message

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import { JSDOM } from 'jsdom';
-import { BUILTIN_PROVIDERS } from '../src/provider-catalog.js';
-import { validateWebhookUrl } from '../src/dashboard.js';
+import { BUILTIN_PROVIDERS } from '../src/providers/provider-catalog.js';
+import { validateWebhookUrl } from '../src/console-api.js';
 import { postValidatedWebhook } from '../src/router.js';
 
 const html = fs.readFileSync(new URL('../dashboard/index.html', import.meta.url), 'utf8');

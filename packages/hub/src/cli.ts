@@ -4,9 +4,9 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
-import { USER_DATA_DIR, USER_LOGS_DIR, USER_ENV_PATH } from './data-paths.js';
-import { readSettings, writeSettings } from './settings.js';
-import { BUILTIN_PROVIDERS, getProviderDefinition } from './provider-catalog.js';
+import { USER_DATA_DIR, USER_LOGS_DIR, USER_ENV_PATH } from './storage/data-paths.js';
+import { readSettings, writeSettings } from './storage/settings.js';
+import { BUILTIN_PROVIDERS, getProviderDefinition } from './providers/provider-catalog.js';
 
 const args = process.argv.slice(2), command = args[0] || 'help';
 const settings = readSettings();

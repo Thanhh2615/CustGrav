@@ -3,8 +3,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { EventEmitter } from 'events';
 import { config } from './config.js';
-import * as db from './db.js';
-import { USER_LOGS_DIR } from './data-paths.js';
+import * as db from './storage/db.js';
+import { USER_LOGS_DIR } from './storage/data-paths.js';
 
 const LOG_LEVELS = { debug: 0, info: 1, warn: 2, error: 3 } as const;
 

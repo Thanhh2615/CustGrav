@@ -11,8 +11,8 @@
  * - Expected capabilities
  */
 
-import { poolFetch } from './http-pool.js';
-import { logger } from './logger.js';
+import { poolFetch } from '../http-pool.js';
+import { logger } from '../logger.js';
 
 // ─── Types ─────────────────────────────────────────────────────────────
 

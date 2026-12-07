@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatErrorResponse } from '../src/utils/error-response.js';
+import { formatErrorResponse } from '../src/support.js';
 
 describe('formatErrorResponse', () => {
   it('should format Error object correctly', () => {

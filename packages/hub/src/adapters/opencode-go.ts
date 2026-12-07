@@ -15,7 +15,7 @@ import { getEffortForModel } from '../reasoning-effort.js';
 
 import { OpenAICompatAdapter } from './openai.js';
 import { randomUUID } from 'crypto';
-import { getGoEndpoint } from '../opencode-endpoints.js';
+import { getGoEndpoint } from '../providers/opencode-endpoints.js';
 import { GatewayMessagesAdapter } from './gateway-messages.js';
 import { GatewayResponsesAdapter } from './gateway-responses.js';
 import type { OpenAIMessage } from '../mapper.js';

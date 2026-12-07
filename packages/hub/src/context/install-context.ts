@@ -1,4 +1,4 @@
-import { USER_DATA_DIR } from './data-paths.js';
+import { USER_DATA_DIR } from '../storage/data-paths.js';
 /**
  * Agent Context Installer
  *
@@ -31,7 +31,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { logger } from './logger.js';
+import { logger } from '../logger.js';
 
 /** The global directory name placed inside the user's home directory */
 const GLOBAL_DIR_NAME = '.antigravity';

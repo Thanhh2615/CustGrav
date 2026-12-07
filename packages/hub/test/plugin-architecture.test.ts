@@ -10,9 +10,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ModelAdapter, StreamChunk } from '../src/adapters/types.js';
 import type { ProviderConfig } from '../src/adapter.js';
-import type { IProviderPlugin, ProviderCapabilities } from '../src/provider-plugin.js';
-import { DEFAULT_CAPABILITIES } from '../src/provider-plugin.js';
-import { ProviderRegistry } from '../src/provider-registry.js';
+import type { IProviderPlugin, ProviderCapabilities } from '../src/providers/provider-plugin.js';
+import { DEFAULT_CAPABILITIES } from '../src/providers/provider-plugin.js';
+import { ProviderRegistry } from '../src/providers/provider-registry.js';
 import { registerBuiltinPlugins } from '../src/plugins/builtin-plugins.js';
 
 // ─── Helpers ───────────────────────────────────────────────────────────────
@@ -237,7 +237,7 @@ test('P1: Builtin providers have valid capabilities', () => {
 test('P1: createAdapter delegates to plugin registry', async () => {
   // Test that the adapter.ts createAdapter function prefers plugin-registered providers
   const { createAdapter } = await import('../src/adapter.js');
-  const registry = (await import('../src/provider-registry.js')).providerRegistry;
+  const registry = (await import('../src/providers/provider-registry.js')).providerRegistry;
 
   // Register a test plugin
   registry.register(new TestPlugin('plugin-test', 'Plugin Test'));

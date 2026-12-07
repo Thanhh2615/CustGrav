@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { safeWrite } from '../src/utils/safe-write.js';
+import { safeWrite } from '../src/support.js';
 
 describe('safeWrite', () => {
   it('should return true when write succeeds', () => {

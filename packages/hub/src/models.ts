@@ -1,11 +1,11 @@
-import { dataFile } from './data-paths.js';
+import { dataFile } from './storage/data-paths.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { detectModelCapabilities } from './model-capabilities.js';
 import type { ModelCapabilities } from './model-capabilities.js';
 import type { ProviderId } from './adapter.js';
-import { BUILTIN_PROVIDERS } from './provider-catalog.js';
+import { BUILTIN_PROVIDERS } from './providers/provider-catalog.js';
 import { validateCompactionEffort, type HubCompactionEffort as CompactionEffort } from '@custgrav/kernel';
 
 export type RoutingMode = 'priority-chain' | 'per-model-per-provider';

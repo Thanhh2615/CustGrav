@@ -1,6 +1,6 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { setSessionId, getSessionId, clearSessionId, cleanupSessionStore } from '../src/session-store.js';
+import { setSessionId, getSessionId, clearSessionId, cleanupSessionStore } from '../src/storage/session-store.js';
 
 describe('SessionStore TTL', () => {
   beforeEach(() => {

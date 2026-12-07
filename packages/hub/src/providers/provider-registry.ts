@@ -11,10 +11,10 @@
  *   const adapter = providerRegistry.getAdapter('my-provider', config);
  */
 
-import { logger } from './logger.js';
-import type { ProviderConfig } from './adapter.js';
+import { logger } from '../logger.js';
+import type { ProviderConfig } from '../adapter.js';
 import type { IProviderPlugin, ProviderCapabilities } from './provider-plugin.js';
-import type { ModelAdapter } from './adapters/types.js';
+import type { ModelAdapter } from '../adapters/types.js';
 
 export class ProviderRegistry {
   /** Registered plugin instances, keyed by provider id */

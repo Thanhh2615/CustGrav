@@ -4,7 +4,7 @@ import { poolFetch } from '../http-pool.js';
 import { getEffortForModel } from '../reasoning-effort.js';
 import { logger } from '../logger.js';
 import { parseToolArgs } from '@custgrav/kernel';
-import { openAIEndpoint, workersAIBaseUrl } from '../provider-endpoints.js';
+import { openAIEndpoint, workersAIBaseUrl } from '../support.js';
 import {
   COMPAT_OPT_OUT_MAX,
   CompatOptOutCache,

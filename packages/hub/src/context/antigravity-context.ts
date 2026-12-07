@@ -14,7 +14,7 @@ export const ANTIGRAVITY_CONTEXT = {
    *  relative path from the proxy directory. */
   get path(): string {
     return process.env.AGENT_CONTEXT_PATH
-      || path.resolve(__dirname, '..', 'templates', 'context-full.md');
+      || path.resolve(__dirname, '..', '..', 'templates', 'context-full.md');
   },
 
   get exists(): boolean {

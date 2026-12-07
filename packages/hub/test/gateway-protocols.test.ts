@@ -19,7 +19,7 @@ import { OpenAICompatAdapter } from '../src/adapters/openai.js';
 import { GoogleAdapter } from '../src/adapters/google.js';
 import { config } from '../src/config.js';
 import { logBus } from '../src/logger.js';
-import { getZenEndpoint } from '../src/opencode-endpoints.js';
+import { getZenEndpoint } from '../src/providers/opencode-endpoints.js';
 import { selectZenHandler } from '../src/adapters/zen.js';
 import { selectGoHandler } from '../src/adapters/opencode-go.js';
 import { classifyProviderError } from '../src/router.js';

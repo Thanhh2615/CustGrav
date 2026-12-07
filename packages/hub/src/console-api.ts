@@ -5,26 +5,26 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { config } from './config.js';
 import { modelResolver, validateModels } from './models.js';
-import { clearContextWindows, loadContextWindowsFromModels } from './context-windows.js';
+import { clearContextWindows, loadContextWindowsFromModels } from './support.js';
 import { logger, logBus, getRecentLogs, clearLogBuffer, getLogStats } from './logger.js';
 import { poolFetch } from './http-pool.js';
-import { requestStore } from './request-store.js';
+import { requestStore } from './storage/request-store.js';
 import { reloadRouter, streamResponse } from './engine.js';
 import { postValidatedWebhook, validateWebhookUrl } from './router.js';
 export { validateWebhookUrl };
-import * as db from './db.js';
-import { USER_ENV_PATH, USER_LOGS_DIR, dataFile } from './data-paths.js';
-import { readSettings, writeSettings, SettingsValidationError } from './settings.js';
-import { BUILTIN_PROVIDERS, getProviderApiKey } from './provider-catalog.js';
+import * as db from './storage/db.js';
+import { USER_ENV_PATH, USER_LOGS_DIR, dataFile } from './storage/data-paths.js';
+import { readSettings, writeSettings, SettingsValidationError } from './storage/settings.js';
+import { BUILTIN_PROVIDERS, getProviderApiKey } from './providers/provider-catalog.js';
 import { getAllPricing, savePricing, reload as reloadPricing } from './pricing.js';
 import { setRateLimitConfig, getRateLimitConfig, getRateLimitStats, resetRateLimits } from './rate-limiter.js';
 import { getBlocklist, saveBlocklist, reload as reloadBlocklist } from './blocklist.js';
-import { scanLocalProviders, getCachedLocalProviders } from './local-discovery.js';
-import { fetchProviderModels, getCachedProviderModels, clearProviderCache, warmProviderCache, listKnownProviders } from './provider-cache.js';
+import { scanLocalProviders, getCachedLocalProviders } from './providers/local-discovery.js';
+import { fetchProviderModels, getCachedProviderModels, clearProviderCache, warmProviderCache, listKnownProviders } from './providers/provider-cache.js';
 import {
   isAuthEnabled, verifyCredentials, createSession, getSession, destroySession,
   getCookie, buildSessionCookie, buildClearSessionCookie, getSessionTtlMs,
-} from './auth-sessions.js';
+} from './auth.js';
 import {
   getReasoningEffortConfig, setModelReasoningEffort, supportsReasoningEffort,
   getReasoningLabel, REASONING_EFFORT_PATTERNS, reload as reloadReasoningEffort,

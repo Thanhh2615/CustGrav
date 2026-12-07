@@ -6,8 +6,8 @@ import { OpencodeGoAdapter } from './adapters/opencode-go.js';
 import { NvidiaAdapter } from './adapters/nvidia.js';
 import { AnthropicAdapter } from './adapters/anthropic.js';
 import { GoogleAdapter } from './adapters/google.js';
-import { providerRegistry } from './provider-registry.js';
-import { BUILTIN_PROVIDERS, getProviderApiKey, getProviderDefinition } from './provider-catalog.js';
+import { providerRegistry } from './providers/provider-registry.js';
+import { BUILTIN_PROVIDERS, getProviderApiKey, getProviderDefinition } from './providers/provider-catalog.js';
 import type { OpenAIMessage } from './mapper.js';
 
 export type ProviderId = 'nvidia' | 'openrouter' | 'openai' | 'groq' | 'anthropic' | 'google' | 'zen' | 'opencode-go' |

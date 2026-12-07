@@ -1,11 +1,11 @@
 import { getEffortForModel } from './reasoning-effort.js';
 import { config } from './config.js';
-import { providerRegistry } from './provider-registry.js';
+import { providerRegistry } from './providers/provider-registry.js';
 import { logger } from './logger.js';
 import { Router } from './router.js';
 import { modelResolver } from './models.js';
 import { reload as reloadReasoningEffort } from './reasoning-effort.js';
-import { ANTIGRAVITY_CONTEXT } from './antigravity-context.js';
+import { ANTIGRAVITY_CONTEXT } from './context/antigravity-context.js';
 import { registerBuiltinPlugins } from './plugins/builtin-plugins.js';
 import { toolCapabilityRegistry, ToolCapabilityRegistry } from './tool-capabilities.js';
 import { normalizeToolCall } from './tool-normalizer.js';
