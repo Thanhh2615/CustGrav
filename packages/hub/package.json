@@ -16,7 +16,7 @@
     "typecheck": "tsc --noEmit",
     "start": "node dist/cli.js start --foreground",
     "setup": "node dist/cli.js setup",
-    "test": "node --import tsx test/run-gateway.ts"
+    "test": "node --import tsx test/run-hub.ts"
   },
   "dependencies": {
     "@custgrav/kernel": "*",
