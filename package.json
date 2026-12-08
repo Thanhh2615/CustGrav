@@ -4,12 +4,55 @@
   "version": "2.0.0",
   "description": "CustGrav — Custom AI model proxy, multi-provider gateway, and desktop/IDE manager for Antigravity",
   "homepage": "https://github.com/Thanhh2615/CustGrav",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Thanhh2615/CustGrav.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Thanhh2615/CustGrav/issues"
+  },
   "author": "Thanhh2615",
   "license": "Apache-2.0",
+  "keywords": [
+    "antigravity",
+    "ai-proxy",
+    "llm-gateway",
+    "openai",
+    "anthropic",
+    "gemini",
+    "mcp",
+    "cli",
+    "custgrav"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "main": "packages/runtime/dist/host/desktop-hook.js",
   "bin": {
     "custgrav": "packages/cli/bin.mjs"
   },
+  "files": [
+    "packages/cli/bin.mjs",
+    "packages/cli/package.json",
+    "packages/cli/commands/**/*.mjs",
+    "packages/cli/mcp/**/*.mjs",
+    "packages/cli/patcher/**/*.mjs",
+    "packages/runtime/dist/**/*.js",
+    "packages/runtime/dist/manifest.json",
+    "packages/hub/package.json",
+    "packages/hub/LICENSE*",
+    "packages/hub/dist/**/*.js",
+    "packages/hub/console/**/*",
+    "packages/hub/defaults/**/*",
+    "packages/hub/templates/**/*",
+    "LICENSE",
+    "NOTICE",
+    "THIRD_PARTY_LICENSES/**/*",
+    "README.md",
+    "README.vi.md",
+    "CHANGELOG.md"
+  ],
   "workspaces": [
     "packages/*"
   ],
@@ -47,7 +90,11 @@
     "ide:mcp": "node packages/cli/bin.mjs ide mcp",
     "proxy:start": "node packages/cli/bin.mjs proxy start",
     "proxy:stop": "node packages/cli/bin.mjs proxy stop",
+    "proxy:restart": "node packages/cli/bin.mjs proxy restart",
     "proxy:status": "node packages/cli/bin.mjs proxy status",
+    "up": "node packages/cli/bin.mjs up",
+    "apply": "node packages/cli/bin.mjs up",
+    "menu": "node packages/cli/bin.mjs menu",
     "models:cli": "node packages/cli/bin.mjs models",
     "telemetry:mcp": "node packages/cli/bin.mjs mcp telemetry",
     "model:mcp": "node packages/cli/bin.mjs mcp delegation",
@@ -55,15 +102,18 @@
     "patch:check": "node packages/cli/bin.mjs host --check",
     "patch:restore": "node packages/cli/bin.mjs host --restore",
     "test:integration": "node packages/cli/build/integration-smoke.mjs",
-    "runtime:build": "npm --workspace=@custgrav/runtime run build"
+    "runtime:build": "npm --workspace=@custgrav/runtime run build",
+    "prepublishOnly": "npm run build && npm run hub:build"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.1",
-    "chrome-devtools-mcp": "^1.12.0",
-    "electron-log": "^5.4.3"
+    "@electron/asar": "4.3.4",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "dotenv": "^17.4.2",
+    "electron-log": "^5.4.3",
+    "typescript": "^6.0.3",
+    "undici": "^7.30.1"
   },
   "devDependencies": {
-    "@electron/asar": "4.3.0",
     "@types/node": "^25.9.1",
     "@typescript-eslint/eslint-plugin": "^8.44.1",
     "@typescript-eslint/parser": "^8.44.1",
@@ -71,7 +121,6 @@
     "eslint-config-prettier": "^10.1.8",
     "jsdom": "^29.1.1",
     "prettier": "^3.6.2",
-    "typescript": "^6.0.3",
     "vitest": "^4.1.12"
   }
 }

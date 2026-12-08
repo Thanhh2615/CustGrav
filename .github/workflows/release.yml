@@ -1,0 +1,372 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run full verification and npm publish --dry-run without publishing or creating a GitHub Release'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: verify, publish npm, and create GitHub release
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Verify release tag matches package.json version
+        id: version
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+        run: |
+          node <<'EOF'
+          const fs = require('node:fs');
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          const pkgVersion = typeof pkg.version === 'string' ? pkg.version.trim() : '';
+          if (!pkgVersion) {
+            throw new Error('package.json is missing a valid version');
+          }
+          const expectedTag = `v${pkgVersion}`;
+          const isDryRun = process.env.DRY_RUN === 'true';
+          const isTagRef =
+            process.env.GITHUB_REF_TYPE === 'tag' &&
+            (process.env.GITHUB_REF || '').startsWith('refs/tags/v');
+          if (!isDryRun) {
+            if (!isTagRef) {
+              throw new Error(
+                `Non-dry-run publish (${process.env.GITHUB_EVENT_NAME}) requires a real v* tag ref matching "${expectedTag}" (got ref_type="${process.env.GITHUB_REF_TYPE}", ref="${process.env.GITHUB_REF}"). Run with dry_run=true on branches or dispatch from tag "${expectedTag}".`,
+              );
+            }
+            if (process.env.GITHUB_REF_NAME !== expectedTag) {
+              throw new Error(
+                `Tag "${process.env.GITHUB_REF_NAME}" does not match package.json version "${pkgVersion}" (expected "${expectedTag}")`,
+              );
+            }
+          } else if (process.env.GITHUB_REF_TYPE === 'tag' && process.env.GITHUB_REF_NAME !== expectedTag) {
+            throw new Error(
+              `Tag "${process.env.GITHUB_REF_NAME}" does not match package.json version "${pkgVersion}" (expected "${expectedTag}")`,
+            );
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `pkg_version=${pkgVersion}\nexpected_tag=${expectedTag}\n`);
+          console.log(`Release ref verified: version=${pkgVersion} ref=${process.env.GITHUB_REF} dry_run=${isDryRun}`);
+          EOF
+      - run: npm ci --ignore-scripts
+      - name: Production dependency audit
+        run: npm audit --omit=dev --audit-level=high
+      - run: npm run build
+      - run: npm run hub:build
+      - run: npm --workspace=@custgrav/kernel run typecheck
+      - run: npx tsc -p packages/kernel/tsconfig.cjs.json --noEmit
+      - run: npm --workspace=@custgrav/runtime run typecheck
+      - run: npm --workspace=@custgrav/hub run typecheck
+      - name: Syntax check CLI, console, and build scripts
+        run: |
+          node <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { execFileSync } = require('node:child_process');
+
+          function walk(dir) {
+            const out = [];
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) out.push(...walk(full));
+              else out.push(full);
+            }
+            return out.sort();
+          }
+
+          const targets = [
+            ...walk(path.join('packages', 'cli')).filter((p) => p.endsWith('.mjs')),
+            ...walk(path.join('packages', 'hub', 'console', 'js')).filter((p) => p.endsWith('.js')),
+            path.join('packages', 'kernel', 'build.mjs'),
+            'eslint.config.mjs',
+          ];
+          for (const file of targets) {
+            execFileSync(process.execPath, ['--check', file], { stdio: 'inherit' });
+          }
+          console.log(`PASS: node --check passed for ${targets.length} files.`);
+          EOF
+      - run: npm run lint
+      - run: npm run format:check
+      - name: Unit and fixture deployment tests
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: npm test
+      - name: Hub and web console tests
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: npm run hub:test
+      - name: Integration smoke test
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: npm run test:integration
+      - name: Verify runtime dist cleanliness, manifest SHA-256, and hub dist self-containment
+        run: |
+          git diff --exit-code -- packages/runtime/dist
+          untracked="$(git ls-files --others --exclude-standard -- packages/runtime/dist)"
+          if [ -n "$untracked" ]; then
+            echo "Untracked files found under packages/runtime/dist:"
+            echo "$untracked"
+            exit 1
+          fi
+          node <<'EOF'
+          const crypto = require('node:crypto');
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          function walk(dir, base = dir) {
+            const out = [];
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) out.push(...walk(full, base));
+              else out.push(path.relative(base, full).replace(/\\/g, '/'));
+            }
+            return out.sort();
+          }
+
+          const distRoot = path.join('packages', 'runtime', 'dist');
+          const manifest = JSON.parse(fs.readFileSync(path.join(distRoot, 'manifest.json'), 'utf8'));
+          const actualJs = walk(distRoot).filter((rel) => rel.endsWith('.js'));
+          const manifestPaths = manifest.files.map((e) => e.path).sort();
+          if (manifestPaths.length !== actualJs.length || manifestPaths.some((p, i) => p !== actualJs[i])) {
+            throw new Error('manifest.json file list mismatch');
+          }
+          for (const entry of manifest.files) {
+            const actual = crypto.createHash('sha256').update(fs.readFileSync(path.join(distRoot, entry.path))).digest('hex');
+            if (actual !== entry.sha256) throw new Error(`SHA-256 mismatch: ${entry.path}`);
+          }
+
+          const hubDist = path.join('packages', 'hub', 'dist');
+          if (!fs.existsSync(path.join(hubDist, 'kernel', 'index.js'))) {
+            throw new Error('Missing packages/hub/dist/kernel/index.js');
+          }
+          const badBare = /(?:\bfrom\s*|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)(['"])@custgrav\/kernel(?:\/[^'"\r\n]+)?\1/;
+          for (const rel of walk(hubDist)) {
+            if (!rel.endsWith('.js')) continue;
+            const buf = fs.readFileSync(path.join(hubDist, rel));
+            if (buf.includes(0x0d)) throw new Error(`CRLF byte found in ${hubDist}/${rel}`);
+            const m = buf.toString('utf8').match(badBare);
+            if (m) throw new Error(`Unrewritten @custgrav/kernel specifier (${m[0]}) in ${hubDist}/${rel}`);
+          }
+          console.log('PASS: release dist invariants verified.');
+          EOF
+      - name: Pack tarball, checksum, and run clean install smoke test
+        id: pack
+        run: |
+          out_dir="${RUNNER_TEMP}/custgrav-release"
+          rm -rf "$out_dir"
+          mkdir -p "$out_dir"
+          node <<'EOF'
+          const crypto = require('node:crypto');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { execFileSync } = require('node:child_process');
+
+          const outDir = path.join(process.env.RUNNER_TEMP, 'custgrav-release');
+          const packJson = execFileSync('npm', ['pack', '--json', '--pack-destination', outDir], { encoding: 'utf8' });
+          const [packed] = JSON.parse(packJson);
+          if (!packed?.filename) throw new Error('npm pack produced no filename');
+          const forbidden = packed.files
+            .map((f) => f.path)
+            .filter(
+              (p) =>
+                /(^|\/)(test|src)\//.test(p) ||
+                p.endsWith('.map') ||
+                p.endsWith('.d.ts') ||
+                p === 'brand/logo.png',
+            );
+          if (forbidden.length > 0) {
+            throw new Error(`Forbidden files in release tarball:\n${forbidden.join('\n')}`);
+          }
+
+          const tgzPath = path.join(outDir, packed.filename);
+          const digest = crypto.createHash('sha256').update(fs.readFileSync(tgzPath)).digest('hex');
+          fs.writeFileSync(path.join(outDir, 'SHA256SUMS.txt'), `${digest}  ${packed.filename}\n`, 'utf8');
+
+          const smokeDir = path.join(outDir, 'smoke');
+          fs.mkdirSync(smokeDir, { recursive: true });
+          execFileSync('npm', ['--prefix', smokeDir, 'install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', tgzPath], {
+            stdio: 'inherit',
+          });
+          const bin = path.join(smokeDir, 'node_modules', '.bin', 'custgrav');
+          for (const args of [['--version'], ['--help'], ['up', '--help'], ['host', '--help'], ['doctor', '--help'], ['hub', '--help']]) {
+            execFileSync(bin, args, { cwd: outDir, stdio: 'inherit' });
+          }
+          fs.rmSync(smokeDir, { recursive: true, force: true });
+
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `tgz_name=${packed.filename}\ntgz_path=${tgzPath}\nchecksum_path=${path.join(outDir, 'SHA256SUMS.txt')}\n`);
+          console.log(`PASS: ${packed.filename} sha256=${digest}`);
+          EOF
+      - name: Publish to npm
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TGZ_PATH: ${{ steps.pack.outputs.tgz_path }}
+          VERSION: ${{ steps.version.outputs.pkg_version }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            npm publish "$TGZ_PATH" --dry-run --access public
+            exit 0
+          fi
+          expected_tag="v${VERSION}"
+          if [ "$GITHUB_REF_TYPE" != "tag" ] || [ "$GITHUB_REF_NAME" != "$expected_tag" ] || [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "ERROR: Refusing non-dry-run npm publish outside matching tag ${expected_tag} (ref_type=${GITHUB_REF_TYPE}, ref=${GITHUB_REF})." >&2
+            exit 1
+          fi
+          publish_decision="$(node <<'EOF'
+          const crypto = require('node:crypto');
+          const fs = require('node:fs');
+          const { spawnSync } = require('node:child_process');
+
+          const version = (process.env.VERSION || '').trim();
+          const tgzPath = process.env.TGZ_PATH || '';
+          if (!version || !tgzPath || !fs.existsSync(tgzPath)) {
+            console.error('ERROR: Missing VERSION or built tarball path for integrity check.');
+            process.exit(1);
+          }
+          const localIntegrity = `sha512-${crypto.createHash('sha512').update(fs.readFileSync(tgzPath)).digest('base64')}`;
+          const spec = `custgrav@${version}`;
+          const res = spawnSync('npm', ['view', spec, 'dist.integrity', '--json', '--registry', 'https://registry.npmjs.org'], {
+            encoding: 'utf8',
+          });
+          if (res.error) {
+            console.error(`ERROR: Failed to invoke npm view for ${spec}: ${res.error.message}`);
+            process.exit(1);
+          }
+          const stdout = (res.stdout || '').trim();
+          const stderr = (res.stderr || '').trim();
+          if (res.status !== 0) {
+            let errCode = '';
+            try {
+              const parsedErr = JSON.parse(stdout);
+              errCode = parsedErr?.error?.code || '';
+            } catch {
+              /* fall back to stderr/stdout marker check */
+            }
+            if (errCode === 'E404' || /\bE404\b/.test(stderr) || /\bE404\b/.test(stdout)) {
+              process.stdout.write('publish');
+              process.exit(0);
+            }
+            console.error(`ERROR: npm view ${spec} dist.integrity failed (exit ${res.status}):\n${stderr || stdout}`);
+            process.exit(1);
+          }
+          if (!stdout) {
+            console.error(`ERROR: ${spec} returned status 0 from npm view without a dist.integrity digest.`);
+            process.exit(1);
+          }
+          let publishedIntegrity = '';
+          try {
+            const parsed = JSON.parse(stdout);
+            publishedIntegrity = typeof parsed === 'string' ? parsed.trim() : '';
+          } catch {
+            publishedIntegrity = stdout;
+          }
+          if (!publishedIntegrity) {
+            console.error(`ERROR: ${spec} exists on npm but returned an unexpected dist.integrity payload: ${stdout}`);
+            process.exit(1);
+          }
+          if (publishedIntegrity === localIntegrity) {
+            process.stdout.write('skip');
+            process.exit(0);
+          }
+          console.error(
+            `ERROR: ${spec} is already published on npm with a DIFFERENT SHA-512 integrity!\n  published: ${publishedIntegrity}\n  built tgz: ${localIntegrity}`,
+          );
+          process.exit(1);
+          EOF
+          )"
+          if [ "$publish_decision" = "skip" ]; then
+            echo "Already published with matching SHA-512; skipping npm publish"
+            exit 0
+          fi
+          if [ "$publish_decision" != "publish" ]; then
+            echo "ERROR: Unexpected publish decision: ${publish_decision}" >&2
+            exit 1
+          fi
+          if [ -n "$NPM_TOKEN" ]; then
+            npm_config_file="${RUNNER_TEMP}/.npmrc"
+            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$npm_config_file"
+            chmod 600 "$npm_config_file"
+            trap 'rm -f "$npm_config_file"' EXIT
+            NPM_CONFIG_USERCONFIG="$npm_config_file" npm publish "$TGZ_PATH" --provenance --access public
+          else
+            # Relies on npm OIDC Trusted Publishing configured for this repository/workflow (id-token: write).
+            npm publish "$TGZ_PATH" --provenance --access public
+          fi
+      - name: Extract release notes from CHANGELOG.md
+        if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          node <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const version = (process.env.TAG_NAME || '').replace(/^v/, '');
+          const changelog = fs.readFileSync('CHANGELOG.md', 'utf8').replace(/\r\n/g, '\n');
+          const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const headingRe = new RegExp(`^## \\[${escaped}\\][^\\n]*$`, 'm');
+          const match = headingRe.exec(changelog);
+          let notes = `Release ${process.env.TAG_NAME}.\n\nSee [CHANGELOG.md](CHANGELOG.md) for details.\n`;
+          if (match) {
+            const start = match.index + match[0].length;
+            const rest = changelog.slice(start);
+            const nextHeading = rest.search(/^## \[/m);
+            const section = (nextHeading === -1 ? rest : rest.slice(0, nextHeading)).trim();
+            if (section) notes = `${section}\n`;
+          }
+          fs.writeFileSync(path.join(process.env.RUNNER_TEMP, 'custgrav-release', 'notes.md'), notes, 'utf8');
+          EOF
+      - name: Create GitHub Release
+        if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+          TGZ_PATH: ${{ steps.pack.outputs.tgz_path }}
+          CHECKSUM_PATH: ${{ steps.pack.outputs.checksum_path }}
+        run: |
+          notes_file="${RUNNER_TEMP}/custgrav-release/notes.md"
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            echo "GitHub release ${TAG_NAME} already exists; uploading assets with --clobber."
+            gh release upload "$TAG_NAME" "$TGZ_PATH" "$CHECKSUM_PATH" --clobber
+          else
+            gh release create "$TAG_NAME" "$TGZ_PATH" "$CHECKSUM_PATH" \
+              --title "CustGrav ${TAG_NAME}" \
+              --notes-file "$notes_file" \
+              --verify-tag
+          fi

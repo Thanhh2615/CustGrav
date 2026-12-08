@@ -19,6 +19,7 @@ const DEFAULT_PRELOAD_DIR = path.join(REPO_ROOT, 'packages', 'runtime', 'src', '
 const DEFAULT_DIST_DIR = path.join(REPO_ROOT, 'packages', 'runtime', 'dist');
 const DEFAULT_OUTPUT_FILE = path.join(DEFAULT_DIST_DIR, 'overlay.js');
 const DEFAULT_ORPHAN_DIR = path.join(DEFAULT_DIST_DIR, 'overlay');
+const DEFAULT_BUILD_INFO_FILE = path.join(DEFAULT_DIST_DIR, 'build-info.js');
 const DEFAULT_MANIFEST_FILE = path.join(DEFAULT_DIST_DIR, 'manifest.json');
 const DEFAULT_TSCONFIG_PATH = path.join(REPO_ROOT, 'packages', 'runtime', 'tsconfig.overlay.json');
 
@@ -516,6 +517,53 @@ function runWatchDev() {
   });
 }
 
+export function emitBuildInfo(distDir = DEFAULT_DIST_DIR, repoRoot = REPO_ROOT) {
+  let version = '2.0.0';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+    if (typeof pkg?.version === 'string' && pkg.version.trim()) {
+      version = pkg.version.trim();
+    }
+  } catch {
+    /* keep fallback version */
+  }
+  const rawCommit = typeof process.env.CUSTGRAV_RELEASE_COMMIT === 'string' ? process.env.CUSTGRAV_RELEASE_COMMIT.trim() : '';
+  const commit = /^[a-f0-9]{7,40}$/i.test(rawCommit) ? rawCommit.slice(0, 7).toLowerCase() : '';
+  const rawBranch = typeof process.env.CUSTGRAV_RELEASE_BRANCH === 'string' ? process.env.CUSTGRAV_RELEASE_BRANCH.trim() : '';
+  const branch = rawBranch && rawBranch !== 'HEAD' ? rawBranch.slice(0, 120) : '';
+  const payload = normalizeLf(
+    [
+      "'use strict';",
+      "Object.defineProperty(exports, '__esModule', { value: true });",
+      `exports.BUILD_INFO = Object.freeze(${JSON.stringify({ version, commit, branch })});`,
+      '',
+    ].join('\n'),
+  );
+  const rootDir = path.resolve(distDir);
+  const targetFile = rootDir === path.resolve(DEFAULT_DIST_DIR) ? DEFAULT_BUILD_INFO_FILE : path.join(rootDir, 'build-info.js');
+  fs.mkdirSync(rootDir, { recursive: true });
+  try {
+    if (fs.existsSync(targetFile) && fs.readFileSync(targetFile, 'utf8') === payload) {
+      return targetFile;
+    }
+  } catch {
+    /* overwrite on read error */
+  }
+  const tempFile = `${targetFile}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tempFile, payload, 'utf8');
+    fs.renameSync(tempFile, targetFile);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile);
+    } catch {
+      /* ignore cleanup error */
+    }
+    throw err;
+  }
+  return targetFile;
+}
+
 export function emitDistManifest(distDir = DEFAULT_DIST_DIR) {
   const rootDir = path.resolve(distDir);
   const orphanDir = path.join(rootDir, 'overlay');
@@ -567,6 +615,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     });
   } else {
     emitPreloadBundle();
+    emitBuildInfo();
     emitDistManifest();
   }
 }

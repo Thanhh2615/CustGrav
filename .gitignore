@@ -1,6 +1,18 @@
 # Dependency directories
 node_modules/
 
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Package tarballs and build caches
+*.tgz
+*.tsbuildinfo
+
+# Local semantic indexing metadata
+.serena/
+
 # Logs
 *.log
 npm-debug.log*
