@@ -388,3 +388,340 @@ test('postValidatedWebhook enforces a hard total deadline even when upstream con
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('topbar Refresh invokes reloadAll once on dashboard and once alongside tab refresh on other tabs', async () => {
+  const { dom, w } = providerFixture();
+  try {
+    const refreshBtn = w.document.querySelector('.topbar-actions .btn');
+    assert.ok(refreshBtn, 'Refresh button exists in topbar');
+    assert.equal(refreshBtn.getAttribute('onclick'), null, 'Refresh button must not duplicate reloadAll via inline onclick');
+
+    let reloadCalls = 0;
+    let modelConfigCalls = 0;
+    w.reloadAll = () => { reloadCalls++; };
+    w.loadModelConfig = () => { modelConfigCalls++; };
+
+    refreshBtn.click();
+    assert.equal(reloadCalls, 1, 'Dashboard refresh must call reloadAll strictly once');
+
+    w.document.querySelector('.nav-item[data-tab="models"]').click();
+    reloadCalls = 0;
+    modelConfigCalls = 0;
+    refreshBtn.click();
+    assert.equal(modelConfigCalls, 1, 'Non-dashboard refresh must refresh active tab once');
+    assert.equal(reloadCalls, 1, 'Non-dashboard refresh must call reloadAll strictly once');
+  } finally { dom.window.close(); }
+});
+
+test('request and history detail/replay buttons handle single quotes and backslashes in r.id safely without inline onclick', async () => {
+  const { dom, w, calls } = providerFixture();
+  try {
+    const trickyId = "req'1\\b');window.__xss=1;//";
+    w.api = async (...args: unknown[]) => {
+      calls.push(args);
+      if (String(args[1]).startsWith('/api/requests/by-date')) {
+        return [{
+          id: trickyId,
+          timestamp: new Date().toISOString(),
+          provider: 'openai',
+          model: 'demo-model',
+          type: 'text',
+          content: 'hist',
+        }];
+      }
+      if (args[1] === '/api/replay') return { ok: true, text: 'Replayed tricky' };
+      return { ok: true };
+    };
+
+    const reqTable = w.document.getElementById('requestsContent');
+    reqTable.innerHTML = '<table><tbody>' + w.buildReqRows([{
+      id: trickyId,
+      timestamp: new Date().toISOString(),
+      type: 'text',
+      direction: 'outgoing',
+      model: 'demo-model',
+      content: 'hello',
+    }], 1) + '</tbody></table>';
+    const reqDetailBtn = reqTable.querySelector('button[data-tooltip="Details"]');
+    assert.ok(reqDetailBtn, 'Request detail button rendered');
+    assert.equal(reqDetailBtn.getAttribute('onclick'), null, 'Request detail button must not use inline onclick interpolation');
+    const reqSvg = reqDetailBtn.querySelector('svg');
+    reqSvg.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+    const reqDetailRow = w.document.getElementById('d-' + trickyId);
+    assert.ok(reqDetailRow, 'Detail row id d-<id> preserved');
+    assert.equal(reqDetailRow.style.display, 'table-row');
+    reqDetailBtn.click();
+    assert.equal(reqDetailRow.style.display, 'none');
+
+    w.document.getElementById('historyDate').value = '2026-12-08';
+    await w.loadRequestsByDate();
+
+    const histContent = w.document.getElementById('historyContent');
+    const histDetailBtn = histContent.querySelector('button[data-tooltip="Details"]');
+    const replayBtn = w.document.getElementById('replay-' + trickyId);
+    assert.ok(histDetailBtn, 'History detail button rendered');
+    assert.ok(replayBtn, 'History replay button with id replay-<id> preserved');
+    assert.equal(histDetailBtn.getAttribute('onclick'), null, 'History detail button must not use inline onclick interpolation');
+    assert.equal(replayBtn.getAttribute('onclick'), null, 'Replay button must not use inline onclick interpolation');
+
+    histDetailBtn.querySelector('svg').dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+    const histDetailRow = w.document.getElementById('hd-' + trickyId);
+    assert.ok(histDetailRow, 'History detail row id hd-<id> preserved');
+    assert.equal(histDetailRow.style.display, 'table-row');
+
+    assert.ok(w.document.getElementById('rmodel-' + trickyId), 'Replay model select id rmodel-<id> preserved');
+    replayBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const replayCall = calls.find((c) => c[0] === 'POST' && c[1] === '/api/replay');
+    assert.ok(replayCall, 'Replay API must be invoked by delegated click listener');
+    assert.equal(replayCall[2].requestId, trickyId);
+    assert.equal(replayCall[2].model, 'demo-model');
+    assert.equal(w.document.getElementById('rr-' + trickyId).textContent, 'Replayed tricky');
+    assert.equal(w.__xss, undefined);
+  } finally { dom.window.close(); }
+});
+
+test('adding and removing a custom model mapping persists via POST /api/models', async () => {
+  const { dom, w, calls, providers } = providerFixture();
+  try {
+    let persistedModels: { _routing_mode: string; _provider_models: Record<string, Record<string, string>> } = {
+      _routing_mode: 'priority-chain',
+      _provider_models: {},
+    };
+    const toasts: Array<{ msg: string; isError?: boolean }> = [];
+    w.toast = (msg: string, isError?: boolean) => { toasts.push({ msg, isError }); };
+    w.api = async (...args: unknown[]) => {
+      calls.push(args);
+      if (args[1] === '/api/providers') return { providers };
+      if (args[0] === 'GET' && args[1] === '/api/models') return JSON.parse(JSON.stringify(persistedModels));
+      if (args[0] === 'POST' && args[1] === '/api/models') {
+        persistedModels = JSON.parse(JSON.stringify(args[2]));
+        return { ok: true };
+      }
+      return { ok: true };
+    };
+
+    await w.loadModelConfig();
+    w.document.getElementById('customModelAlias').value = 'custom-alias';
+    const menu = w.document.getElementById('customModelResolved')._modelMenu;
+    const search = menu.querySelector('input');
+    search.value = 'openrouter/demo-model';
+    search.dispatchEvent(new w.Event('input'));
+    menu.querySelector('.rsel-manual').click();
+
+    await w.addCustomModelMapping();
+    const postCallsAfterAdd = calls.filter((c) => c[0] === 'POST' && c[1] === '/api/models');
+    assert.equal(postCallsAfterAdd.length, 1, 'addCustomModelMapping must persist via POST /api/models');
+    assert.equal(
+      JSON.stringify(persistedModels._provider_models['custom-alias']),
+      JSON.stringify({ openrouter: 'openrouter/demo-model' }),
+    );
+    assert.equal(toasts.at(-1)?.msg, 'Model config saved');
+
+    await w.loadModelConfig();
+    assert.match(w.document.getElementById('customModelMappingsList').textContent, /custom-alias/);
+
+    await w.removeCustomModelMapping('custom-alias');
+    const postCallsAfterRemove = calls.filter((c) => c[0] === 'POST' && c[1] === '/api/models');
+    assert.equal(postCallsAfterRemove.length, 2, 'removeCustomModelMapping must persist via POST /api/models');
+    assert.equal(persistedModels._provider_models['custom-alias'], undefined);
+  } finally { dom.window.close(); }
+});
+
+test('reasoning effort selectors match kernel VALID_REASONING_EFFORTS with medium selected by default', async () => {
+  const { dom, w } = providerFixture();
+  try {
+    const manualSelect = w.document.getElementById('reManualEffort');
+    assert.deepEqual(
+      Array.from(manualSelect.options as ArrayLike<{ value: string }>, (o) => o.value),
+      ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    );
+    assert.equal(manualSelect.value, 'medium');
+
+    w.api = async (_m: string, p: string) => {
+      if (p === '/api/reasoning-effort') {
+        return {
+          autoDetected: [{ model: 'openai/o3', label: 'o3' }],
+          config: { models: { 'openai/o3': 'xhigh', 'custom/r1': 'minimal' } },
+        };
+      }
+      return { ok: true };
+    };
+    await w.loadReasoningEffort();
+    const autoOpts = Array.from(
+      w.document.querySelectorAll('#reAutoList select option') as ArrayLike<{ value: string }>,
+      (o) => o.value,
+    );
+    const manualOpts = Array.from(
+      w.document.querySelectorAll('#reManualList select option') as ArrayLike<{ value: string }>,
+      (o) => o.value,
+    );
+    assert.deepEqual(autoOpts, ['default', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+    assert.deepEqual(manualOpts, ['default', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+  } finally { dom.window.close(); }
+});
+
+test('saveConfig preserves empty COMPACTION_MODEL and surfaces clearedApiKeys toast', async () => {
+  const { dom, w, calls } = providerFixture();
+  try {
+    const toasts: Array<{ msg: string; isError?: boolean }> = [];
+    w.toast = (msg: string, isError?: boolean) => { toasts.push({ msg, isError }); };
+    w.api = async (...args: unknown[]) => {
+      calls.push(args);
+      if (args[0] === 'POST' && args[1] === '/api/config') {
+        return { ok: true, clearedApiKeys: ['openai', 'nvidia'] };
+      }
+      return { ok: true };
+    };
+    w.document.getElementById('cfgCompactionModel').value = '   ';
+    await w.saveConfig();
+    const configCall = calls.find((c) => c[0] === 'POST' && c[1] === '/api/config');
+    assert.ok(configCall, 'POST /api/config should be called');
+    const saved = configCall[2] as { COMPACTION_MODEL?: string };
+    assert.equal(saved.COMPACTION_MODEL, '', 'clearing COMPACTION_MODEL must send empty string');
+    assert.match(toasts.at(-1)?.msg || '', /openai.*nvidia/);
+    assert.ok(!toasts.at(-1)?.isError);
+  } finally { dom.window.close(); }
+});
+
+test('api() extracts JSON error messages, redirects only on auth-gate 401, and testWebhook surfaces errors', async () => {
+  const dom = new JSDOM(html, { url: 'http://localhost/console?tab=config', runScripts: 'outside-only' });
+  const w = dom.window as unknown as {
+    eval: (code: string) => unknown;
+    navigateTo: (url: string) => void;
+    fetch: () => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>;
+    api: (method: string, path: string, body?: unknown) => Promise<unknown>;
+    testWebhook: () => Promise<void>;
+    document: Document;
+  };
+  try {
+    w.eval(consoleScript);
+    const redirects: string[] = [];
+    w.navigateTo = (url: string) => { redirects.push(url); };
+
+    // 400 JSON error -> extracts parsed.error
+    w.fetch = async () => ({ ok: false, status: 400, text: async () => JSON.stringify({ error: 'Invalid threshold' }) });
+    await assert.rejects(() => w.api('POST', '/api/config', {}), /Invalid threshold/);
+    assert.equal(redirects.length, 0);
+
+    // 401 password rotation error -> MUST NOT redirect
+    w.fetch = async () => ({ ok: false, status: 401, text: async () => JSON.stringify({ error: 'Current password is incorrect' }) });
+    await assert.rejects(() => w.api('POST', '/api/auth/configure', {}), /Current password is incorrect/);
+    assert.equal(redirects.length, 0, 'password rotation 401 must not trigger login redirect');
+
+    // 401 auth-gate unauthorized -> redirects to /login.html?next=...
+    w.fetch = async () => ({ ok: false, status: 401, text: async () => JSON.stringify({ error: 'unauthorized' }) });
+    await assert.rejects(() => w.api('GET', '/api/status'), /unauthorized/);
+    assert.deepEqual(redirects, ['/login.html?next=' + encodeURIComponent('/console?tab=config')]);
+
+    // testWebhook displays e.message on rejected api()
+    w.fetch = async () => ({ ok: false, status: 400, text: async () => JSON.stringify({ error: 'No FAILOVER_WEBHOOK_URL configured' }) });
+    await w.testWebhook();
+    assert.equal(w.document.getElementById('webhookTestResult').textContent, '✕ Failed: No FAILOVER_WEBHOOK_URL configured');
+  } finally { dom.window.close(); }
+});
+
+test('auth UI text, dead disableAuth removal, and topbar Logout button work cleanly', async () => {
+  const { dom, w, calls } = providerFixture();
+  try {
+    assert.equal(typeof w.disableAuth, 'undefined', 'dead disableAuth() must be removed');
+    const logoutBtn = w.document.getElementById('logoutBtn');
+    assert.ok(logoutBtn, 'Logout button exists in topbar');
+    assert.equal(logoutBtn.style.display, 'none', 'Logout button is hidden by default');
+
+    w.updateAuthStatus({ dashboardAuth: true });
+    assert.equal(w.document.getElementById('authUsername').placeholder, 'Username (required)');
+    assert.equal(logoutBtn.style.display, '');
+
+    w.updateAuthStatus({ dashboardAuth: false });
+    assert.equal(logoutBtn.style.display, 'none');
+
+    const redirects: string[] = [];
+    w.navigateTo = (url: string) => { redirects.push(url); };
+    w.updateAuthStatus({ dashboardAuth: true });
+    logoutBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.ok(calls.some((c) => c[0] === 'POST' && c[1] === '/api/auth/logout'));
+    assert.deepEqual(redirects, ['/login.html']);
+  } finally { dom.window.close(); }
+});
+
+test('config defaults, numeric ranges, and port restart hint match backend contract', async () => {
+  const { dom, w, reloadStatus } = providerFixture();
+  try {
+    assert.equal(w.document.getElementById('cfgRetries').getAttribute('placeholder'), '2');
+    assert.equal(w.document.getElementById('cfgCompactionThreshold').getAttribute('max'), '0.95');
+    assert.match(w.document.getElementById('sec-config').textContent, /changing ports requires a restart/i);
+
+    w.reloadAll = reloadStatus;
+    w.loadLocalProviders = w.updateAuthStatus = w.updateProviderSettings = () => {};
+
+    // retries: 0 and backoffMs: 0 must be preserved (not coerced to defaults)
+    w.api = async () => ({
+      stats: { totalRequests: 0, totalTokens: 0, totalToolCalls: 0, errors: 0 },
+      env: {}, providerPriority: [], providers: [],
+      retries: 0, backoffMs: 0, contextStripMode: undefined,
+    });
+    await w.reloadAll();
+    assert.equal(w.document.getElementById('cfgRetries').value, '0');
+    assert.equal(w.document.getElementById('cfgBackoffMs').value, '0');
+    assert.equal(w.document.getElementById('cfgContextStripMode').value, 'passthrough');
+
+    // undefined retries/backoffMs fall back to 2 and 1000
+    w.api = async () => ({
+      stats: { totalRequests: 0, totalTokens: 0, totalToolCalls: 0, errors: 0 },
+      env: {}, providerPriority: [], providers: [],
+    });
+    await w.reloadAll();
+    assert.equal(w.document.getElementById('cfgRetries').value, '2');
+    assert.equal(w.document.getElementById('cfgBackoffMs').value, '1000');
+  } finally { dom.window.close(); }
+});
+
+test('sessions compare checkboxes enforce max 2 visually and compare table columns match 4-column headers', async () => {
+  const { dom, w } = providerFixture();
+  try {
+    const sessFiles = ['s1.jsonl', 's2.jsonl', 's3.jsonl'];
+    w.api = async (_m: string, p: string) => {
+      if (p === '/api/sessions') return [{ date: '2026-12-08', count: 3 }];
+      if (p.startsWith('/api/sessions?date=')) {
+        return sessFiles.map((file) => ({ file, requestCount: 1, models: ['demo'], duration: '1s' }));
+      }
+      if (p.startsWith('/api/sessions/requests')) {
+        return [{ timestamp: Date.now(), model: 'demo', prompt_tokens: 10, output_tokens: 5, cost: 0.001 }];
+      }
+      return { ok: true };
+    };
+
+    await w.loadSessions();
+    const boxes = Array.from(
+      w.document.querySelectorAll('#sessionsContent input[type=checkbox]'),
+    ) as Array<{ checked: boolean; dataset: { sessFile?: string } }>;
+    assert.equal(boxes.length, 3);
+    assert.deepEqual(boxes.map((b) => b.dataset.sessFile), sessFiles);
+
+    boxes[0].checked = true;
+    w.toggleSessCompare(sessFiles[0]);
+    boxes[1].checked = true;
+    w.toggleSessCompare(sessFiles[1]);
+    boxes[2].checked = true;
+    w.toggleSessCompare(sessFiles[2]);
+    assert.equal(boxes[0].checked, true);
+    assert.equal(boxes[1].checked, true);
+    assert.equal(boxes[2].checked, false, '3rd checkbox must be unchecked immediately on max-2 rejection');
+
+    await w.sessCompare();
+    const panel = w.document.getElementById('comparePanel');
+    assert.ok(panel, 'comparePanel rendered');
+    const headerCount = panel.querySelectorAll('thead tr th').length;
+    assert.equal(headerCount, 9);
+    const bodyRows = Array.from(panel.querySelectorAll('tbody tr')) as Element[];
+    assert.equal(bodyRows.length, 2);
+    const titleCells = Array.from(bodyRows[0].children) as Element[];
+    assert.equal(titleCells[0].getAttribute('colspan'), '4');
+    assert.equal(titleCells[2].getAttribute('colspan'), '4');
+    assert.equal(bodyRows[1].querySelectorAll('th').length, 0, 'data rows must not contain stray th Time cells');
+    assert.equal(bodyRows[1].querySelectorAll('td').length, 9, 'data rows must match 9 header columns');
+  } finally { dom.window.close(); }
+});

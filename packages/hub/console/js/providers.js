@@ -63,7 +63,7 @@ function renderReasoningEffort() {
   const manualList = document.getElementById('reManualList');
   if (!autoList || !manualList) return;
 
-  const EFFORT_OPTIONS = ['default','low','medium','high','max'];
+  const EFFORT_OPTIONS = ['default','none','minimal','low','medium','high','xhigh','max'];
   const allConfigured = _reData.config?.models || {};
 
   // Auto-detected

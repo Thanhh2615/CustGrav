@@ -22,6 +22,8 @@ async function loadCertInfo() {
 // Also update auth status from /api/status
 // This is called from reloadAll() which already fetches status
 function updateAuthStatus(s) {
+  const logoutBtn = document.getElementById('logoutBtn');
+  if (logoutBtn) logoutBtn.style.display = s.dashboardAuth ? '' : 'none';
   const dot = document.getElementById('authStatusDot');
   const text = document.getElementById('authStatusText');
   const warn = document.getElementById('authWarning');
@@ -32,7 +34,7 @@ function updateAuthStatus(s) {
     text.textContent = 'Basic auth is enabled';
     text.style.color = 'var(--green)';
     if (warn) warn.style.display = 'none';
-    if (uname) uname.placeholder = 'Update username (leave empty to keep current)';
+    if (uname) uname.placeholder = 'Username (required)';
   } else {
     dot.style.background = 'var(--text3)';
     text.textContent = 'Auth not configured — dashboard is publicly accessible';
@@ -67,18 +69,6 @@ async function saveAuth() {
     } else toast('Save failed: ' + (r.error || 'unknown'), true);
   } catch (e) { toast('Save failed: ' + e.message, true); }
   btn.disabled = false; btn.textContent = 'Save';
-}
-
-async function disableAuth() {
-  if (!confirm('Remove dashboard authentication? The dashboard will become publicly accessible.')) return;
-  const btn = document.getElementById('authDisableBtn');
-  if (btn) { btn.disabled = true; btn.textContent = 'Disabling...'; }
-  try {
-    const r = await api('POST', '/api/auth/disable');
-    if (r.ok) { toast('Auth disabled'); reloadAll(); }
-    else toast('Failed to disable auth: ' + (r.error || 'unknown'), true);
-  } catch (e) { toast('Failed to disable auth: ' + e.message, true); }
-  if (btn) { btn.disabled = false; btn.textContent = 'Disable Auth'; }
 }
 
 // ---- Webhook ----
@@ -122,7 +112,7 @@ async function testWebhook() {
     const r = await api('POST', '/api/webhook-test');
     if (r.ok) { result.textContent = '✓ Sent (status '+r.status+')'; result.style.color = 'var(--green)'; }
     else { result.textContent = '✕ Failed: '+(r.error||r.status); result.style.color = 'var(--red)'; }
-  } catch (e) { result.textContent = '✕ Error'; result.style.color = 'var(--red)'; }
+  } catch (e) { result.textContent = '✕ Failed: ' + (e.message || 'Error'); result.style.color = 'var(--red)'; }
   btn.disabled = false; btn.textContent = 'Test Webhook';
   setTimeout(() => { result.textContent = ''; }, 5000);
 }
@@ -849,7 +839,7 @@ async function saveModelConfig() {
   _modelConfig._default_model = dm;
   try {
     var r = await api('POST', '/api/models', _modelConfig);
-    if (r.ok) { toast('Model config saved'); loadModelConfig(); }
+    if (r.ok) { toast('Model config saved'); await loadModelConfig(); }
     else toast('Save failed: ' + (r.error || 'unknown'), true);
   } catch (e) { toast('Save failed: ' + e.message, true); }
 }
@@ -892,6 +882,7 @@ function addCustomModelMapping() {
   var modelText = hi ? hi.value : '';
   if (!alias) { toast('Model name is required', true); return; }
   if (!modelText) { toast('Select a model', true); return; }
+  if (!_modelConfig) { toast('No config loaded', true); return; }
   var pm = _modelConfig._provider_models || {};
   if (!pm[alias]) pm[alias] = {};
   pm[alias][provider] = modelText;
@@ -899,15 +890,18 @@ function addCustomModelMapping() {
   document.getElementById('customModelAlias').value = '';
   renderCustomModelMappings();
   renderModelCards();
+  if (typeof saveModelConfig === 'function') return saveModelConfig();
   toast('Mapped "' + alias + '" to ' + provider + '/' + modelText);
 }
 
 function removeCustomModelMapping(alias) {
+  if (!_modelConfig) { toast('No config loaded', true); return; }
   const pm = _modelConfig._provider_models || {};
   delete pm[alias];
   _modelConfig._provider_models = pm;
   renderCustomModelMappings();
   renderModelCards();
+  if (typeof saveModelConfig === 'function') return saveModelConfig();
 }
 
 function renderCustomModelMappings() {

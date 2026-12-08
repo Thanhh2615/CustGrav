@@ -134,7 +134,7 @@ async function loadSessions() {
         html += `<div style="border-bottom:1px solid var(--border2);${sessions.indexOf(s)===sessions.length-1?'border-bottom:none':''}">
           <div style="display:flex;align-items:center;gap:10px;padding:10px 14px;cursor:pointer;transition:background 0.15s" onclick="toggleSessDetail(${attrArg(s.file)})" onmouseenter="this.style.background='var(--surface2)'" onmouseleave="this.style.background=''">
             <label style="display:flex;align-items:center;cursor:pointer;position:relative" onclick="event.stopPropagation()">
-              <input type="checkbox" ${checked} onchange="toggleSessCompare(${attrArg(s.file)})" style="accent-color:var(--accent);width:15px;height:15px;cursor:pointer">
+              <input type="checkbox" data-sess-file="${esc(s.file)}" ${checked} onchange="toggleSessCompare(${attrArg(s.file)})" style="accent-color:var(--accent);width:15px;height:15px;cursor:pointer">
             </label>
             <span style="min-width:12px;color:var(--text3);font-size:11px;transition:transform 0.2s" id="sessArrow-${esc(s.file)}">▶</span>
             <div style="flex:1;min-width:0">
@@ -190,13 +190,12 @@ async function toggleSessDetail(file) {
 function toggleSessCompare(file) {
   if (_sessCompare.has(file)) _sessCompare.delete(file);
   else if (_sessCompare.size < 2) _sessCompare.add(file);
-  else { toast('Select at most 2 sessions to compare'); return; }
+  else toast('Select at most 2 sessions to compare');
   updateSessButtons();
-  // Update checkbox visual
+  // Update checkbox visual (including reverting a 3rd checked box)
   document.querySelectorAll('#sessionsContent input[type=checkbox]').forEach(cb => {
-    const onchange = cb.getAttribute('onchange') || '';
-    const match = onchange.match(/'([^']+)'/);
-    if (match) cb.checked = _sessCompare.has(match[1]);
+    const sessFile = cb.dataset.sessFile;
+    if (sessFile !== undefined) cb.checked = _sessCompare.has(sessFile);
   });
 }
 
@@ -222,16 +221,15 @@ async function sessCompare() {
     const maxLen = Math.max(aReqs.length, bReqs.length);
     const fmtDur = ms => ms ? (ms >= 60000 ? Math.floor(ms/60000)+'m '+Math.floor((ms%60000)/1000)+'s' : Math.floor(ms/1000)+'.'+(ms%1000)+'s') : '—';
     const fmtDate = ts => ts ? new Date(ts).toLocaleString() : '—';
-    const colH = '<th style="text-align:left;padding:4px 8px;border-bottom:1px solid var(--border2);font-size:10px;text-transform:uppercase;color:var(--text3)">';
     const colD = '<td style="padding:3px 8px;border-bottom:1px solid var(--border2);font-size:11px">';
     const rows = [];
     for (let i = 0; i < maxLen; i++) {
       const ar = aReqs[i] || {};
       const br = bReqs[i] || {};
       if (i === 0) {
-        rows.push(`<tr style="background:var(--surface2)"><td colspan="5" style="padding:6px 8px;font-size:11px;font-weight:600;border-bottom:2px solid var(--accent);text-align:center">${esc(ids[0])}</td><td style="padding:6px 8px;border-bottom:2px solid var(--border2)"></td><td colspan="5" style="padding:6px 8px;font-size:11px;font-weight:600;border-bottom:2px solid var(--accent2);text-align:center">${esc(ids[1])}</td></tr>`);
+        rows.push(`<tr style="background:var(--surface2)"><td colspan="4" style="padding:6px 8px;font-size:11px;font-weight:600;border-bottom:2px solid var(--accent);text-align:center">${esc(ids[0])}</td><td style="padding:6px 8px;border-bottom:2px solid var(--border2)"></td><td colspan="4" style="padding:6px 8px;font-size:11px;font-weight:600;border-bottom:2px solid var(--accent2);text-align:center">${esc(ids[1])}</td></tr>`);
       }
-      rows.push(`<tr>${colH}Time</th>${colD}${fmtDate(ar.timestamp)}</td>${colD}${esc(ar.model||'—')}</td>${colD}${((ar.prompt_tokens||0)+(ar.output_tokens||0)).toLocaleString()}</td>${colD}${ar.cost ? '$'+Number(ar.cost).toFixed(6) : '—'}</td><td style="padding:3px 8px;border-bottom:1px solid var(--border2);text-align:center;color:var(--text3);font-size:16px">⇄</td>${colH}Time</th>${colD}${fmtDate(br.timestamp)}</td>${colD}${esc(br.model||'—')}</td>${colD}${((br.prompt_tokens||0)+(br.output_tokens||0)).toLocaleString()}</td>${colD}${br.cost ? '$'+Number(br.cost).toFixed(6) : '—'}</td></tr>`);
+      rows.push(`<tr>${colD}${fmtDate(ar.timestamp)}</td>${colD}${esc(ar.model||'—')}</td>${colD}${((ar.prompt_tokens||0)+(ar.output_tokens||0)).toLocaleString()}</td>${colD}${ar.cost ? '$'+Number(ar.cost).toFixed(6) : '—'}</td><td style="padding:3px 8px;border-bottom:1px solid var(--border2);text-align:center;color:var(--text3);font-size:16px">⇄</td>${colD}${fmtDate(br.timestamp)}</td>${colD}${esc(br.model||'—')}</td>${colD}${((br.prompt_tokens||0)+(br.output_tokens||0)).toLocaleString()}</td>${colD}${br.cost ? '$'+Number(br.cost).toFixed(6) : '—'}</td></tr>`);
     }
     if (maxLen === 0) {
       document.getElementById('toast').textContent = 'No requests found for either session'; document.getElementById('toast').style.display = 'block'; setTimeout(() => document.getElementById('toast').style.display = 'none', 3000);

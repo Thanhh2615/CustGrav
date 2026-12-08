@@ -771,6 +771,13 @@ export function createDashboardHandler(
                 models._compaction_enabled = nextUpdates.COMPACTION_ENABLED === 'true';
                 writeModels(models);
               }
+              if (typeof nextUpdates.COMPACTION_MODEL === 'string') {
+                const models = readModels();
+                const trimmed = nextUpdates.COMPACTION_MODEL.trim();
+                if (trimmed) models._compaction_model = trimmed;
+                else delete models._compaction_model;
+                writeModels(models);
+              }
               if (typeof nextUpdates.PROVIDER_PRIORITY === 'string' && nextUpdates.PROVIDER_PRIORITY) {
                 const models = readModels();
                 models._global_provider_priority = nextUpdates.PROVIDER_PRIORITY.split(',').map((s: string) =>

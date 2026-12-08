@@ -63,3 +63,23 @@ test('compaction effort accepts explicit levels and rejects invalid settings bef
     assert.equal(fs.readFileSync(filename, 'utf8'), before);
   }
 });
+
+test('compaction threshold and tail turns validate numeric bounds and allow empty clearing', () => {
+  writeSettings({ COMPACTION_THRESHOLD: '0.85', COMPACTION_TAIL_TURNS: '3' });
+  assert.equal(readSettings().COMPACTION_THRESHOLD, '0.85');
+  assert.equal(readSettings().COMPACTION_TAIL_TURNS, '3');
+
+  writeSettings({ COMPACTION_THRESHOLD: '', COMPACTION_TAIL_TURNS: '' });
+  assert.equal(readSettings().COMPACTION_THRESHOLD, '');
+  assert.equal(readSettings().COMPACTION_TAIL_TURNS, '');
+
+  const before = fs.readFileSync(filename, 'utf8');
+  for (const badThreshold of ['0', '1', '1.0', '-0.2', '1.5', 'abc']) {
+    assert.throws(() => writeSettings({ COMPACTION_THRESHOLD: badThreshold }), /COMPACTION_THRESHOLD/);
+    assert.equal(fs.readFileSync(filename, 'utf8'), before);
+  }
+  for (const badTurns of ['0', '-1', '1.5', 'abc']) {
+    assert.throws(() => writeSettings({ COMPACTION_TAIL_TURNS: badTurns }), /COMPACTION_TAIL_TURNS/);
+    assert.equal(fs.readFileSync(filename, 'utf8'), before);
+  }
+});

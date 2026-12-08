@@ -37,10 +37,24 @@ function refreshTab(tab) {
 }
 
 // Refresh button
-document.querySelector('.topbar-actions .btn').addEventListener('click', () => {
+(document.getElementById('refreshBtn') || document.querySelector('.topbar-actions .btn'))?.addEventListener('click', () => {
   const active = document.querySelector('.nav-item.active');
-  if (active) refreshTab(active.dataset.tab);
-  reloadAll();
+  const tab = active?.dataset?.tab;
+  if (tab) refreshTab(tab);
+  if (tab !== 'dashboard') reloadAll();
+});
+
+function navigateTo(url) {
+  window.location.assign(url);
+}
+
+async function logout() {
+  try { await api('POST', '/api/auth/logout'); } catch {}
+  navigateTo('/login.html');
+}
+
+document.getElementById('logoutBtn')?.addEventListener('click', () => {
+  void logout();
 });
 
 function toast(msg, isError) {
@@ -56,7 +70,19 @@ async function api(method, path, body) {
   const opts = { method, headers: {} };
   if (body) { opts.headers['content-type'] = 'application/json'; opts.body = JSON.stringify(body); }
   const res = await fetch(API + path, opts);
-  if (!res.ok) throw new Error(await res.text());
+  if (!res.ok) {
+    const text = await res.text();
+    let parsed = null;
+    try { parsed = text ? JSON.parse(text) : null; } catch {}
+    const msg = (typeof parsed?.error === 'string' && parsed.error.trim())
+      ? parsed.error.trim()
+      : (text.trim() || `HTTP ${res.status}`);
+    if (res.status === 401 && parsed?.error === 'unauthorized' && window.location.pathname !== '/login.html') {
+      const next = encodeURIComponent((window.location.pathname || '/') + (window.location.search || ''));
+      navigateTo('/login.html?next=' + next);
+    }
+    throw new Error(msg);
+  }
   return res.json();
 }
 
@@ -89,8 +115,8 @@ async function reloadAll() {
     document.getElementById('cfgProxyPort').value = s.proxyPort;
     document.getElementById('cfgApiPort').value = s.apiPort;
     document.getElementById('cfgLogLevel').value = s.logLevel;
-    document.getElementById('cfgRetries').value = s.retries||10;
-    document.getElementById('cfgBackoffMs').value = s.backoffMs||1000;
+    document.getElementById('cfgRetries').value = s.retries ?? 2;
+    document.getElementById('cfgBackoffMs').value = s.backoffMs ?? 1000;
     document.getElementById('cfgRateGlobal').value = s.rateLimitGlobal ?? 60;
     document.getElementById('cfgRateProvider').value = s.rateLimitProvider ?? 30;
     document.getElementById('cfgRateWindow').value = s.rateLimitWindow ?? 60000;
@@ -102,7 +128,7 @@ async function reloadAll() {
     if (whDisplay) { whDisplay.textContent = whUrl || 'Not configured'; whDisplay.style.color = whUrl ? 'var(--text)' : 'var(--text3)'; }
     // Context strip mode
     const csmEl = document.getElementById('cfgContextStripMode');
-    if (csmEl) csmEl.value = s.contextStripMode || 'strip';
+    if (csmEl) csmEl.value = s.contextStripMode || 'passthrough';
     // Compaction settings
     const ceEl = document.getElementById('cfgCompactionEnabled');
     if (ceEl) ceEl.value = s.compactionEnabled ? 'true' : 'false';
@@ -157,7 +183,7 @@ function buildReqRows(list, page) {
       <td style="font-size:12px;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.resolved_model||r.model)}">${esc(r.model||'—')}</td>
       <td style="font-size:12px;color:var(--text2)">${tc||'—'}</td>
       <td><span class="td-wrap">${r.content ? esc(r.content.slice(0,90)) : (toolStr||'—')}</span></td>
-      <td><button class="btn btn-icon btn-ghost" onclick="toggleDetail('${rid}')" data-tooltip="Details">
+      <td><button class="btn btn-icon btn-ghost" type="button" data-action="toggle-detail" data-req-id="${rid}" data-tooltip="Details">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 16 12 12 12 8"/></svg>
       </button></td></tr>
       <tr id="d-${rid}"${open}><td colspan="6"><div class="req-detail-inner">
@@ -176,5 +202,18 @@ function toggleDetail(id) {
   const el = document.getElementById('d-'+id);
   if (!el) return;
   if (openDetails.has(id)) { openDetails.delete(id); el.style.display = 'none'; }
-  else { openDetails.add(id); el.style.display = 'table-row'; el.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
+  else { openDetails.add(id); el.style.display = 'table-row'; el.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' }); }
 }
+
+/** Delegate clicks on buttons carrying data-action and data-req-id safely without inline JS interpolation. */
+function bindReqClickAction(action, handler) {
+  document.addEventListener('click', (e) => {
+    const el = e.target?.closest ? e.target : e.target?.parentElement;
+    const btn = el?.closest?.(`[data-action="${action}"][data-req-id]`);
+    if (!btn) return;
+    const reqId = btn.getAttribute('data-req-id');
+    if (reqId !== null) handler(reqId);
+  });
+}
+
+bindReqClickAction('toggle-detail', (id) => toggleDetail(id));

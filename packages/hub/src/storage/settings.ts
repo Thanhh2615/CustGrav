@@ -66,6 +66,28 @@ export function writeSettings(updates: Record<string, unknown>): WriteSettingsRe
         throw new SettingsValidationError('Invalid compaction reasoning effort');
       }
     }
+    if (key === 'COMPACTION_THRESHOLD') {
+      const trimmed = value.trim();
+      if (trimmed) {
+        const n = Number(trimmed);
+        if (!Number.isFinite(n) || n <= 0 || n >= 1) {
+          throw new SettingsValidationError('COMPACTION_THRESHOLD must be a number between 0 and 1 (exclusive)');
+        }
+      }
+      current[key] = trimmed;
+      continue;
+    }
+    if (key === 'COMPACTION_TAIL_TURNS') {
+      const trimmed = value.trim();
+      if (trimmed) {
+        const n = Number(trimmed);
+        if (!Number.isInteger(n) || n < 1) {
+          throw new SettingsValidationError('COMPACTION_TAIL_TURNS must be a positive integer (>= 1)');
+        }
+      }
+      current[key] = trimmed;
+      continue;
+    }
     if (key.endsWith('_BASE_URL')) {
       const trimmed = value.trim();
       if (trimmed) {

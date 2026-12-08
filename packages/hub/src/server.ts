@@ -43,13 +43,29 @@ export function waitForStreamDrain(
   });
 }
 
-function json(res: http.ServerResponse, status: number, value: unknown): void {
+const SECURITY_HEADERS: Record<string, string> = {
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+  'x-frame-options': 'DENY',
+};
+
+function matchesIfNoneMatch(header: string | string[] | undefined, etag: string): boolean {
+  if (!header) return false;
+  const raw = Array.isArray(header) ? header.join(',') : header;
+  for (const part of raw.split(',')) {
+    const token = part.trim();
+    if (!token) continue;
+    if (token === '*' || token.replace(/^W\//, '') === etag) return true;
+  }
+  return false;
+}
+
+function json(res: http.ServerResponse, status: number, value: unknown, extraHeaders?: Record<string, string>): void {
   res.writeHead(status, {
     'content-type': 'application/json',
-    'cache-control': 'no-store',
-    'x-content-type-options': 'nosniff',
-    'referrer-policy': 'no-referrer',
-    'x-frame-options': 'DENY',
+    ...SECURITY_HEADERS,
+    ...extraHeaders,
   });
   res.end(JSON.stringify(value));
 }
@@ -486,7 +502,15 @@ export async function startGateway(): Promise<GatewayInstance> {
         return;
       }
       if (req.method === 'GET' && (url.pathname === '/models' || url.pathname === '/v1beta/models')) {
-        json(res, 200, listGatewayModels(`http://${req.headers.host}`));
+        const body = JSON.stringify(listGatewayModels(`http://${req.headers.host}`));
+        const etag = `"${createHash('sha256').update(body, 'utf8').digest('hex')}"`;
+        if (matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
+          res.writeHead(304, { etag, ...SECURITY_HEADERS });
+          res.end();
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json', etag, ...SECURITY_HEADERS });
+        res.end(body);
         return;
       }
       const match = /^\/v1(?:beta)?\/models\/(.+):(streamGenerateContent|generateContent)$/.exec(url.pathname);

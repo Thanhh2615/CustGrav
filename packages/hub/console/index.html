@@ -89,9 +89,12 @@
       </div>
     </div>
     <div class="topbar-actions">
-      <button class="btn btn-ghost btn-sm" onclick="reloadAll()">
+      <button id="refreshBtn" class="btn btn-ghost btn-sm" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:13px"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
         Refresh
+      </button>
+      <button id="logoutBtn" class="btn btn-ghost btn-sm" type="button" style="display:none">
+        Logout
       </button>
     </div>
   </header>
@@ -276,7 +279,7 @@
         <div class="form-row">
           <div class="form-group">
             <label>Max Retries</label>
-            <input type="number" id="cfgRetries" placeholder="10" min="0" max="50">
+            <input type="number" id="cfgRetries" placeholder="2" min="0" max="50">
             <div class="hint">Retry attempts per provider before failover (0 = no retry)</div>
           </div>
           <div class="form-group">
@@ -333,7 +336,7 @@
           </div>
           <div class="form-group">
             <label>Threshold</label>
-            <input type="number" id="cfgCompactionThreshold" placeholder="0.8" min="0.1" max="1.0" step="0.05">
+            <input type="number" id="cfgCompactionThreshold" placeholder="0.8" min="0.1" max="0.95" step="0.05">
             <div class="hint">Trigger compaction at this % of context window (0.8 = 80%)</div>
           </div>
           <div class="form-group">
@@ -457,7 +460,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
           Save Changes
         </button>
-        <span style="font-size:12px;color:var(--text3);align-self:center">Changes saved to <code style="background:var(--surface2);padding:2px 6px;border-radius:4px;font-size:11px">.env</code> — hot-reloaded immediately</span>
+        <span style="font-size:12px;color:var(--text3);align-self:center">Changes saved to <code style="background:var(--surface2);padding:2px 6px;border-radius:4px;font-size:11px">.env</code> — hot-reloaded immediately (changing ports requires a restart)</span>
       </div>
     </section>
 
@@ -839,9 +842,12 @@
           <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
             <input id="reManualModel" placeholder="model name, e.g. deepseek/deepseek-r1" style="flex:1;max-width:320px;padding:7px 10px;border-radius:6px;border:1px solid var(--border2);background:#111115;color:var(--text);font-size:12px;font-family:var(--mono);outline:none">
             <select id="reManualEffort" style="padding:7px 10px;border-radius:6px;border:1px solid var(--border2);background:#111115;color:var(--text);font-size:12px;outline:none">
+              <option value="none">none</option>
+              <option value="minimal">minimal</option>
               <option value="low">low</option>
               <option value="medium" selected>medium</option>
               <option value="high">high</option>
+              <option value="xhigh">xhigh</option>
               <option value="max">max</option>
             </select>
             <button class="btn btn-sm btn-primary" onclick="reAddManual()">Add</button>

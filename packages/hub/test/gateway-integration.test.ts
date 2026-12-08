@@ -704,3 +704,80 @@ test('hub forwards thoughtSignature and redactedThinking across streaming and no
     router.execute = originalExecute;
   }
 });
+
+test('POST /api/config syncs COMPACTION_MODEL into models._compaction_model and deletes it when cleared', async () => {
+  try {
+    assert.equal((await api('/api/config', { COMPACTION_MODEL: '  demo-summary  ' })).status, 200);
+    const setModels = (await (await api('/api/models')).json()) as { _compaction_model?: string };
+    assert.equal(setModels._compaction_model, 'demo-summary');
+
+    assert.equal((await api('/api/config', { COMPACTION_MODEL: '' })).status, 200);
+    const clearedModels = (await (await api('/api/models')).json()) as { _compaction_model?: string };
+    assert.equal(clearedModels._compaction_model, undefined);
+  } finally {
+    await api('/api/config', { COMPACTION_MODEL: '' });
+    await api('/api/models', setup);
+  }
+});
+
+test('GET /models returns deterministic ETag, 304 on matching If-None-Match, rejects unauthenticated conditional requests with 401, and updates ETag when models change', async () => {
+  try {
+    const unauthConditional = await fetch(generation + '/models', {
+      headers: { 'If-None-Match': '*' },
+    });
+    assert.equal(unauthConditional.status, 401);
+
+    const first = await fetch(generation + '/models', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(first.status, 200);
+    const etag = first.headers.get('etag');
+    assert.ok(etag);
+    assert.match(etag, /^"[0-9a-f]{64}"$/);
+    assert.equal(first.headers.get('cache-control'), 'no-store');
+    assert.equal(first.headers.get('x-content-type-options'), 'nosniff');
+
+    const firstBeta = await fetch(generation + '/v1beta/models', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(firstBeta.status, 200);
+    assert.equal(firstBeta.headers.get('etag'), etag);
+
+    for (const inm of [etag, `W/${etag}`, `"other", ${etag}`]) {
+      const notMod = await fetch(generation + '/models', {
+        headers: { Authorization: `Bearer ${token}`, 'If-None-Match': inm },
+      });
+      assert.equal(notMod.status, 304);
+      assert.equal(notMod.headers.get('etag'), etag);
+      assert.equal(notMod.headers.get('cache-control'), 'no-store');
+      assert.equal(notMod.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(await notMod.text(), '');
+    }
+
+    assert.equal(
+      (
+        await api('/api/models', {
+          ...setup,
+          _provider_models: {
+            ...setup._provider_models,
+            'etag-extra': { openai: 'model-etag-extra' },
+          },
+        })
+      ).status,
+      200,
+    );
+
+    const updated = await fetch(generation + '/models', {
+      headers: { Authorization: `Bearer ${token}`, 'If-None-Match': etag },
+    });
+    assert.equal(updated.status, 200);
+    const newEtag = updated.headers.get('etag');
+    assert.ok(newEtag);
+    assert.match(newEtag, /^"[0-9a-f]{64}"$/);
+    assert.notEqual(newEtag, etag);
+    const updatedBody = (await updated.json()) as { models: Array<{ externalModelName: string }> };
+    assert.ok(updatedBody.models.some((m) => m.externalModelName === 'etag-extra'));
+  } finally {
+    await api('/api/models', setup);
+  }
+});

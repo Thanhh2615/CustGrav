@@ -172,7 +172,7 @@ function renderHistoryTable() {
       <td style="font-size:12px;color:var(--text2)">${tok||'—'}</td>
       <td style="font-size:12px;color:${r.cost?'var(--text)':'var(--text3)'}">${costStr}</td>
       <td style="font-size:12px;color:var(--text2)">${durStr}</td>
-      <td><button class="btn btn-icon btn-ghost" onclick="toggleHistoryDetail('${rid}')" data-tooltip="Details">
+      <td><button class="btn btn-icon btn-ghost" type="button" data-action="toggle-history-detail" data-req-id="${rid}" data-tooltip="Details">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 16 12 12 12 8"/></svg>
       </button></td></tr>
       <tr id="hd-${rid}"${open}><td colspan="${showDate?9:8}"><div class="req-detail-inner">
@@ -184,7 +184,7 @@ function renderHistoryTable() {
         ${r.attempts && Number(r.attempts) > 1 ? '<p style="font-size:11px;color:var(--yellow)">Attempts: '+(Number(r.attempts)||0)+'</p>' : ''}
         ${renderFailoverTimeline(r.failover_events ? (typeof r.failover_events==='string' ? safeJsonParse(r.failover_events) : r.failover_events) : null)}
         <div style="margin-top:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-          <button class="btn btn-sm" id="replay-${rid}" onclick="replayRequest('${rid}')">↻ Replay</button>
+          <button class="btn btn-sm" type="button" id="replay-${rid}" data-action="replay-request" data-req-id="${rid}">↻ Replay</button>
           <select id="rmodel-${rid}" style="padding:4px 6px;border-radius:4px;border:1px solid var(--border2);background:#111115;color:var(--text);font-size:11px;font-family:var(--mono);outline:none;max-width:200px">
             <option value="${esc(r.model||'')}">${esc(r.model||'')} (original)</option>
             ${_allModelNames.filter(m => m !== r.model).map(m => '<option value="'+esc(m)+'">'+esc(m)+'</option>').join('')}
@@ -216,5 +216,8 @@ function toggleHistoryDetail(id) {
   const el = document.getElementById('hd-'+id);
   if (!el) return;
   if (openDetails.has(id)) { openDetails.delete(id); el.style.display = 'none'; }
-  else { openDetails.add(id); el.style.display = 'table-row'; el.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
+  else { openDetails.add(id); el.style.display = 'table-row'; el.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' }); }
 }
+
+bindReqClickAction('toggle-history-detail', (id) => toggleHistoryDetail(id));
+bindReqClickAction('replay-request', (id) => replayRequest(id));

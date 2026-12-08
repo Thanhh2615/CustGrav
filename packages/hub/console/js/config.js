@@ -249,9 +249,21 @@ async function saveConfig() {
     COMPACTION_REASONING_EFFORT: document.getElementById('cfgCompactionEffort').value,
   };
   deleteEmpty(u);
+  u.COMPACTION_MODEL = document.getElementById('cfgCompactionModel').value.trim();
   Object.assign(u, collectProviderSettings());
-  try { const r = await api('POST','/api/config',u); if (r.ok) { providerSettingsSaved(u); toast('Config saved and loaded'); await reloadAll(); } else toast('Save failed: '+r.error, true); }
-  catch (e) { toast('Save failed: '+e.message, true); }
+  try {
+    const r = await api('POST', '/api/config', u);
+    if (r.ok) {
+      providerSettingsSaved(u);
+      if (Array.isArray(r.clearedApiKeys) && r.clearedApiKeys.length > 0) {
+        toast('Config saved. Stored API key(s) cleared after base URL change: ' + r.clearedApiKeys.join(', '));
+      } else {
+        toast('Config saved and loaded');
+      }
+      await reloadAll();
+    } else toast('Save failed: ' + r.error, true);
+  }
+  catch (e) { toast('Save failed: ' + e.message, true); }
 }
 
 async function loadRateLimit() {
