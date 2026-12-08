@@ -512,7 +512,7 @@ function runWatchDev() {
 }
 
 export function emitBuildInfo(distDir = DEFAULT_DIST_DIR, repoRoot = REPO_ROOT) {
-  let version = '2.0.1';
+  let version = '2.0.2';
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
     if (typeof pkg?.version === 'string' && pkg.version.trim()) {
