@@ -1,0 +1,1409 @@
+import fs from 'fs';
+import path from 'path';
+import http from 'http';
+import crypto from 'crypto';
+import { fileURLToPath } from 'url';
+import { config, validateLocalProviders } from './config.js';
+import { modelResolver, validateModels } from './models.js';
+import { clearContextWindows, hasForbiddenKey, isPlainObject, loadContextWindowsFromModels } from './support.js';
+import { logger, logBus, getRecentLogs, clearLogBuffer, getLogStats } from './logger.js';
+import { poolFetch } from './http-pool.js';
+import { requestStore } from './storage/request-store.js';
+import { reloadRouter, streamResponse } from './engine.js';
+import { postValidatedWebhook, validateWebhookUrl } from './router.js';
+export { validateWebhookUrl };
+import * as db from './storage/db.js';
+import { USER_ENV_PATH, dataFile, writeFileAtomic } from './storage/data-paths.js';
+import { readSettings, writeSettings, SettingsValidationError, type WriteSettingsResult } from './storage/settings.js';
+import { BUILTIN_PROVIDERS, getProviderApiKey } from './providers/provider-catalog.js';
+import { getAllPricing, savePricing, reload as reloadPricing } from './pricing.js';
+import { setRateLimitConfig, getRateLimitConfig, getRateLimitStats, resetRateLimits } from './rate-limiter.js';
+import { getBlocklist, saveBlocklist, reload as reloadBlocklist } from './blocklist.js';
+import { scanLocalProviders, getCachedLocalProviders } from './providers/local-discovery.js';
+import {
+  fetchProviderModels,
+  getCachedProviderModels,
+  clearProviderCache,
+  warmProviderCache,
+  listKnownProviders,
+} from './providers/provider-cache.js';
+import {
+  isAuthEnabled,
+  verifyCredentials,
+  createSession,
+  getSession,
+  destroySession,
+  getCookie,
+  buildSessionCookie,
+  buildClearSessionCookie,
+  getSessionTtlMs,
+  getClientIp,
+  checkAuthRateLimit,
+  recordAuthFailure,
+  clearAuthFailures,
+  revokeOtherSessions,
+} from './auth.js';
+import {
+  getReasoningEffortConfig,
+  setModelReasoningEffort,
+  supportsReasoningEffort,
+  getReasoningLabel,
+  REASONING_EFFORT_PATTERNS,
+  VALID_REASONING_EFFORTS,
+  reload as reloadReasoningEffort,
+  type ReasoningEffort,
+} from './reasoning-effort.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function findDashboardDir(): string {
+  const candidates = [
+    path.resolve(__dirname, '..', 'console'),
+    path.resolve(__dirname, 'console'),
+    path.resolve(process.cwd(), 'console'),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, 'index.html'))) return dir;
+  }
+  return candidates[0];
+}
+
+const dashboardDir = findDashboardDir();
+const dashboardHtml = path.join(dashboardDir, 'index.html');
+const loginHtml = path.join(dashboardDir, 'login.html');
+const MAX_BODY_SIZE = 1024 * 1024; // 1MB limit for dashboard POST bodies
+const BODY_TIMEOUT_MS = 10_000;
+
+export function collectBody(
+  req: http.IncomingMessage,
+  maxSize = MAX_BODY_SIZE,
+  timeoutMs = BODY_TIMEOUT_MS,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onError);
+      req.off('aborted', onAborted);
+      req.off('close', onClose);
+    };
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const onData = (chunk: Buffer | string) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+      totalBytes += buf.length;
+      if (totalBytes > maxSize) {
+        req.destroy();
+        fail(new Error('Request body too large'));
+        return;
+      }
+      chunks.push(buf);
+    };
+
+    const onEnd = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(Buffer.concat(chunks, totalBytes).toString('utf8'));
+    };
+
+    const onError = (err: Error) => fail(err);
+    const onAborted = () => fail(new Error('Request aborted'));
+    const onClose = () => {
+      if (!settled && !req.complete) {
+        fail(new Error('Request closed before completion'));
+      }
+    };
+
+    const timer = setTimeout(() => {
+      req.destroy();
+      fail(new Error('Request body timeout'));
+    }, timeoutMs);
+    timer.unref();
+
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.on('aborted', onAborted);
+    req.on('close', onClose);
+  });
+}
+
+const BASE_SECURITY_HEADERS: Record<string, string> = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+  'x-frame-options': 'DENY',
+};
+
+const API_SECURITY_HEADERS: Record<string, string> = {
+  'cache-control': 'no-store',
+  ...BASE_SECURITY_HEADERS,
+};
+
+const DASHBOARD_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
+  "script-src-elem 'self'",
+  "script-src-attr 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: https://cdn.jsdelivr.net https://www.groq.com https://opencode.ai",
+  "connect-src 'self'",
+  "font-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+function buildLoginCsp(htmlContent: string): string {
+  const hashes: string[] = [];
+  const scriptRe = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = scriptRe.exec(htmlContent)) !== null) {
+    if (match[1]) {
+      hashes.push(`'sha256-${crypto.createHash('sha256').update(match[1], 'utf8').digest('base64')}'`);
+    }
+  }
+  const scriptSrc = hashes.length > 0 ? `'self' ${hashes.join(' ')}` : "'self'";
+  return [
+    "default-src 'self'",
+    `script-src ${scriptSrc}`,
+    "script-src-attr 'none'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "connect-src 'self'",
+    "font-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+}
+
+function jsonResp(res: http.ServerResponse, data: any, status = 200, extraHeaders?: Record<string, string>) {
+  res.writeHead(status, {
+    'content-type': 'application/json',
+    ...API_SECURITY_HEADERS,
+    ...extraHeaders,
+  });
+  res.end(JSON.stringify(data));
+}
+
+function maskKey(key: string): string {
+  if (!key) return '';
+  return key.length > 8 ? key.slice(0, 4) + '••••' + key.slice(-4) : '••••••••';
+}
+
+function readEnv(): Record<string, string> {
+  return readSettings();
+}
+
+const DASHBOARD_CONFIG_KEYS = new Set([
+  'PROVIDER',
+  'PROVIDER_PRIORITY',
+  'LOG_LEVEL',
+  'PROXY_PORT',
+  'API_PORT',
+  'PROXY_RETRIES',
+  'PROXY_BACKOFF_MS',
+  'REQUEST_TIMEOUT_MS',
+  'RATE_LIMIT_GLOBAL',
+  'RATE_LIMIT_PROVIDER',
+  'RATE_LIMIT_WINDOW_MS',
+  'CONTEXT_STRIP_MODE',
+  'COMPACTION_ENABLED',
+  'COMPACTION_THRESHOLD',
+  'COMPACTION_MODEL',
+  'COMPACTION_TAIL_TURNS',
+  'COMPACTION_REASONING_EFFORT',
+  'FAILOVER_WEBHOOK_URL',
+  'DASHBOARD_USER',
+  'DASHBOARD_PASSWORD',
+  'AG_GATEWAY_TOKEN',
+  'AG_GATEWAY_HOST',
+  'AG_GATEWAY_REMOTE',
+  ...BUILTIN_PROVIDERS.flatMap((provider) => [
+    provider.envKey,
+    provider.baseUrlEnv,
+    ...(provider.apiKeyAliases || []),
+  ]).filter(Boolean),
+]);
+
+function providerStatus() {
+  return BUILTIN_PROVIDERS.map((provider) => {
+    const configured = config.providers.find((item) => item.id === provider.id);
+    const hasKey = !!configured?.apiKey || !!getProviderApiKey(provider);
+    return {
+      id: provider.id,
+      priority: configured?.priority,
+      hasKey,
+      enabled: configured?.enabled ?? (hasKey || !provider.envKey),
+      baseUrl: configured?.baseUrl || process.env[provider.baseUrlEnv] || provider.baseUrl,
+    };
+  });
+}
+
+function providerSettings(): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const provider of BUILTIN_PROVIDERS) {
+    if (provider.envKey) result[provider.envKey] = maskKey(getProviderApiKey(provider));
+    result[provider.baseUrlEnv] = process.env[provider.baseUrlEnv] || '';
+  }
+  return result;
+}
+
+function writeEnv(updates: Record<string, string>): WriteSettingsResult | null {
+  try {
+    return writeSettings(updates);
+  } catch (error) {
+    if (error instanceof SettingsValidationError) throw error;
+    return null;
+  }
+}
+
+function verifyCurrentPasswordForRotation(
+  res: http.ServerResponse,
+  clientIp: string,
+  hasCookieSession: boolean,
+  currentPassword: unknown,
+): boolean {
+  if (config.dashboardPassword.length < 16) return true;
+  if (currentPassword !== undefined) {
+    const rateCheck = checkAuthRateLimit(clientIp);
+    if (rateCheck.limited) {
+      jsonResp(res, { ok: false, error: 'too many authentication attempts' }, 429, {
+        'retry-after': String(rateCheck.retryAfterSeconds),
+      });
+      return false;
+    }
+    if (typeof currentPassword !== 'string' || !verifyCredentials(config.dashboardUser, currentPassword)) {
+      recordAuthFailure(clientIp);
+      jsonResp(res, { ok: false, error: 'Current password is incorrect' }, 401);
+      return false;
+    }
+    clearAuthFailures(clientIp);
+    return true;
+  }
+  if (hasCookieSession) {
+    // Cookie sessions must re-verify the existing password; Basic Auth already verified it on this request.
+    jsonResp(res, { ok: false, error: 'currentPassword is required to change existing credentials' }, 400);
+    return false;
+  }
+  return true;
+}
+
+function readModels(): Record<string, string> {
+  try {
+    const modelsPath = dataFile('models.json');
+    return JSON.parse(fs.readFileSync(modelsPath, 'utf-8'));
+  } catch {
+    return {};
+  }
+}
+
+function writeModels(models: Record<string, string>): boolean {
+  validateModels(models);
+  try {
+    const modelsPath = dataFile('models.json');
+    writeFileAtomic(modelsPath, JSON.stringify(models, null, 2), 0o600);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function createDashboardHandler(
+  options: { replay?: (input: Record<string, unknown>, model: string, signal: AbortSignal) => Promise<any> } = {},
+): (req: http.IncomingMessage, res: http.ServerResponse) => void {
+  const handler = (req: http.IncomingMessage, res: http.ServerResponse) => {
+    let url: URL;
+    try {
+      url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    } catch {
+      jsonResp(res, { error: 'Invalid request URL' }, 400);
+      return;
+    }
+    const method = req.method || 'GET';
+
+    // ---- Auth gate ----
+    // Public endpoints: /api/health, /api/auth/login, /api/auth/me
+    // Static login page is also public so the user can authenticate.
+    const publicApi = new Set(['/api/health', '/api/auth/login', '/api/auth/me']);
+    const publicPaths = new Set(['/login', '/login.html']);
+
+    // Serve static dashboard files (CSS, JS, images) — public, no auth required
+    const staticExts: Record<string, string> = {
+      '.css': 'text/css; charset=utf-8',
+      '.js': 'text/javascript; charset=utf-8',
+      '.json': 'application/json',
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.svg': 'image/svg+xml',
+      '.ico': 'image/x-icon',
+    };
+    const ext = path.extname(url.pathname).toLowerCase();
+    if (
+      (method === 'GET' || method === 'HEAD') &&
+      ext &&
+      Object.hasOwn(staticExts, ext) &&
+      !url.pathname.startsWith('/api/')
+    ) {
+      const filePath = path.resolve(dashboardDir, '.' + url.pathname);
+      if (filePath.startsWith(dashboardDir + path.sep)) {
+        try {
+          const linkStat = fs.lstatSync(filePath);
+          if (!linkStat.isSymbolicLink() && linkStat.isFile()) {
+            const realRoot = fs.realpathSync(dashboardDir);
+            const realFile = fs.realpathSync(filePath);
+            if (realFile.startsWith(realRoot + path.sep)) {
+              res.writeHead(200, {
+                'content-type': staticExts[ext],
+                'cache-control': 'public, max-age=3600',
+                ...BASE_SECURITY_HEADERS,
+              });
+              if (method === 'HEAD') {
+                res.end();
+                return;
+              }
+              fs.createReadStream(realFile).pipe(res);
+              return;
+            }
+          }
+        } catch {
+          // Missing or unreadable static asset — fall through to normal routing/404.
+        }
+      }
+    }
+
+    const isApiAuthEndpoint =
+      url.pathname === '/api/auth/login' || url.pathname === '/api/auth/logout' || url.pathname === '/api/auth/me';
+    const isPublic =
+      publicApi.has(url.pathname) ||
+      isApiAuthEndpoint ||
+      publicPaths.has(url.pathname) ||
+      url.pathname === '/favicon.ico';
+
+    const clientIp = getClientIp(req);
+    const callerToken = getCookie(req, 'ag_session');
+    const callerSess = getSession(callerToken);
+
+    if (isAuthEnabled() && !isPublic) {
+      // 1. Try session cookie
+      let authed = !!callerSess;
+
+      // 2. Fallback: Basic auth (for API clients)
+      if (!authed) {
+        const auth = req.headers.authorization || '';
+        if (auth.startsWith('Basic ')) {
+          const rateCheck = checkAuthRateLimit(clientIp);
+          if (rateCheck.limited) {
+            jsonResp(res, { error: 'too many authentication attempts' }, 429, {
+              'retry-after': String(rateCheck.retryAfterSeconds),
+            });
+            return;
+          }
+          try {
+            const decoded = Buffer.from(auth.slice(6), 'base64').toString();
+            const idx = decoded.indexOf(':');
+            const user = idx >= 0 ? decoded.slice(0, idx) : decoded;
+            const pass = idx >= 0 ? decoded.slice(idx + 1) : '';
+            authed = verifyCredentials(user, pass);
+          } catch {}
+          if (authed) clearAuthFailures(clientIp);
+          else recordAuthFailure(clientIp);
+        }
+      }
+
+      if (!authed) {
+        // For API endpoints, return JSON 401
+        if (url.pathname.startsWith('/api/')) {
+          jsonResp(res, { error: 'unauthorized' }, 401);
+        } else {
+          // For HTML routes, redirect to /login
+          res.writeHead(302, {
+            location: '/login.html?next=' + encodeURIComponent(url.pathname + url.search),
+            ...API_SECURITY_HEADERS,
+          });
+          res.end();
+        }
+        return;
+      }
+    }
+
+    // ---- Auth API endpoints ----
+    if (url.pathname === '/api/auth/login' && method === 'POST') {
+      const rateCheck = checkAuthRateLimit(clientIp);
+      if (rateCheck.limited) {
+        jsonResp(res, { error: 'too many authentication attempts' }, 429, {
+          'retry-after': String(rateCheck.retryAfterSeconds),
+        });
+        return;
+      }
+      collectBody(req)
+        .then((body) => {
+          try {
+            const parsed: unknown = JSON.parse(body || '{}');
+            if (!isPlainObject(parsed)) {
+              jsonResp(res, { error: 'bad request: expected JSON object' }, 400);
+              return;
+            }
+            const username = typeof parsed.username === 'string' ? parsed.username : '';
+            const password = typeof parsed.password === 'string' ? parsed.password : '';
+            if (!verifyCredentials(username, password)) {
+              recordAuthFailure(clientIp);
+              jsonResp(res, { error: 'invalid credentials' }, 401);
+              return;
+            }
+            if (!isAuthEnabled()) {
+              jsonResp(res, { error: 'auth not configured — set DASHBOARD_USER and DASHBOARD_PASSWORD in .env' }, 400);
+              return;
+            }
+            clearAuthFailures(clientIp);
+            const sess = createSession(username);
+            const secure = !!(req as any).encrypted || req.headers['x-forwarded-proto'] === 'https';
+            jsonResp(
+              res,
+              {
+                ok: true,
+                username: sess.username,
+                expiresAt: sess.expiresAt,
+                ttlSeconds: Math.floor(getSessionTtlMs() / 1000),
+              },
+              200,
+              { 'set-cookie': buildSessionCookie(sess.token, secure) },
+            );
+          } catch (e: any) {
+            jsonResp(res, { error: 'bad request: ' + e.message }, 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
+      return;
+    }
+
+    if (url.pathname === '/api/auth/logout' && method === 'POST') {
+      destroySession(callerToken);
+      const secure = !!(req as any).encrypted || req.headers['x-forwarded-proto'] === 'https';
+      jsonResp(res, { ok: true }, 200, { 'set-cookie': buildClearSessionCookie(secure) });
+      return;
+    }
+
+    if (url.pathname === '/api/auth/me' && method === 'GET') {
+      if (!isAuthEnabled()) {
+        jsonResp(res, { authenticated: false, authEnabled: false });
+        return;
+      }
+      const token = getCookie(req, 'ag_session');
+      const sess = getSession(token);
+      if (sess) {
+        jsonResp(res, { authenticated: true, username: sess.username, expiresAt: sess.expiresAt, authEnabled: true });
+      } else {
+        jsonResp(res, { authenticated: false, authEnabled: true }, 401);
+      }
+      return;
+    }
+
+    // Health endpoint (no auth required)
+    if (url.pathname === '/api/health' && method === 'GET') {
+      jsonResp(res, { status: 'ok', uptime: process.uptime(), timestamp: new Date().toISOString() });
+      return;
+    }
+
+    // Normal gateway mode uses HTTP behind a tunnel/reverse proxy for remote use.
+    if (url.pathname === '/api/cert' && method === 'GET') {
+      jsonResp(res, {
+        status: 'not-required',
+        transport: 'http',
+        message: 'Local HTTP gateway. For remote access, use an SSH tunnel or an HTTPS reverse proxy.',
+      });
+      return;
+    }
+
+    // Auth configure endpoint
+    if (url.pathname === '/api/auth/configure' && method === 'POST') {
+      collectBody(req)
+        .then((body) => {
+          try {
+            const parsed: unknown = JSON.parse(body);
+            if (!isPlainObject(parsed) || hasForbiddenKey(parsed)) {
+              jsonResp(res, { ok: false, error: 'Invalid auth configuration payload' }, 400);
+              return;
+            }
+            const username = typeof parsed.username === 'string' ? parsed.username.trim() : '';
+            const password = typeof parsed.password === 'string' ? parsed.password : '';
+            if (!username || !password) {
+              jsonResp(res, { ok: false, error: 'Username and password are required' }, 400);
+              return;
+            }
+            if (password.length < 16) {
+              jsonResp(res, { ok: false, error: 'DASHBOARD_PASSWORD must contain at least 16 characters' }, 400);
+              return;
+            }
+
+            if (!verifyCurrentPasswordForRotation(res, clientIp, Boolean(callerSess), parsed.currentPassword)) {
+              return;
+            }
+
+            if (writeEnv({ DASHBOARD_USER: username, DASHBOARD_PASSWORD: password })) {
+              config.reload();
+              const revoked = revokeOtherSessions(callerSess ? callerToken : null);
+              logger.info('[dashboard] Auth credentials updated via dashboard', { revokedSessions: revoked });
+              jsonResp(res, { ok: true, revokedSessions: revoked });
+            } else {
+              jsonResp(res, { ok: false, error: 'Failed to write .env' }, 500);
+            }
+          } catch (e: any) {
+            jsonResp(res, { ok: false, error: e.message }, 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
+      return;
+    }
+
+    // Auth disable endpoint
+    if (url.pathname === '/api/auth/disable' && method === 'POST') {
+      jsonResp(res, { error: 'Gateway dashboard authentication cannot be disabled' }, 400);
+      return;
+    }
+
+    // Webhook configure endpoint
+    if (url.pathname === '/api/webhook/configure' && method === 'POST') {
+      collectBody(req)
+        .then(async (body) => {
+          try {
+            const { url: webhookUrl } = JSON.parse(body);
+            const trimmed = typeof webhookUrl === 'string' ? webhookUrl.trim() : '';
+            if (trimmed) {
+              await validateWebhookUrl(trimmed);
+            }
+            if (writeEnv({ FAILOVER_WEBHOOK_URL: trimmed })) {
+              config.reload();
+              logger.info('[dashboard] Webhook URL updated via dashboard');
+              jsonResp(res, { ok: true });
+            } else {
+              jsonResp(res, { ok: false, error: 'Failed to write .env' }, 500);
+            }
+          } catch (e: any) {
+            jsonResp(res, { ok: false, error: e.message }, 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
+      return;
+    }
+
+    // Webhook test endpoint
+    if (url.pathname === '/api/webhook-test' && method === 'POST') {
+      const webhookUrl = config.failoverWebhookUrl;
+      if (!webhookUrl) {
+        jsonResp(res, { ok: false, error: 'No FAILOVER_WEBHOOK_URL configured' }, 400);
+        return;
+      }
+      const body = JSON.stringify({
+        event: 'test',
+        timestamp: new Date().toISOString(),
+        message: 'Antigravity webhook test',
+      });
+      postValidatedWebhook(webhookUrl, body)
+        .then((result) => jsonResp(res, { ok: result.ok, status: result.status }))
+        .catch((e: any) => jsonResp(res, { ok: false, error: e.message }, 400));
+      return;
+    }
+
+    // Serve login page
+    if ((url.pathname === '/login' || url.pathname === '/login.html') && method === 'GET') {
+      if (fs.existsSync(loginHtml)) {
+        const content = fs.readFileSync(loginHtml, 'utf8');
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-cache',
+          'content-security-policy': buildLoginCsp(content),
+          ...BASE_SECURITY_HEADERS,
+        });
+        res.end(content);
+      } else {
+        const fallback =
+          '<!doctype html><meta charset="utf-8"><title>Login</title><body style="font-family:system-ui;background:#0a0a0f;color:#eee;display:grid;place-items:center;height:100vh;margin:0"><form method="post" action="/api/auth/login" style="background:#15151c;padding:32px;border-radius:12px;min-width:320px"><h2>CustGrav Hub</h2><p style="color:#999">login.html not built yet</p></form>';
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-cache',
+          'content-security-policy': buildLoginCsp(fallback),
+          ...BASE_SECURITY_HEADERS,
+        });
+        res.end(fallback);
+      }
+      return;
+    }
+
+    // Serve dashboard SPA shell at /
+    if (url.pathname === '/' && method === 'GET') {
+      const htmlHeaders = {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-cache',
+        'content-security-policy': DASHBOARD_CSP,
+        ...BASE_SECURITY_HEADERS,
+      };
+      if (fs.existsSync(dashboardHtml)) {
+        res.writeHead(200, htmlHeaders);
+        fs.createReadStream(dashboardHtml).pipe(res);
+      } else {
+        res.writeHead(200, htmlHeaders);
+        res.end('<h1>Dashboard</h1><p>Build dashboard/index.html</p>');
+      }
+      return;
+    }
+
+    // API routes
+    if (url.pathname === '/api/providers' && method === 'GET') {
+      jsonResp(res, {
+        providers: BUILTIN_PROVIDERS.map(({ id, name, envKey, baseUrlEnv, baseUrl }) => ({
+          id,
+          name,
+          envKey,
+          baseUrlEnv,
+          baseUrl,
+        })),
+      });
+      return;
+    }
+
+    if (url.pathname === '/api/status' && method === 'GET') {
+      const env = readEnv();
+      const stats = requestStore.getStats(true);
+      jsonResp(res, {
+        provider: config.provider,
+        baseUrl: config.baseUrl,
+        configured: config.isConfigured,
+        apiPort: config.apiPort,
+        proxyPort: config.proxyPort,
+        logLevel: config.logLevel,
+        retries: config.retries,
+        backoffMs: config.backoffMs,
+        rateLimitGlobal: config.rateLimitGlobal,
+        rateLimitProvider: config.rateLimitProvider,
+        rateLimitWindow: config.rateLimitWindow,
+        dashboardAuth: !!config.dashboardUser && !!config.dashboardPassword,
+        failoverWebhookUrl: config.failoverWebhookUrl || '',
+        contextStripMode: config.contextStripMode,
+        compactionEnabled: process.env.COMPACTION_ENABLED !== 'false' && config.compactionEnabled,
+        compactionThreshold: process.env.COMPACTION_THRESHOLD || String(config.compactionThreshold),
+        compactionModel: process.env.COMPACTION_MODEL || config.compactionModel,
+        compactionTailTurns: process.env.COMPACTION_TAIL_TURNS || String(config.compactionTailTurns),
+        compactionReasoningEffort: process.env.COMPACTION_REASONING_EFFORT || modelResolver.compactionReasoningEffort,
+        providerPriority: config.providerPriority,
+        providers: providerStatus(),
+        env: {
+          PROVIDER: env.PROVIDER,
+          LOG_LEVEL: env.LOG_LEVEL,
+          PROXY_PORT: env.PROXY_PORT,
+          API_PORT: env.API_PORT,
+          PROVIDER_PRIORITY: env.PROVIDER_PRIORITY,
+          PROXY_RETRIES: env.PROXY_RETRIES,
+          PROXY_BACKOFF_MS: env.PROXY_BACKOFF_MS,
+          ...providerSettings(),
+          CONTEXT_STRIP_MODE: env.CONTEXT_STRIP_MODE || 'passthrough',
+        },
+        stats,
+      });
+      return;
+    }
+
+    if (url.pathname === '/api/config' && method === 'GET') {
+      jsonResp(
+        res,
+        Object.fromEntries(
+          Object.entries(readEnv()).map(([key, value]) => [
+            key,
+            /KEY|TOKEN|PASSWORD|SECRET/i.test(key) && value ? '********' : value,
+          ]),
+        ),
+      );
+      return;
+    }
+
+    if (url.pathname === '/api/config' && method === 'POST') {
+      collectBody(req)
+        .then(async (body) => {
+          try {
+            const updates = JSON.parse(body);
+            if (!isPlainObject(updates) || hasForbiddenKey(updates)) {
+              jsonResp(res, { ok: false, error: 'Unsupported dashboard setting' }, 400);
+              return;
+            }
+            const modifyingCredentials =
+              Object.hasOwn(updates, 'DASHBOARD_USER') || Object.hasOwn(updates, 'DASHBOARD_PASSWORD');
+            const currentPassword =
+              modifyingCredentials && Object.hasOwn(updates, 'currentPassword') ? updates.currentPassword : undefined;
+            const nextUpdates: Record<string, unknown> = { ...updates };
+            if (modifyingCredentials) delete nextUpdates.currentPassword;
+            if (Object.getOwnPropertyNames(nextUpdates).some((key) => !DASHBOARD_CONFIG_KEYS.has(key))) {
+              jsonResp(res, { ok: false, error: 'Unsupported dashboard setting' }, 400);
+              return;
+            }
+            if (
+              modifyingCredentials &&
+              !verifyCurrentPasswordForRotation(res, clientIp, Boolean(callerSess), currentPassword)
+            ) {
+              return;
+            }
+            if (typeof nextUpdates.FAILOVER_WEBHOOK_URL === 'string' && nextUpdates.FAILOVER_WEBHOOK_URL.trim()) {
+              await validateWebhookUrl(nextUpdates.FAILOVER_WEBHOOK_URL);
+            }
+            const credentialsChanged =
+              (typeof nextUpdates.DASHBOARD_PASSWORD === 'string' &&
+                nextUpdates.DASHBOARD_PASSWORD !== config.dashboardPassword) ||
+              (typeof nextUpdates.DASHBOARD_USER === 'string' && nextUpdates.DASHBOARD_USER !== config.dashboardUser);
+            const writeResult = writeEnv(nextUpdates as Record<string, string>);
+            if (writeResult) {
+              const { clearedApiKeys } = writeResult;
+              if (nextUpdates.COMPACTION_ENABLED !== undefined) {
+                const models = readModels() as any;
+                models._compaction_enabled = nextUpdates.COMPACTION_ENABLED === 'true';
+                writeModels(models);
+              }
+              if (typeof nextUpdates.PROVIDER_PRIORITY === 'string' && nextUpdates.PROVIDER_PRIORITY) {
+                const models = readModels();
+                models._global_provider_priority = nextUpdates.PROVIDER_PRIORITY.split(',').map((s: string) =>
+                  s.trim(),
+                ) as any;
+                writeModels(models);
+              }
+              config.reload();
+              if (credentialsChanged) {
+                const revoked = revokeOtherSessions(callerSess ? callerToken : null);
+                logger.info('[dashboard] Auth credentials rotated via /api/config', { revokedSessions: revoked });
+              }
+              if (clearedApiKeys.length > 0) {
+                logger.info('[dashboard] Cleared stored API keys after base URL origin change', {
+                  providers: clearedApiKeys,
+                });
+              }
+              reloadRouter();
+              setRateLimitConfig({
+                globalMax: config.rateLimitGlobal,
+                providerMax: config.rateLimitProvider,
+                windowMs: config.rateLimitWindow,
+              });
+              jsonResp(res, clearedApiKeys.length > 0 ? { ok: true, clearedApiKeys } : { ok: true });
+            } else jsonResp(res, { ok: false, error: 'write failed' }, 500);
+          } catch (e: any) {
+            jsonResp(res, { ok: false, error: e.message }, 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
+      return;
+    }
+
+    if (url.pathname === '/api/models' && method === 'GET') {
+      jsonResp(res, readModels());
+      return;
+    }
+
+    if (url.pathname === '/api/models' && method === 'POST') {
+      collectBody(req)
+        .then((body) => {
+          try {
+            const models = JSON.parse(body);
+            if (writeModels(models)) {
+              reloadRouter();
+              clearContextWindows();
+              loadContextWindowsFromModels(models._context_windows || {});
+              jsonResp(res, { ok: true });
+            } else jsonResp(res, { ok: false, error: 'write failed' }, 500);
+          } catch (e: any) {
+            jsonResp(res, { ok: false, error: e.message }, 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
+      return;
+    }
+
+    if (url.pathname === '/api/reload' && method === 'POST') {
+      try {
+        config.reload();
+        reloadRouter();
+        logger.info('[dashboard] Hot-reload complete');
+        jsonResp(res, { ok: true });
+      } catch (e: any) {
+        jsonResp(res, { ok: false, error: e.message }, 500);
+      }
+      return;
+    }
+
+    // Fetch models available on a provider (POST = fetch, GET = cached)
+    if (url.pathname === '/api/provider-models' && method === 'GET') {
+      const provider = (url.searchParams.get('provider') || '').trim();
+      if (!provider) {
+        const all = listKnownProviders().map((p) => ({
+          provider: p,
+          ...(getCachedProviderModels(p) || { models: [], fetchedAt: 0, error: 'not fetched' }),
+        }));
+        jsonResp(res, { providers: all });
+        return;
+      }
+      const cached = getCachedProviderModels(provider);
+      jsonResp(res, cached || { models: [], fetchedAt: 0, error: 'not fetched' });
+      return;
+    }
+
+    if (url.pathname === '/api/provider-models' && method === 'POST') {
+      collectBody(req)
+        .then(async (body) => {
+          try {
+            const { provider, apiKey, force } = JSON.parse(body);
+            if (!provider) {
+              jsonResp(res, { error: 'provider required' }, 400);
+              return;
+            }
+            const result = await fetchProviderModels(provider, apiKey, !!force);
+            jsonResp(res, result);
+          } catch (e: any) {
+            jsonResp(res, { error: e.message }, 500);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
+      return;
+    }
+
+    if (url.pathname === '/api/provider-models/cache' && method === 'DELETE') {
+      const provider = (url.searchParams.get('provider') || '').trim() || undefined;
+      clearProviderCache(provider);
+      jsonResp(res, { ok: true });
+      return;
+    }
+
+    if (url.pathname === '/api/provider-models/warm' && method === 'POST') {
+      warmProviderCache().then(() => jsonResp(res, { ok: true }));
+      return;
+    }
+
+    if (url.pathname === '/api/requests' && method === 'GET') {
+      jsonResp(res, requestStore.getAll());
+      return;
+    }
+
+    if (url.pathname === '/api/requests' && method === 'DELETE') {
+      requestStore.clear();
+      jsonResp(res, { ok: true });
+      return;
+    }
+
+    if (url.pathname === '/api/requests/dates' && method === 'GET') {
+      jsonResp(res, requestStore.getDates());
+      return;
+    }
+
+    if (url.pathname === '/api/requests/by-date' && method === 'GET') {
+      const date = (url.searchParams.get('date') || '').trim();
+      if (!date) {
+        jsonResp(res, { error: 'date param required' }, 400);
+        return;
+      }
+      jsonResp(res, requestStore.getByDate(date));
+      return;
+    }
+
+    if (url.pathname === '/api/requests/search' && method === 'GET') {
+      const q = (url.searchParams.get('q') || '').trim();
+      if (!q) {
+        jsonResp(res, { rows: [], total: 0 });
+        return;
+      }
+      const { page, perPage } = db.parsePagination(url.searchParams.get('page'), url.searchParams.get('per_page'));
+      jsonResp(res, requestStore.search(q, page, perPage));
+      return;
+    }
+
+    // Session history (DB-backed; no raw log reads for stats)
+    if (url.pathname === '/api/sessions' && method === 'GET') {
+      const date = (url.searchParams.get('date') || '').trim();
+      if (date) {
+        jsonResp(
+          res,
+          db.getSessionsForDate(date).map((s: any) => ({
+            file: s.id,
+            date,
+            startTime: s.started_at,
+            endTime: s.ended_at,
+            requestCount: s.request_count,
+            duration: s.ended_at
+              ? `${Math.max(0, Math.round((Date.parse(s.ended_at) - Date.parse(s.started_at)) / 1000))}s`
+              : null,
+            models: [...new Set(db.getSessionContent(s.id).map((r: any) => r.model))],
+            sizeBytes: 0,
+          })),
+        );
+      } else {
+        jsonResp(res, db.getSessionDates());
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/sessions/refresh' && method === 'POST') {
+      jsonResp(res, { ok: true });
+      return;
+    }
+
+    if (url.pathname === '/api/sessions/content' && method === 'GET') {
+      const file = (url.searchParams.get('file') || '').trim();
+      if (!file) {
+        jsonResp(res, { error: 'file param required' }, 400);
+        return;
+      }
+      const content = JSON.stringify(db.getSessionContent(file), null, 2);
+      jsonResp(res, { file, content, truncated: false, sizeBytes: Buffer.byteLength(content) });
+      return;
+    }
+
+    if (url.pathname === '/api/sessions/requests' && method === 'GET') {
+      const file = (url.searchParams.get('file') || '').trim();
+      if (!file) {
+        jsonResp(res, { error: 'file param required' }, 400);
+        return;
+      }
+      const requests = db.getSessionContent(file);
+      jsonResp(res, requests);
+      return;
+    }
+
+    if (url.pathname === '/api/sessions' && method === 'DELETE') {
+      const file = (url.searchParams.get('file') || '').trim();
+      if (!file) {
+        jsonResp(res, { error: 'file param required' }, 400);
+        return;
+      }
+      db.deleteSession(file);
+      jsonResp(res, { ok: true });
+      return;
+    }
+
+    if (url.pathname === '/api/logs' && method === 'GET') {
+      try {
+        const logs = getRecentLogs();
+        jsonResp(res, logs);
+      } catch (e: any) {
+        logger.error('dashboard logs API error', { error: e.message, stack: e.stack });
+        jsonResp(res, { error: e.message }, 500);
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/logs' && method === 'DELETE') {
+      clearLogBuffer();
+      jsonResp(res, { ok: true });
+      return;
+    }
+
+    if (url.pathname === '/api/logs/stats' && method === 'GET') {
+      jsonResp(res, getLogStats());
+      return;
+    }
+
+    // Cost & Pricing
+    if (url.pathname === '/api/cost' && method === 'GET') {
+      const date = (url.searchParams.get('date') || '').trim();
+      const all = url.searchParams.get('all') === '1' || url.searchParams.get('all') === 'true';
+      if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        const total = db.getCostForDate(date);
+        jsonResp(res, {
+          scope: 'day',
+          date,
+          total,
+          byDay: [
+            {
+              key: date,
+              requests: total.requests,
+              prompt_tokens: total.prompt_tokens,
+              output_tokens: total.output_tokens,
+              total_cost: total.total_cost,
+            },
+          ],
+          byModel: db.getCostByModelForDate(date),
+          byProvider: db.getCostByProviderForDate(date),
+        });
+        return;
+      }
+      jsonResp(res, {
+        scope: all ? 'all' : 'today',
+        date: null,
+        byDay: db.getCostByDay(90),
+        byModel: db.getCostAggregation('model', !all),
+        byProvider: db.getCostAggregation('provider', !all),
+        total: db.getStats(!all),
+      });
+      return;
+    }
+
+    if (url.pathname === '/api/models/flags' && method === 'GET') {
+      jsonResp(res, { flags: db.getModelFlags() });
+      return;
+    }
+
+    if (url.pathname === '/api/models/flags' && method === 'POST') {
+      collectBody(req)
+        .then((body) => {
+          try {
+            const { model, pinned, note } = JSON.parse(body || '{}');
+            if (!model) {
+              jsonResp(res, { error: 'model required' }, 400);
+              return;
+            }
+            db.setModelFlag(model, !!pinned, note || '');
+            jsonResp(res, { ok: true });
+          } catch (e: any) {
+            jsonResp(res, { error: e.message }, 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
+      return;
+    }
+
+    if (url.pathname === '/api/pricing' && method === 'GET') {
+      jsonResp(res, getAllPricing());
+      return;
+    }
+
+    if (url.pathname === '/api/pricing' && method === 'POST') {
+      collectBody(req)
+        .then((body) => {
+          try {
+            const data = JSON.parse(body);
+            if (savePricing(data)) {
+              reloadPricing();
+              jsonResp(res, { ok: true });
+            } else jsonResp(res, { ok: false, error: 'write failed' }, 500);
+          } catch (e: any) {
+            jsonResp(res, { ok: false, error: e.message }, 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
+      return;
+    }
+
+    // ---- Reasoning Effort ----
+    if (url.pathname === '/api/reasoning-effort' && method === 'GET') {
+      // Returns current config + auto-detected models from the model map.
+      // We scan BOTH the alias names (what Antigravity sends) AND all resolved
+      // values (what gets sent to providers). Aliases are preferred — that's what
+      // the user configures effort for. Resolved values are included as fallback
+      // so directly-mapped provider model names are also detected.
+      const cfg = getReasoningEffortConfig();
+      const models = readModels();
+
+      const candidates = new Map<string, string>(); // name → display label
+
+      // Scan flat keys (alias → default resolved model)
+      for (const [k, v] of Object.entries(models)) {
+        if (k === '_provider_models') continue;
+        // Check the alias itself
+        const aliasLabel = getReasoningLabel(k);
+        if (aliasLabel) candidates.set(k, aliasLabel);
+        // Also check the resolved value
+        if (typeof v === 'string' && v) {
+          const resolvedLabel = getReasoningLabel(v);
+          if (resolvedLabel && !candidates.has(v)) candidates.set(v, resolvedLabel);
+        }
+      }
+
+      // Scan _provider_models: both alias keys and resolved values
+      const pm = (models as any)._provider_models || {};
+      for (const [alias, providers] of Object.entries(pm) as [string, Record<string, string>][]) {
+        const aliasLabel = getReasoningLabel(alias);
+        if (aliasLabel) candidates.set(alias, aliasLabel);
+        for (const v of Object.values(providers)) {
+          if (typeof v === 'string' && v) {
+            const resolvedLabel = getReasoningLabel(v);
+            if (resolvedLabel && !candidates.has(v)) candidates.set(v, resolvedLabel);
+          }
+        }
+      }
+
+      const autoDetected = Array.from(candidates.entries()).map(([model, label]) => ({
+        model,
+        label,
+        effort: cfg.models[model] || 'default',
+      }));
+
+      jsonResp(res, {
+        config: cfg,
+        autoDetected,
+        patterns: REASONING_EFFORT_PATTERNS.map((p) => ({
+          pattern: p.pattern.source,
+          provider: p.provider,
+          label: p.label,
+        })),
+      });
+      return;
+    }
+
+    if (url.pathname === '/api/reasoning-effort' && method === 'POST') {
+      collectBody(req)
+        .then((body) => {
+          try {
+            const { model, effort } = JSON.parse(body);
+            if (!model) {
+              jsonResp(res, { ok: false, error: 'model required' }, 400);
+              return;
+            }
+            if (
+              effort !== undefined &&
+              effort !== null &&
+              effort !== '' &&
+              (typeof effort !== 'string' || !VALID_REASONING_EFFORTS.includes(effort as ReasoningEffort))
+            ) {
+              jsonResp(res, { ok: false, error: `effort must be one of: ${VALID_REASONING_EFFORTS.join(', ')}` }, 400);
+              return;
+            }
+            const ok = setModelReasoningEffort(model, effort || 'default');
+            if (ok) jsonResp(res, { ok: true });
+            else jsonResp(res, { ok: false, error: 'write failed' }, 500);
+          } catch (e: any) {
+            jsonResp(res, { ok: false, error: e.message }, 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
+      return;
+    }
+
+    if (url.pathname === '/api/reasoning-effort/reload' && method === 'POST') {
+      reloadReasoningEffort();
+      jsonResp(res, { ok: true });
+      return;
+    }
+
+    if (url.pathname === '/api/events' && method === 'GET') {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-store, no-cache',
+        connection: 'keep-alive',
+        ...BASE_SECURITY_HEADERS,
+      });
+      res.write('event: connected\ndata: {}\n\n');
+
+      const onLog = (entry: any) => {
+        res.write(`event: log\ndata: ${JSON.stringify(entry)}\n\n`);
+      };
+      const onRequest = (record: any) => {
+        res.write(`event: request\ndata: ${JSON.stringify(record)}\n\n`);
+      };
+      const onClear = () => {
+        res.write(`event: cleared\ndata: {}\n\n`);
+      };
+
+      logBus.on('log', onLog);
+      logBus.on('cleared', onClear);
+      requestStore.on('request', onRequest);
+      requestStore.on('cleared', onClear);
+
+      const sent = setInterval(() => {
+        if (res.destroyed || res.writableEnded) {
+          clearInterval(sent);
+          return;
+        }
+        res.write(':keepalive\n\n');
+      }, 15000);
+      sent.unref();
+
+      req.on('close', () => {
+        logBus.off('log', onLog);
+        logBus.off('cleared', onClear);
+        requestStore.off('request', onRequest);
+        requestStore.off('cleared', onClear);
+        clearInterval(sent);
+      });
+      return;
+    }
+
+    // Rate limit config
+    if (url.pathname === '/api/rate-limit' && method === 'GET') {
+      jsonResp(res, { config: getRateLimitConfig(), stats: getRateLimitStats() });
+      return;
+    }
+    if (url.pathname === '/api/rate-limit' && method === 'POST') {
+      collectBody(req)
+        .then((body) => {
+          try {
+            const data = JSON.parse(body);
+            const updates = { globalMax: data.globalMax, providerMax: data.providerMax, windowMs: data.windowMs };
+            setRateLimitConfig(updates);
+            writeSettings(
+              Object.fromEntries(
+                Object.entries({
+                  RATE_LIMIT_GLOBAL: data.globalMax,
+                  RATE_LIMIT_PROVIDER: data.providerMax,
+                  RATE_LIMIT_WINDOW_MS: data.windowMs,
+                })
+                  .filter(([, v]) => v !== undefined)
+                  .map(([k, v]) => [k, String(v)]),
+              ),
+            );
+            jsonResp(res, { ok: true });
+          } catch (e: any) {
+            jsonResp(res, { ok: false, error: e.message }, 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
+      return;
+    }
+    if (url.pathname === '/api/rate-limit/reset' && method === 'POST') {
+      resetRateLimits();
+      jsonResp(res, { ok: true });
+      return;
+    }
+
+    // Blocklist
+    if (url.pathname === '/api/blocklist' && method === 'GET') {
+      jsonResp(res, getBlocklist());
+      return;
+    }
+    if (url.pathname === '/api/blocklist' && method === 'POST') {
+      collectBody(req)
+        .then((body) => {
+          try {
+            const data = JSON.parse(body);
+            if (saveBlocklist(data)) {
+              reloadBlocklist();
+              jsonResp(res, { ok: true });
+            } else jsonResp(res, { ok: false, error: 'write failed' }, 500);
+          } catch (e: any) {
+            jsonResp(res, { ok: false, error: e.message }, 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
+      return;
+    }
+
+    // Local provider discovery
+    if (url.pathname === '/api/local/discover' && method === 'POST') {
+      scanLocalProviders()
+        .then((results) => {
+          if (!res.writableEnded) jsonResp(res, { providers: results });
+        })
+        .catch((err: unknown) => {
+          logger.error('[dashboard] Local provider discovery failed', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          if (!res.writableEnded) {
+            jsonResp(res, { ok: false, error: 'Local provider discovery failed' }, 500);
+          }
+        });
+      return;
+    }
+    if (url.pathname === '/api/local/discover' && method === 'GET') {
+      jsonResp(res, { providers: getCachedLocalProviders() });
+      return;
+    }
+    if (url.pathname === '/api/local/apply' && method === 'POST') {
+      collectBody(req)
+        .then((body) => {
+          try {
+            const data: unknown = JSON.parse(body || '{}');
+            if (!isPlainObject(data) || hasForbiddenKey(data)) {
+              jsonResp(res, { ok: false, error: 'Payload must be a plain JSON object' }, 400);
+              return;
+            }
+            for (const key of Object.keys(data)) {
+              if (key !== 'providers') {
+                jsonResp(res, { ok: false, error: `Unsupported field: ${key}` }, 400);
+                return;
+              }
+            }
+            const rawProviders = Object.hasOwn(data, 'providers') ? data.providers : getCachedLocalProviders();
+            const validatedProviders = validateLocalProviders(rawProviders);
+            config.setLocalProviders(validatedProviders);
+            reloadRouter();
+            jsonResp(res, {
+              ok: true,
+              providers: config.providers.map((p) => ({
+                id: p.id,
+                priority: p.priority,
+                hasKey: !!p.apiKey,
+                enabled: p.enabled,
+              })),
+            });
+          } catch (e: any) {
+            jsonResp(res, { ok: false, error: e.message }, 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
+      return;
+    }
+
+    // Unified search across requests, sessions, logs
+    if (url.pathname === '/api/search' && method === 'GET') {
+      const q = (url.searchParams.get('q') || '').trim();
+      if (!q) {
+        jsonResp(res, {
+          requests: { rows: [], total: 0 },
+          sessions: { rows: [], total: 0 },
+          logs: { rows: [], total: 0 },
+        });
+        return;
+      }
+      const { page, perPage } = db.parsePagination(url.searchParams.get('page'), url.searchParams.get('per_page'));
+      jsonResp(res, requestStore.searchAll(q, page, perPage));
+      return;
+    }
+
+    // Replay a request
+    if (url.pathname === '/api/replay' && method === 'POST') {
+      const controller = new AbortController();
+      req.once('aborted', () => controller.abort());
+      res.once('close', () => {
+        if (!res.writableEnded) controller.abort();
+      });
+      collectBody(req)
+        .then(async (body) => {
+          try {
+            const data = JSON.parse(body);
+            if (typeof data.requestId !== 'string' || !data.requestId) {
+              jsonResp(res, { ok: false, error: 'A saved requestId is required' }, 400);
+              return;
+            }
+            const saved = db.getReplayRequest(data.requestId);
+            if (!saved) {
+              jsonResp(
+                res,
+                { ok: false, error: 'Original request snapshot is unavailable for this history entry' },
+                404,
+              );
+              return;
+            }
+            const model = data.model === undefined ? saved.model : data.model;
+            const aliases = new Set([
+              ...Object.keys(modelResolver.getFlatMap()),
+              ...Object.keys(modelResolver.getProviderMap()),
+            ]);
+            if (typeof model !== 'string' || !model.trim() || !aliases.has(model)) {
+              jsonResp(res, { ok: false, error: 'Select a configured model alias' }, 400);
+              return;
+            }
+            if (!options.replay) throw new Error('Replay transport is unavailable');
+            const response = await options.replay(saved.input, model, controller.signal);
+            const text = (response.candidates?.[0]?.content?.parts || [])
+              .filter((part: any) => !part.thought)
+              .map((part: any) => part.text || '')
+              .join('');
+            jsonResp(res, { ok: true, text, response });
+          } catch (e: any) {
+            if (!res.destroyed) jsonResp(res, { ok: false, error: e.message }, e.status || 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
+      return;
+    }
+
+    jsonResp(res, { error: 'not found' }, 404);
+  };
+  return handler;
+}

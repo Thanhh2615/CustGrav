@@ -1,0 +1,72 @@
+import { describe, expect, it } from 'vitest';
+import type { CustomModel } from '../src/engine/server';
+import { catalogModelSlug, localModelSlug } from '../src/engine/model-catalog';
+import { resolveConfiguredSubagentModel } from '../src/engine/subagent-models';
+
+const model = (name: string, enabled = true): CustomModel => ({
+  name,
+  enabled,
+  displayName: 'Same visible label',
+  description: '',
+  provider: 'openai',
+  apiUrl: 'http://127.0.0.1:1/v1',
+  apiKey: '',
+  externalModelName: 'shared-upstream',
+});
+
+describe('configured subagent model selection', () => {
+  it('keeps effort variants distinct despite identical display and external names', () => {
+    const models = [model('models/medium'), model('models/high')];
+    for (const entry of models) {
+      expect(resolveConfiguredSubagentModel(models, entry.name)).toBe(entry);
+      expect(resolveConfiguredSubagentModel(models, localModelSlug(entry))).toBe(entry);
+      expect(resolveConfiguredSubagentModel(models, `models/${catalogModelSlug(entry, models)}`)).toBe(entry);
+    }
+    expect(resolveConfiguredSubagentModel(models, 'Same visible label')).toBeUndefined();
+    expect(resolveConfiguredSubagentModel(models, 'custom-shared-upstream')).toBeUndefined();
+  });
+
+  it('does not let a looser name match make a unique catalog alias ambiguous', () => {
+    const qwen = { ...model('models/qwen'), displayName: 'Qwen coder', externalModelName: 'qwen3-coder' };
+    const local = { ...model('models/local'), displayName: 'Local', externalModelName: 'coder' };
+    const models = [qwen, local];
+    expect(resolveConfiguredSubagentModel(models, 'custom-qwen3-coder')).toBe(qwen);
+    expect(resolveConfiguredSubagentModel(models, 'models/custom-qwen3-coder')).toBe(qwen);
+    expect(resolveConfiguredSubagentModel(models, 'coder')).toBe(local);
+  });
+
+  it('falls back to display or upstream names, then to the last path segment', () => {
+    const omni = {
+      ...model('models/custom/openrouter/omni-intelligent'),
+      displayName: 'Omni',
+      externalModelName: 'openrouter/omni-intelligent',
+    };
+    const other = { ...model('models/other'), displayName: 'Other', externalModelName: 'other-model' };
+    const models = [omni, other];
+    expect(resolveConfiguredSubagentModel(models, 'Omni')).toBe(omni);
+    expect(resolveConfiguredSubagentModel(models, 'openrouter/omni-intelligent')).toBe(omni);
+    expect(resolveConfiguredSubagentModel(models, 'models/custom/omni-intelligent')).toBe(omni);
+    expect(resolveConfiguredSubagentModel(models, 'intelligent')).toBeUndefined();
+  });
+
+  it('rejects disabled entries and gives exact saved names priority over another entry alias', () => {
+    const first = model('models/first');
+    const disabled = model(`models/${localModelSlug(first)}`, false);
+    const models = [first, disabled];
+    expect(resolveConfiguredSubagentModel(models, disabled.name)).toBeUndefined();
+    expect(resolveConfiguredSubagentModel(models, localModelSlug(disabled))).toBeUndefined();
+    disabled.enabled = true;
+    expect(resolveConfiguredSubagentModel(models, disabled.name)).toBe(disabled);
+  });
+
+  it('fails closed on disabled exact model.name without falling through Tier-3 lastSegment and uses full list for catalogModelSlug', () => {
+    const disabled = { ...model('models/shared-tail', false), displayName: 'Disabled', externalModelName: 'shared-ext' };
+    const enabledTail = { ...model('models/team/shared-tail', true), displayName: 'Enabled Tail', externalModelName: 'shared-ext' };
+    const models = [disabled, enabledTail];
+    expect(resolveConfiguredSubagentModel(models, 'models/shared-tail')).toBeUndefined();
+    expect(resolveConfiguredSubagentModel(models, 'custom-shared-ext')).toBeUndefined();
+    expect(resolveConfiguredSubagentModel(models, localModelSlug(enabledTail))).toBe(enabledTail);
+    expect(resolveConfiguredSubagentModel(models, '')).toBeUndefined();
+    expect(resolveConfiguredSubagentModel(models, 'models/')).toBeUndefined();
+  });
+});

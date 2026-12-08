@@ -1,0 +1,292 @@
+import { getEffortForModel } from './reasoning-effort.js';
+import { config } from './config.js';
+import { providerRegistry } from './providers/provider-registry.js';
+import { logger } from './logger.js';
+import { Router } from './router.js';
+import { modelResolver } from './models.js';
+import { reload as reloadReasoningEffort } from './reasoning-effort.js';
+import { ANTIGRAVITY_CONTEXT } from './context/antigravity-context.js';
+import { registerBuiltinPlugins } from './plugins/builtin-plugins.js';
+import { toolCapabilityRegistry, ToolCapabilityRegistry } from './tool-capabilities.js';
+import { normalizeToolCall, stripUndeclaredInternalParams } from './tool-normalizer.js';
+import type { MappedRequest, OpenAIMessage } from './mapper.js';
+import type { StreamUsage } from './adapters/types.js';
+
+// Ensure built-in plugins are registered at module load time
+registerBuiltinPlugins();
+
+export function extractConvId(requestId: string): string {
+  const parts = requestId?.split('/') || [];
+  return parts.length >= 2 ? parts.slice(0, 2).join('/') : requestId;
+}
+
+interface ReasoningEntry {
+  data: string[];
+  timestamp: number;
+}
+
+const REASONING_TTL_MS = 30 * 60 * 1000; // 30 minutes
+const REASONING_MAX_SIZE = 1000;
+
+export const reasoningStore = new Map<string, ReasoningEntry>();
+
+export function cleanupReasoningStore(): void {
+  const now = Date.now();
+  for (const [key, entry] of reasoningStore) {
+    if (now - entry.timestamp > REASONING_TTL_MS) {
+      reasoningStore.delete(key);
+    }
+  }
+
+  // Enforce max size (delete oldest)
+  if (reasoningStore.size > REASONING_MAX_SIZE) {
+    const entries = Array.from(reasoningStore.entries()).sort((a, b) => a[1].timestamp - b[1].timestamp);
+    const toDelete = entries.slice(0, entries.length - REASONING_MAX_SIZE);
+    for (const [key] of toDelete) {
+      reasoningStore.delete(key);
+    }
+  }
+}
+
+export function saveReasoning(convId: string, thoughtText: string): void {
+  cleanupReasoningStore();
+  const existing = reasoningStore.get(convId);
+  if (existing) {
+    existing.data.push(thoughtText);
+    existing.timestamp = Date.now();
+  } else {
+    reasoningStore.set(convId, { data: [thoughtText], timestamp: Date.now() });
+  }
+}
+
+export function injectReasoning(messages: OpenAIMessage[], convId: string): void {
+  const entry = reasoningStore.get(convId);
+  if (!entry || entry.data.length === 0) {
+    return;
+  }
+  // Collect assistant message indices in chronological order
+  const asstIdxs: number[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i].role === 'assistant') asstIdxs.push(i);
+  }
+  // Inject store entries into the LAST N assistant messages only.
+  // Never fabricate reasoning_content from normal assistant text.
+  const injectCount = Math.min(entry.data.length, asstIdxs.length);
+  const msgOffset = asstIdxs.length - injectCount;
+  const storeOffset = entry.data.length - injectCount;
+  for (let i = 0; i < injectCount; i++) {
+    const msg = messages[asstIdxs[msgOffset + i]];
+    msg.reasoning_content = entry.data[storeOffset + i];
+  }
+}
+
+let router: Router;
+
+export function getRouter(): Router {
+  if (!router) {
+    router = new Router(config.providers, modelResolver, { retries: config.retries, backoffMs: config.backoffMs });
+  }
+  return router;
+}
+
+export function reloadRouter(): void {
+  config.reload();
+  providerRegistry.clearAdapterCache();
+  if (router) {
+    router.updateProviders(config.providers, { retries: config.retries, backoffMs: config.backoffMs });
+  }
+  modelResolver.reload();
+  reloadReasoningEffort();
+  logger.info('[engine] Router, config, and model maps reloaded');
+}
+
+export type StreamResponseChunk =
+  | { type: 'text'; content: string; provider?: string; resolvedModel?: string; sessionId?: string }
+  | {
+      type: 'thought';
+      content: string;
+      thoughtSignature?: string;
+      redactedThinking?: string;
+      provider?: string;
+      resolvedModel?: string;
+      sessionId?: string;
+    }
+  | {
+      type: 'tool-call';
+      id?: string;
+      name: string;
+      args: Record<string, unknown>;
+      provider?: string;
+      resolvedModel?: string;
+    }
+  | { type: 'done'; finishReason?: string; usage?: StreamUsage; provider?: string; resolvedModel?: string }
+  | { type: 'attempt'; provider: string; resolvedModel: string; attempt: number; status: string; fallback?: boolean };
+
+export async function* streamResponse(
+  mapped: MappedRequest,
+  modelId?: string,
+  abortSignal?: AbortSignal,
+): AsyncGenerator<StreamResponseChunk> {
+  const model = modelId || 'default';
+  const r = getRouter();
+  const providerIds = config.providers
+    .filter((p) => p.enabled)
+    .sort((a, b) => a.priority - b.priority)
+    .map((p) => p.id);
+
+  logger.info(`Intercept: ${model}`, {
+    messageCount: mapped.messages.length,
+    hasTools: !!mapped.tools && Object.keys(mapped.tools).length > 0,
+    hasSystem: !!mapped.system,
+    contextStripMode: config.contextStripMode,
+  });
+
+  try {
+    // Sync per-request tools into the capability registry for normalization
+    const requestTools = new ToolCapabilityRegistry();
+    requestTools.setDynamicTools(mapped.tools);
+
+    const gen = r.execute(
+      providerIds,
+      model,
+      mapped.messages,
+      mapped.tools as any,
+      {
+        maxTokens: mapped.maxTokens,
+        compactionEffort: mapped.compactionEffort,
+        requestTimeoutMs: config.requestTimeoutMs,
+        temperature: mapped.temperature,
+        topP: mapped.topP,
+        stopSequences: mapped.stopSequences,
+        ...(mapped.toolConfig ? { toolConfig: mapped.toolConfig } : {}),
+        providerOptions: {
+          ...mapped.providerOptions,
+          openai: {
+            ...mapped.providerOptions?.openai,
+            reasoningEffort:
+              mapped.providerOptions?.openai?.reasoningEffort ||
+              (getEffortForModel(model) === 'default' ? undefined : getEffortForModel(model)),
+          },
+        },
+      },
+      abortSignal,
+      mapped.system,
+    );
+
+    for await (const chunk of gen) {
+      const prov = (chunk as any).provider;
+      const rmodel = (chunk as any).resolvedModel;
+      const sid = (chunk as any).sessionId as string | undefined;
+      if (chunk.type === 'text') {
+        yield { type: 'text', content: chunk.content || '', provider: prov, resolvedModel: rmodel, sessionId: sid };
+      } else if (chunk.type === 'thought') {
+        yield {
+          type: 'thought',
+          content: chunk.content || '',
+          ...(chunk.thoughtSignature ? { thoughtSignature: chunk.thoughtSignature } : {}),
+          ...(chunk.redactedThinking ? { redactedThinking: chunk.redactedThinking } : {}),
+          provider: prov,
+          resolvedModel: rmodel,
+          sessionId: sid,
+        };
+      } else if (chunk.type === 'tool-call') {
+        const toolName = chunk.name || 'unknown';
+        const cleaned = stripUndeclaredInternalParams(chunk.args || {}, toolName, requestTools);
+        const normalized = normalizeToolCall(toolName, cleaned, requestTools);
+        yield {
+          type: 'tool-call',
+          ...(chunk.id ? { id: chunk.id } : {}),
+          name: normalized.name,
+          args: normalized.args,
+          provider: prov,
+          resolvedModel: rmodel,
+        };
+      } else if (chunk.type === 'done') {
+        yield {
+          type: 'done',
+          ...(chunk.finishReason ? { finishReason: chunk.finishReason } : {}),
+          ...(chunk.usage ? { usage: chunk.usage } : {}),
+          provider: prov,
+          resolvedModel: rmodel,
+        };
+      } else if (chunk.type === 'attempt') {
+        // A4: surface router's attempt events to the dashboard so failover
+        // telemetry is visible. The downstream consumer in index.ts already
+        // handles 'attempt' chunks — it was just never receiving them.
+        yield {
+          type: 'attempt',
+          provider: prov || '',
+          resolvedModel: rmodel || '',
+          attempt: (chunk as any).attempt ?? 1,
+          status: (chunk as any).status || 'trying',
+          fallback: (chunk as any).fallback,
+        };
+      } else if (chunk.type === 'error') {
+        throw new Error(chunk.content || 'router error');
+      }
+    }
+  } catch (err: any) {
+    logger.error(`[engine] stream error`, { error: err.message });
+    throw err;
+  }
+}
+
+export async function generateResponse(
+  mapped: MappedRequest,
+  modelId?: string,
+): Promise<{ text: string; finishReason: string | null; usage?: StreamUsage }> {
+  const model = modelId || 'default';
+  const r = getRouter();
+  const providerIds = config.providers
+    .filter((p) => p.enabled)
+    .sort((a, b) => a.priority - b.priority)
+    .map((p) => p.id);
+
+  try {
+    const gen = r.execute(
+      providerIds,
+      model,
+      mapped.messages,
+      mapped.tools as any,
+      {
+        maxTokens: mapped.maxTokens,
+        compactionEffort: mapped.compactionEffort,
+        requestTimeoutMs: config.requestTimeoutMs,
+        temperature: mapped.temperature,
+        topP: mapped.topP,
+        stopSequences: mapped.stopSequences,
+        ...(mapped.toolConfig ? { toolConfig: mapped.toolConfig } : {}),
+        providerOptions: {
+          ...mapped.providerOptions,
+          openai: {
+            ...mapped.providerOptions?.openai,
+            reasoningEffort:
+              mapped.providerOptions?.openai?.reasoningEffort ||
+              (getEffortForModel(model) === 'default' ? undefined : getEffortForModel(model)),
+          },
+        },
+      },
+      undefined,
+      mapped.system,
+    );
+
+    let text = '';
+    let finishReason: string | undefined;
+    let usage: StreamUsage | undefined;
+    for await (const chunk of gen) {
+      if (chunk.type === 'text') text += chunk.content || '';
+      if (chunk.type === 'done') {
+        if (chunk.finishReason) finishReason = chunk.finishReason;
+        if (chunk.usage) usage = { ...usage, ...chunk.usage };
+      }
+      if (chunk.type === 'error') throw new Error(chunk.content);
+    }
+    return { text, finishReason: finishReason || 'STOP', ...(usage ? { usage } : {}) };
+  } catch (err: any) {
+    logger.error(`[engine] generate error`, { error: err.message });
+    return { text: `Error: ${err.message}`, finishReason: 'ERROR' };
+  }
+}
+
+// Auto-cleanup every 5 minutes
+setInterval(cleanupReasoningStore, 5 * 60 * 1000).unref();

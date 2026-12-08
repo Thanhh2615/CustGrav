@@ -1,0 +1,39 @@
+CustGrav
+Copyright 2026 Thanhh2615
+
+License Scope:
+- The root CustGrav project, including packages/kernel (@custgrav/kernel),
+  packages/runtime (@custgrav/runtime), and packages/cli (@custgrav/cli), is
+  licensed under the Apache License, Version 2.0 (see LICENSE).
+- The centralized routing hub workspace packages/hub (@custgrav/hub) is
+  licensed under the MIT License (see packages/hub/LICENSE).
+
+===============================================================================
+Third-Party Components and Upstream Notices
+===============================================================================
+
+1. antigravity-proxy (MIT License)
+   Source: https://github.com/12errh/antigravity-proxy
+   Commit: 457d0490ffdca79cce99b4c0acfb059aa83426b9
+   Copyright (c) 2026 Antigravity Proxy
+   License text: THIRD_PARTY_LICENSES/antigravity-proxy.MIT
+   Workspace license: packages/hub/LICENSE
+
+   Selected HTTP hub routing, provider discovery, dashboard, history, pricing,
+   reasoning, context, and utility modules in packages/hub are adapted from
+   this revision. CustGrav integrates them as an authenticated local/remote
+   HTTP Gemini hub with isolated SQLite persistence, lifecycle CLI management,
+   shared protocol kernel codecs, security hardening, and automated tests.
+   Provider tables and pricing entries are editable defaults and token/cost
+   totals are estimates.
+
+2. Chart.js v4.4.7 (MIT License)
+   Homepage: https://www.chartjs.org/
+   Source: https://github.com/chartjs/Chart.js
+   Copyright (c) 2014-2024 Chart.js Contributors
+   License text: THIRD_PARTY_LICENSES/chartjs.MIT
+   Bundled file: packages/hub/console/vendor/chart.umd.js
+
+   Bundled UMD library used for request/usage analytics charts in the Web
+   Console (includes @kurkle/color v0.3.2 as part of the official Chart.js
+   v4.4.7 UMD bundle, also under the MIT License).

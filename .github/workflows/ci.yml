@@ -15,39 +15,278 @@ concurrency:
 
 jobs:
   test:
-    name: build and test on ${{ matrix.os }}
+    name: build and test on ${{ matrix.os }} (Node ${{ matrix.node-version }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        node-version: ['22', '24']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: '24'
+          node-version: ${{ matrix.node-version }}
           cache: npm
       - run: npm ci --ignore-scripts
+      - name: Production dependency audit
+        run: npm audit --omit=dev --audit-level=high
       - run: npm run build
-      - run: npm run gateway:install
-      - run: npm run gateway:build
-      - run: node --check scripts/deploy.mjs
+      - run: npm run hub:build
+      - run: npm --workspace=@custgrav/kernel run typecheck
+      - run: npx tsc -p packages/kernel/tsconfig.cjs.json --noEmit
+      - run: npm --workspace=@custgrav/runtime run typecheck
+      - run: npm --workspace=@custgrav/hub run typecheck
+      - name: Syntax check CLI, console, and build scripts
+        shell: bash
+        run: |
+          node <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { execFileSync } = require('node:child_process');
+
+          function walk(dir) {
+            const out = [];
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) out.push(...walk(full));
+              else out.push(full);
+            }
+            return out.sort();
+          }
+
+          const targets = [
+            ...walk(path.join('packages', 'cli')).filter((p) => p.endsWith('.mjs')),
+            ...walk(path.join('packages', 'hub', 'console', 'js')).filter((p) => p.endsWith('.js')),
+            path.join('packages', 'kernel', 'build.mjs'),
+            'eslint.config.mjs',
+          ];
+          for (const file of targets) {
+            execFileSync(process.execPath, ['--check', file], { stdio: 'inherit' });
+          }
+          console.log(`PASS: node --check passed for ${targets.length} files.`);
+          EOF
+      - run: npm run lint
+      - run: npm run format:check
       - name: Unit and fixture deployment tests
         env:
           HTTP_PROXY: http://127.0.0.1:9
           HTTPS_PROXY: http://127.0.0.1:9
           NO_PROXY: 127.0.0.1,localhost
         run: npm test
-      - run: npm run lint
-      - name: Gateway and desktop integration
+      - name: Hub and web console tests
         env:
           HTTP_PROXY: http://127.0.0.1:9
           HTTPS_PROXY: http://127.0.0.1:9
           NO_PROXY: 127.0.0.1,localhost
-        run: npm run gateway:test
-      - run: npm run test:integration
-      - name: Compiled files must match source
-        run: git diff --exit-code -- dist
+        run: npm run hub:test
+      - name: Integration smoke test
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: npm run test:integration
+      - name: Compiled runtime must match source (tracked and untracked)
+        shell: bash
+        run: |
+          git diff --exit-code -- packages/runtime/dist
+          untracked="$(git ls-files --others --exclude-standard -- packages/runtime/dist)"
+          if [ -n "$untracked" ]; then
+            echo "Untracked files found under packages/runtime/dist:"
+            echo "$untracked"
+            exit 1
+          fi
+      - name: Verify runtime/hub dist invariants, manifest hashes, docs parity, and legacy token ban
+        shell: bash
+        run: |
+          node <<'EOF'
+          const crypto = require('node:crypto');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { execFileSync } = require('node:child_process');
+
+          function walk(dir, base = dir) {
+            const out = [];
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) out.push(...walk(full, base));
+              else out.push(path.relative(base, full).replace(/\\/g, '/'));
+            }
+            return out.sort();
+          }
+
+          // 1. Runtime dist invariants: LF-only, no dist/overlay/, zero unrewritten @custgrav/kernel requires, SHA-256 manifest match
+          const distRoot = path.join('packages', 'runtime', 'dist');
+          if (fs.existsSync(path.join(distRoot, 'overlay'))) {
+            throw new Error('Unexpected packages/runtime/dist/overlay directory');
+          }
+          const badRequire = /require\((['"])@custgrav\/kernel/;
+          const actualJsFiles = [];
+          for (const rel of walk(distRoot)) {
+            if (!rel.endsWith('.js') && !rel.endsWith('.json')) continue;
+            const buf = fs.readFileSync(path.join(distRoot, rel));
+            if (buf.includes(0x0d)) throw new Error(`CRLF byte found in ${distRoot}/${rel}`);
+            if (rel.endsWith('.js')) {
+              actualJsFiles.push(rel);
+              if (badRequire.test(buf.toString('utf8'))) {
+                throw new Error(`Unrewritten @custgrav/kernel require in ${distRoot}/${rel}`);
+              }
+            }
+          }
+          const manifestPath = path.join(distRoot, 'manifest.json');
+          const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+          if (!Array.isArray(manifest.files) || manifest.files.length === 0) {
+            throw new Error('packages/runtime/dist/manifest.json has no file entries');
+          }
+          const manifestPaths = manifest.files.map((entry) => entry.path).sort();
+          if (manifestPaths.length !== actualJsFiles.length || manifestPaths.some((p, i) => p !== actualJsFiles[i])) {
+            throw new Error(`manifest.json file list mismatch (manifest=${manifestPaths.length}, disk=${actualJsFiles.length})`);
+          }
+          for (const entry of manifest.files) {
+            const filePath = path.join(distRoot, entry.path);
+            const actualHash = crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+            if (actualHash !== entry.sha256) {
+              throw new Error(`SHA-256 mismatch for ${distRoot}/${entry.path}: expected ${entry.sha256}, got ${actualHash}`);
+            }
+          }
+
+          // 2. Hub dist invariants: vendored kernel present, LF-only JS, zero bare @custgrav/kernel specifiers
+          const hubDistRoot = path.join('packages', 'hub', 'dist');
+          if (!fs.existsSync(path.join(hubDistRoot, 'kernel', 'index.js'))) {
+            throw new Error('Missing vendored packages/hub/dist/kernel/index.js');
+          }
+          const badBareKernel = /(?:\bfrom\s*|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)(['"])@custgrav\/kernel(?:\/[^'"\r\n]+)?\1/;
+          let hubJsCount = 0;
+          for (const rel of walk(hubDistRoot)) {
+            if (!rel.endsWith('.js')) continue;
+            hubJsCount++;
+            const buf = fs.readFileSync(path.join(hubDistRoot, rel));
+            if (buf.includes(0x0d)) throw new Error(`CRLF byte found in ${hubDistRoot}/${rel}`);
+            const text = buf.toString('utf8');
+            const m = text.match(badBareKernel);
+            if (m) throw new Error(`Unrewritten @custgrav/kernel specifier (${m[0]}) in ${hubDistRoot}/${rel}`);
+          }
+
+          // 3. Bilingual docs 1:1 parity, LF-only, and zero broken relative Markdown links
+          const allDocs = walk('docs').filter((p) => p.endsWith('.md'));
+          const enDocs = allDocs.filter((p) => !p.startsWith('vi/'));
+          const viDocs = allDocs.filter((p) => p.startsWith('vi/')).map((p) => p.slice(3));
+          if (enDocs.length !== viDocs.length || enDocs.some((p, i) => p !== viDocs[i])) {
+            throw new Error(`Docs EN/VI parity mismatch (EN=${enDocs.length}, VI=${viDocs.length})`);
+          }
+          const linkRe = /!?\[[^\]]*\]\(([^)]+)\)/g;
+          for (const file of ['README.md', 'README.vi.md', 'CHANGELOG.md', 'NOTICE', 'SECURITY.md', ...allDocs.map((p) => `docs/${p}`)]) {
+            const buf = fs.readFileSync(file);
+            if (buf.includes(0x0d)) throw new Error(`CRLF byte found in ${file}`);
+            const stripped = buf.toString('utf8').replace(/```[\s\S]*?```/g, '');
+            let m;
+            while ((m = linkRe.exec(stripped)) !== null) {
+              const raw = m[1].trim().split(/\s+/)[0];
+              if (/^(https?:|mailto:|#)/i.test(raw)) continue;
+              const target = raw.split('#')[0];
+              if (target && !fs.existsSync(path.resolve(path.dirname(file), target))) {
+                throw new Error(`Broken link in ${file}: ${raw}`);
+              }
+            }
+          }
+
+          // 4. Clean-break legacy naming guard (zero hits across tracked and untracked files)
+          const bannedPattern = [
+            ['antigravity', 'add', 'model'].join('-'),
+            ['antigravity', 'gateway'].join('-'),
+            ['ANTIGRAVITY', 'ADDON', ''].join('_'),
+            ['antigravity', 'addon', ''].join('-'),
+            ['repack', 'ps1'].join('\\.'),
+            ['repatch', 'bat'].join('\\.'),
+            ['deploy', 'linux'].join('_'),
+            ['deploy', 'ps1'].join('\\.'),
+            ['deploy', 'sh'].join('\\.'),
+          ].join('|');
+          try {
+            const hits = execFileSync('git', ['grep', '-n', '-i', '-E', bannedPattern], { encoding: 'utf8' });
+            throw new Error(`Banned legacy references found in tracked files:\n${hits}`);
+          } catch (err) {
+            if (err.status !== 1) throw err;
+          }
+          const untrackedFiles = execFileSync('git', ['ls-files', '--others', '--exclude-standard', '-z'], { encoding: 'utf8' })
+            .split('\0')
+            .filter(Boolean);
+          const bannedRe = new RegExp(bannedPattern, 'i');
+          for (const rel of untrackedFiles) {
+            if (!fs.existsSync(rel) || !fs.statSync(rel).isFile()) continue;
+            const buf = fs.readFileSync(rel);
+            if (buf.includes(0x00)) continue;
+            const text = buf.toString('utf8');
+            if (bannedRe.test(text)) {
+              throw new Error(`Banned legacy reference found in untracked file: ${rel}`);
+            }
+          }
+          console.log(
+            `PASS: runtime manifest (${manifest.files.length} SHA-256 verified), hub dist (${hubJsCount} JS self-contained), ${enDocs.length} EN + ${viDocs.length} VI docs, 0 legacy tokens.`,
+          );
+          EOF
+      - name: Clean npm tarball pack and install smoke test
+        shell: bash
+        run: |
+          node <<'EOF'
+          const fs = require('node:fs');
+          const os = require('node:os');
+          const path = require('node:path');
+          const { execFileSync } = require('node:child_process');
+
+          const isWin = process.platform === 'win32';
+          const comspec = process.env.ComSpec || 'cmd.exe';
+          const quoteCmd = (arg) => (/[\s"&|<>^()]/.test(arg) ? `"${arg.replace(/"/g, '""')}"` : arg);
+          const runBin = (bin, args, opts = {}) => {
+            if (!isWin) return execFileSync(bin, args, opts);
+            const line = [bin, ...args].map(quoteCmd).join(' ');
+            return execFileSync(comspec, ['/d', '/s', '/c', `"${line}"`], { ...opts, windowsVerbatimArguments: true });
+          };
+          const npmCmd = isWin ? 'npm.cmd' : 'npm';
+          const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'custgrav-pack-smoke-'));
+          try {
+            const packJson = runBin(npmCmd, ['pack', '--json', '--pack-destination', tmp], {
+              encoding: 'utf8',
+            });
+            const [packed] = JSON.parse(packJson);
+            if (!packed?.filename) throw new Error('npm pack did not report a tarball filename');
+            const forbidden = packed.files
+              .map((f) => f.path)
+              .filter(
+                (p) =>
+                  /(^|\/)(test|src)\//.test(p) ||
+                  p.endsWith('.map') ||
+                  p.endsWith('.d.ts') ||
+                  p === 'brand/logo.png',
+              );
+            if (forbidden.length > 0) {
+              throw new Error(`Forbidden files found in npm tarball:\n${forbidden.join('\n')}`);
+            }
+
+            const tgz = path.join(tmp, packed.filename);
+            const inst = path.join(tmp, 'inst');
+            fs.mkdirSync(inst, { recursive: true });
+            runBin(npmCmd, ['--prefix', inst, 'install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', tgz], {
+              stdio: 'inherit',
+            });
+
+            const bin = path.join(inst, 'node_modules', '.bin', isWin ? 'custgrav.cmd' : 'custgrav');
+            const cases = [
+              ['--version'],
+              ['--help'],
+              ['up', '--help'],
+              ['host', '--help'],
+              ['doctor', '--help'],
+              ['hub', '--help'],
+            ];
+            for (const args of cases) {
+              runBin(bin, args, { cwd: tmp, stdio: 'inherit' });
+            }
+            console.log(`PASS: tarball ${packed.filename} (${packed.files.length} files, ${packed.size} bytes) installed and passed ${cases.length} CLI smoke checks.`);
+          } finally {
+            fs.rmSync(tmp, { recursive: true, force: true });
+          }
+          EOF

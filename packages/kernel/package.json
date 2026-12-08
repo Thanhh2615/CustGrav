@@ -1,0 +1,57 @@
+{
+  "name": "@custgrav/kernel",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Pure TypeScript protocol kernel shared by CustGrav runtime and hub",
+  "type": "module",
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/esm/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/esm/index.d.ts",
+      "import": "./dist/esm/index.js",
+      "require": "./dist/cjs/index.js"
+    },
+    "./capabilities": {
+      "types": "./dist/esm/capabilities.d.ts",
+      "import": "./dist/esm/capabilities.js",
+      "require": "./dist/cjs/capabilities.js"
+    },
+    "./reasoning": {
+      "types": "./dist/esm/reasoning.d.ts",
+      "import": "./dist/esm/reasoning.js",
+      "require": "./dist/cjs/reasoning.js"
+    },
+    "./inline-think": {
+      "types": "./dist/esm/inline-think.d.ts",
+      "import": "./dist/esm/inline-think.js",
+      "require": "./dist/cjs/inline-think.js"
+    },
+    "./signatures": {
+      "types": "./dist/esm/signatures.d.ts",
+      "import": "./dist/esm/signatures.js",
+      "require": "./dist/cjs/signatures.js"
+    },
+    "./usage": {
+      "types": "./dist/esm/usage.d.ts",
+      "import": "./dist/esm/usage.js",
+      "require": "./dist/cjs/usage.js"
+    },
+    "./compat-cache": {
+      "types": "./dist/esm/compat-cache.d.ts",
+      "import": "./dist/esm/compat-cache.js",
+      "require": "./dist/cjs/compat-cache.js"
+    },
+    "./codecs": {
+      "types": "./dist/esm/codecs/index.d.ts",
+      "import": "./dist/esm/codecs/index.js",
+      "require": "./dist/cjs/codecs/index.js"
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc -p tsconfig.esm.json --noEmit"
+  },
+  "license": "Apache-2.0"
+}
