@@ -66,7 +66,7 @@ function translateRequest(provider, body, modelName, apiFormat, stateKey, option
     if (format === 'google')
         return google.mapGeminiToGoogle(body, modelName);
     if (format === 'openai-responses')
-        return openaiResponses.mapGeminiToOpenAIResponses(body, modelName, stateKey);
+        return openaiResponses.mapGeminiToOpenAIResponses(body, modelName, stateKey, options);
     if (format === 'anthropic')
         return anthropic.mapGeminiToAnthropic(body, modelName, stateKey, options);
     return openai.mapGeminiToOpenAI(body, modelName, stateKey);

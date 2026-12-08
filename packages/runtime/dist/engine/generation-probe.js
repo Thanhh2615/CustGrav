@@ -161,11 +161,7 @@ async function sendProbeTurn(model, body, stream) {
     catch {
         thrown = true;
     }
-    const status = thrown || response.errored
-        ? response.statusCode >= 400
-            ? response.statusCode
-            : 502
-        : response.statusCode;
+    const status = thrown || response.errored ? (response.statusCode >= 400 ? response.statusCode : 502) : response.statusCode;
     return { status, payloads: responsePayloads(response.text()) };
 }
 const tools = [

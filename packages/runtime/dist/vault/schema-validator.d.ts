@@ -42,6 +42,32 @@ export declare function validateGenerateContentRequest(body: unknown): Validatio
  * Validates an OpenAI-style streaming chunk.
  */
 export declare function validateOpenAiChunk(chunk: unknown): ValidationResult;
+export type OrchestratorRolesFallbackMode = 'auto' | 'never';
+export type OrchestratorRolesMergeMode = 'merge' | 'replace';
+export type OrchestratorRolesPlacement = 'append' | 'prepend';
+export type OrchestratorRoleIdMode = 'exact' | 'group' | 'both';
+export interface OrchestratorRoleListPair {
+    orchestrators?: string[];
+    executors?: string[];
+}
+export interface OrchestratorRolesConfig {
+    schemaVersion: 1;
+    fallbackSynthesis: OrchestratorRolesFallbackMode;
+    mode: OrchestratorRolesMergeMode;
+    customPlacement: OrchestratorRolesPlacement;
+    filterByUpstreamCatalog: boolean;
+    roleIdMode: OrchestratorRoleIdMode;
+    nativeSeeds?: OrchestratorRoleListPair;
+    pinned?: OrchestratorRoleListPair;
+    exclude?: OrchestratorRoleListPair;
+    swarmDefaultWorkerModel?: string;
+    includeCustomInSwarmSuggestedModels?: boolean;
+}
+export declare const DEFAULT_ORCHESTRATOR_ROLES_CONFIG: OrchestratorRolesConfig;
+/** Validate and normalize an `orchestrator_roles_config.json` payload. */
+export declare function validateOrchestratorRolesConfig(raw: unknown): ValidationResult & {
+    value?: OrchestratorRolesConfig;
+};
 /**
  * Validates an Anthropic streaming event.
  */

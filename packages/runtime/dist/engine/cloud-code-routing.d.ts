@@ -6,6 +6,7 @@ interface TierResponse {
 type TierLookup = (headers: IncomingHttpHeaders, body: Buffer, signal: AbortSignal) => Promise<TierResponse>;
 /** Read account routing with the same identity/project; never replay a generation. */
 export declare const fetchCloudCodeTier: TierLookup;
+export declare function callerKey(headers: IncomingHttpHeaders): string | undefined;
 /**
  * Antigravity IDE 2.5.5 uses production Cloud Code until loadCodeAssist reveals
  * the account tier, then moves non-GCP tiers to daily Cloud Code. A loopback

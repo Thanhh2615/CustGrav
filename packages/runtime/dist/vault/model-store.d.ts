@@ -1,3 +1,6 @@
+import { type OrchestratorRoleListPair, type OrchestratorRolesConfig } from './schema-validator';
+export type { OrchestratorRoleListPair, OrchestratorRolesConfig };
+import { type ModelAuthMode } from '../fleet/codex-auth';
 import { writeCustomModelCatalog } from '../catalog/catalog-manifest';
 export { writeCustomModelCatalog };
 /**
@@ -21,6 +24,7 @@ export interface ModelEntry {
     displayName?: string;
     description?: string;
     enabled?: boolean;
+    authMode?: ModelAuthMode;
     nativeRoles?: ('orchestrator' | 'executor')[];
     encrypted?: boolean;
     [key: string]: unknown;
@@ -33,9 +37,38 @@ export interface SecretCodec {
 export declare function normalizeModelConfig(payload: unknown): ModelEntry[];
 export declare function readModelConfig(filename: string): ModelEntry[];
 export declare function writeJsonAtomic(filename: string, value: unknown): void;
+export declare const ENCRYPTED_SECRET_PREFIX_RE: RegExp;
+export declare function hasEncryptedSecretPrefix(value: unknown): value is string;
 export declare function isMaskedSecret(value: unknown): boolean;
 export declare function decodeSecret(value: string | undefined, codec: SecretCodec): string;
 export declare function redactModel(model: ModelEntry): ModelEntry;
+export interface CredentialTransitionInput {
+    next: {
+        provider: string;
+        apiUrl: string;
+        apiKey?: string;
+        authMode?: ModelAuthMode;
+        customHeaders?: Record<string, unknown>;
+        googleAccounts?: unknown[];
+    };
+    existing?: {
+        provider: string;
+        apiUrl: string;
+        apiKey?: string;
+        authMode?: unknown;
+        googleAccounts?: unknown[];
+    };
+    originChanged: boolean;
+    suppliedApiKey: string | undefined;
+    suppliedCustomHeaders?: Record<string, string>;
+    suppliedGoogleAccounts?: unknown[];
+    treatExistingKeyEchoAsMasked?: boolean;
+}
+export declare function validateCredentialTransition({ next, existing, originChanged, suppliedApiKey, suppliedCustomHeaders, suppliedGoogleAccounts, treatExistingKeyEchoAsMasked, }: CredentialTransitionInput): {
+    authModeChanged: boolean;
+    prevAuthMode: ModelAuthMode | undefined;
+    nextAuthMode: ModelAuthMode;
+};
 /** All writes are atomic read/modify/write operations serialized per store path. */
 export declare class ModelStore {
     readonly filename: string;
@@ -68,6 +101,9 @@ export declare class ModelStore {
     private applySetReasoningEffort;
     setReasoningEffort(target: ReasoningEffortTarget, effort: string | undefined): void;
     setReasoningEffortAsync(target: ReasoningEffortTarget, effort: string | undefined): Promise<void>;
+    private applySetNativeRoles;
+    setModelNativeRoles(name: string, nativeRoles: ('orchestrator' | 'executor')[]): ModelEntry;
+    setModelNativeRolesAsync(name: string, nativeRoles: ('orchestrator' | 'executor')[]): Promise<ModelEntry>;
     private applyImport;
     import(payload: unknown): number;
     importAsync(payload: unknown): Promise<number>;
@@ -76,4 +112,24 @@ export declare class ModelStore {
         models: ModelEntry[];
     };
 }
+export type OrchestratorRolesConfigSource = 'default' | 'file' | 'corrupt-fallback';
+export declare function getDefaultOrchestratorRolesConfig(): OrchestratorRolesConfig;
+/**
+ * Load `orchestrator_roles_config.json` with stat-fingerprint caching.
+ * Returns defaults without creating a file when absent, and fails open with a warning if corrupt.
+ */
+export declare function loadOrchestratorRolesConfigState(dataDirectory: string, options?: {
+    onWarn?: (message: string) => void;
+}): {
+    config: OrchestratorRolesConfig;
+    source: OrchestratorRolesConfigSource;
+};
+export declare function loadOrchestratorRolesConfig(dataDirectory: string, options?: {
+    onWarn?: (message: string) => void;
+}): OrchestratorRolesConfig;
+export declare function saveOrchestratorRolesConfig(dataDirectory: string, input: unknown): OrchestratorRolesConfig;
+export declare function saveOrchestratorRolesConfigAsync(dataDirectory: string, input: unknown): Promise<OrchestratorRolesConfig>;
+export declare function resetOrchestratorRolesConfig(dataDirectory: string): OrchestratorRolesConfig;
+export declare function resetOrchestratorRolesConfigAsync(dataDirectory: string): Promise<OrchestratorRolesConfig>;
+export declare function updateOrchestratorRolesConfigAsync(dataDirectory: string, mutator: (current: OrchestratorRolesConfig) => unknown | Promise<unknown>): Promise<OrchestratorRolesConfig>;
 //# sourceMappingURL=model-store.d.ts.map

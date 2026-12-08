@@ -125,4 +125,20 @@ export declare function getRecentModelNames(): string[];
 export declare function clearDiagnostics(): {
     success: boolean;
 };
+export interface OrchestratorRolesDiagnosticsSnapshot {
+    aicodeMendelActive: boolean;
+    aicodeFetchConfigSeen: boolean;
+    seedDrift: boolean;
+    lastEvent?: string | null;
+    counters?: {
+        cloudCodeMerged: number;
+        aicodeMerged: number;
+        synthesized: number;
+        seedDrift: number;
+        parseWarnings: number;
+        unchanged: number;
+    };
+}
+export declare function setOrchestratorRolesDiagnostics(snapshot: OrchestratorRolesDiagnosticsSnapshot): void;
+export declare function getOrchestratorRolesDiagnostics(): OrchestratorRolesDiagnosticsSnapshot;
 //# sourceMappingURL=diagnostics.d.ts.map

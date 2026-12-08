@@ -71,6 +71,7 @@ export interface ToolCallTracker {
         id: string;
         paired: boolean;
     };
+    hasPendingCalls(): boolean;
     drainOrphanedCalls(): Array<{
         id: string;
         name: string;

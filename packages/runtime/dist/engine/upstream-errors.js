@@ -153,7 +153,10 @@ async function boundedErrorBody(upstream) {
     catch {
         // Fall back to raw bytes when error response is truncated/corrupt compressed data.
     }
-    return raw.toString('utf8').replace(/^\uFEFF/, '').trim();
+    return raw
+        .toString('utf8')
+        .replace(/^\uFEFF/, '')
+        .trim();
 }
 exports.CONTEXT_OVERFLOW_MESSAGE = 'Request exceeds the model context window: the input token count exceeds the maximum number of tokens allowed.';
 function extractErrorFields(bodyOrObj) {

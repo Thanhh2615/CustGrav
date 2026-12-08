@@ -15,8 +15,9 @@ window.addEventListener('DOMContentLoaded', () => {
     const states = new Map();
     const toolbarParents = new Set();
     const style = document.createElement('style');
-    style.textContent = '[data-agy-context-toolbar]{display:inline-flex!important;align-items:center;gap:2px;max-width:100%}' +
-        '[data-agy-context-toolbar]>[data-testid="model-selector-trigger"]{min-width:0;flex:0 1 auto}';
+    style.textContent =
+        '[data-agy-context-toolbar]{display:inline-flex!important;align-items:center;gap:2px;max-width:100%}' +
+            '[data-agy-context-toolbar]>[data-testid="model-selector-trigger"]{min-width:0;flex:0 1 auto}';
     document.head.append(style);
     const limits = new Map();
     let stopped = false;
@@ -39,7 +40,10 @@ window.addEventListener('DOMContentLoaded', () => {
         }
         return true;
     };
-    const cleanText = (raw) => raw.replace(/[▾▲▼◂▸◀▶]/g, '').replace(/\s+/g, ' ').trim();
+    const cleanText = (raw) => raw
+        .replace(/[▾▲▼◂▸◀▶]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
     const readFilteredText = (node, includeOpacity70) => {
         let out = '';
         for (const child of Array.from(node.childNodes)) {
@@ -47,7 +51,8 @@ window.addEventListener('DOMContentLoaded', () => {
                 out += child.textContent || '';
             else if (child.nodeType === 1) {
                 const el = child;
-                if (el.classList?.contains('agy-trigger-effort') || (!includeOpacity70 && el.classList?.contains('opacity-70'))) {
+                if (el.classList?.contains('agy-trigger-effort') ||
+                    (!includeOpacity70 && el.classList?.contains('opacity-70'))) {
                     continue;
                 }
                 out += readFilteredText(el, includeOpacity70);
@@ -67,8 +72,7 @@ window.addEventListener('DOMContentLoaded', () => {
         // Native 2.23 also puts .no-focus-agent-input on the model toolbar itself.
         // A composer must contain an editor; a styling class alone is not an editor.
         const editorSelector = 'textarea, [role="combobox"][contenteditable="true"]';
-        const candidates = Array.from(document.querySelectorAll(composerSelector))
-            .filter((candidate) => visible(candidate) && (candidate.matches(editorSelector) || candidate.querySelector(editorSelector)));
+        const candidates = Array.from(document.querySelectorAll(composerSelector)).filter((candidate) => visible(candidate) && (candidate.matches(editorSelector) || candidate.querySelector(editorSelector)));
         return candidates
             .filter((candidate) => !candidates.some((other) => other !== candidate && candidate.contains(other)))
             .sort((a, b) => Number(b.matches(editorSelector)) - Number(a.matches(editorSelector)));
@@ -111,11 +115,13 @@ window.addEventListener('DOMContentLoaded', () => {
                 if (button.hasAttribute('data-agy-context-ring') || !visible(button))
                     return false;
                 const name = text(button);
-                if (!name || name.length > 120 || /attach|add context|mention|send|submit/i.test(button.getAttribute('aria-label') || ''))
+                if (!name ||
+                    name.length > 120 ||
+                    /attach|add context|mention|send|submit/i.test(button.getAttribute('aria-label') || ''))
                     return false;
-                return customNames.includes(name.toLowerCase()) ||
+                return (customNames.includes(name.toLowerCase()) ||
                     (/\b(gemini|claude|sonnet|opus|haiku|gpt|deepseek|qwen|llama|mistral)\b/i.test(name) &&
-                        !!button.querySelector('svg, .codicon-chevron-down'));
+                        !!button.querySelector('svg, .codicon-chevron-down')));
             });
         }
         if (!trigger || !visible(trigger))
@@ -135,7 +141,8 @@ window.addEventListener('DOMContentLoaded', () => {
         const title = conversationTitle(composer) ||
             conversationTitle(trigger) ||
             (panel ? conversationTitle(panel) : undefined) ||
-            titleFrom(panel?.querySelector('[data-testid="conversation-title"], [data-testid="cascade-title"]')?.textContent);
+            titleFrom(panel?.querySelector('[data-testid="conversation-title"], [data-testid="cascade-title"]')
+                ?.textContent);
         return {
             trigger,
             modelName,
@@ -239,7 +246,11 @@ window.addEventListener('DOMContentLoaded', () => {
             state.target = current;
             if (typeof usage.maxTokens === 'number' && Number.isSafeInteger(usage.maxTokens) && usage.maxTokens > 0) {
                 if (usage.limitSource === 'public-catalog')
-                    limits.set(requested.modelName, { maxTokens: usage.maxTokens, limitSource: usage.limitSource, expires: Date.now() + 300000 });
+                    limits.set(requested.modelName, {
+                        maxTokens: usage.maxTokens,
+                        limitSource: usage.limitSource,
+                        expires: Date.now() + 300000,
+                    });
             }
             else {
                 const cached = limits.get(requested.modelName);
@@ -252,9 +263,7 @@ window.addEventListener('DOMContentLoaded', () => {
             const hasValidPrevious = (state.usage?.source === 'measured' || state.usage?.source === 'estimated') &&
                 typeof state.usage.currentTokens === 'number' &&
                 Number.isFinite(state.usage.currentTokens);
-            const sameConversation = !usage.conversationId ||
-                !state.usage?.conversationId ||
-                usage.conversationId === state.usage.conversationId;
+            const sameConversation = !usage.conversationId || !state.usage?.conversationId || usage.conversationId === state.usage.conversationId;
             if (!hasValidCurrent && hasValidPrevious && sameConversation) {
                 state.usage = {
                     ...state.usage,
@@ -296,13 +305,23 @@ window.addEventListener('DOMContentLoaded', () => {
         if (!namesPending && Date.now() - namesAt > 30000) {
             namesAt = Date.now();
             namesPending = true;
-            void electron_1.ipcRenderer.invoke('storage:get-custom-models').then((models) => {
+            void electron_1.ipcRenderer
+                .invoke('storage:get-custom-models')
+                .then((models) => {
                 if (stopped || yielded)
                     return;
-                customNames = Array.isArray(models) ? models.flatMap((model) => [model.displayName, model.name])
-                    .filter((name) => typeof name === 'string').map((name) => name.toLowerCase()) : [];
+                customNames = Array.isArray(models)
+                    ? models
+                        .flatMap((model) => [model.displayName, model.name])
+                        .filter((name) => typeof name === 'string')
+                        .map((name) => name.toLowerCase())
+                    : [];
                 schedule();
-            }).catch(() => { }).finally(() => { namesPending = false; });
+            })
+                .catch(() => { })
+                .finally(() => {
+                namesPending = false;
+            });
         }
         // One trigger owns one ring, even if future native DOM changes provide
         // several plausible composer containers for the same model control.
@@ -331,7 +350,8 @@ window.addEventListener('DOMContentLoaded', () => {
                 ring.type = 'button';
                 ring.dataset.agyContextRing = '';
                 ring.className = 'agy-context-usage';
-                ring.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;flex:none;background:transparent;border:0;color:inherit;opacity:.75;padding:3px;cursor:help;';
+                ring.style.cssText =
+                    'display:inline-flex;align-items:center;justify-content:center;flex:none;background:transparent;border:0;color:inherit;opacity:.75;padding:3px;cursor:help;';
                 state = { composer, target, ring, inFlight: false, queued: false, discover: false, lastRequest: 0 };
                 const ownState = state;
                 ring.addEventListener('click', (event) => {
@@ -357,7 +377,10 @@ window.addEventListener('DOMContentLoaded', () => {
     function schedule() {
         if (stopped || yielded || document.hidden || debounce)
             return;
-        debounce = setTimeout(() => { debounce = undefined; refresh(); }, 100);
+        debounce = setTimeout(() => {
+            debounce = undefined;
+            refresh();
+        }, 100);
     }
     const observer = new MutationObserver((records) => {
         if (stopped || yielded || document.hidden)

@@ -1,7 +1,11 @@
 "use strict";
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.subagentRouting = exports.SubagentRoutingBridge = exports.SubagentRoutingError = void 0;
 const crypto_1 = require("crypto");
+const electron_log_1 = __importDefault(require("electron-log"));
 class SubagentRoutingError extends Error {
     constructor(message, status = 409) {
         super(message);
@@ -12,7 +16,66 @@ class SubagentRoutingError extends Error {
 exports.SubagentRoutingError = SubagentRoutingError;
 const TIERS = new Set(['inherit', 'flash_lite', 'flash', 'pro']);
 const MARKER = /\[antigravity-subagent-route:([0-9a-f-]{36})\]/g;
+const MARKER_LITERAL_PREFIX = '[antigravity-subagent-route:';
+const SYSTEM_MESSAGE_HEADER = 'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.';
+const SYSTEM_MESSAGE_PREFIX = `${SYSTEM_MESSAGE_HEADER}\n\n<SYSTEM_MESSAGE>\n`;
+const SYSTEM_MESSAGE_SUFFIX = '\n</SYSTEM_MESSAGE>';
 const DESCRIPTION = 'Model for this subagent: inherit (default), flash_lite, flash, or pro, or the exact saved name of an enabled custom model configured in Antigravity. Display labels and unconfigured model names are not accepted.';
+function extractSystemMessageBody(text) {
+    if (!text.startsWith(SYSTEM_MESSAGE_HEADER))
+        return undefined;
+    const normalized = text.includes('\r') ? text.replace(/\r\n/g, '\n') : text;
+    if (!normalized.startsWith(SYSTEM_MESSAGE_PREFIX) || !normalized.endsWith(SYSTEM_MESSAGE_SUFFIX)) {
+        return undefined;
+    }
+    const bodyEnd = normalized.length - SYSTEM_MESSAGE_SUFFIX.length;
+    if (bodyEnd < SYSTEM_MESSAGE_PREFIX.length)
+        return undefined;
+    return normalized.slice(SYSTEM_MESSAGE_PREFIX.length, bodyEnd);
+}
+function isLeadingSystemPreamble(content) {
+    const parts = content.parts;
+    if (!Array.isArray(parts) || parts.length === 0)
+        return false;
+    for (const part of parts) {
+        if (!part || typeof part !== 'object')
+            return false;
+        if (typeof part.text !== 'string')
+            return false;
+        if (part.functionCall || part.functionResponse || part.inlineData || part.fileData || part.thought)
+            return false;
+        const body = extractSystemMessageBody(part.text);
+        if (body === undefined)
+            return false;
+        if (body.includes('</SYSTEM_MESSAGE>'))
+            return false;
+        if (body.startsWith('[Message] '))
+            return false;
+        if (body.includes('<USER_REQUEST>'))
+            return false;
+        if (body.includes(MARKER_LITERAL_PREFIX))
+            return false;
+    }
+    return true;
+}
+function isLeadingDeveloperOrSystemPreamble(content) {
+    if (content.role !== 'developer' && content.role !== 'system')
+        return false;
+    const parts = content.parts;
+    if (!Array.isArray(parts) || parts.length === 0)
+        return false;
+    for (const part of parts) {
+        if (!part || typeof part !== 'object')
+            return false;
+        if (typeof part.text !== 'string')
+            return false;
+        if (part.functionCall || part.functionResponse || part.inlineData || part.fileData || part.thought)
+            return false;
+        if (part.text.includes(MARKER_LITERAL_PREFIX))
+            return false;
+    }
+    return true;
+}
 function object(value) {
     return value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
 }
@@ -75,7 +138,9 @@ function appendEntryPromptMarker(entry, token) {
  * and leave malformed JSON or markers in other fields subject to normal guards.
  */
 function stripHistoricalPromptMarkers(text) {
-    if (!text.includes('{') || !text.includes('}') || (!text.includes('antigravity-subagent-route:') && !text.includes('\\u'))) {
+    if (!text.includes('{') ||
+        !text.includes('}') ||
+        (!text.includes('antigravity-subagent-route:') && !text.includes('\\u'))) {
         return text;
     }
     const lastClose = text.lastIndexOf('}');
@@ -301,8 +366,29 @@ class SubagentRoutingBridge {
             httpModelName: requestModelName,
         };
         const contents = prepared.contents || [];
-        const firstUser = contents.findIndex((content) => content.role === 'user' &&
-            content.parts?.some((part) => typeof part.text === 'string' && !part.functionResponse && !part.functionCall));
+        let firstUser = -1;
+        let skippedSystemPreamble = false;
+        for (let i = 0; i < contents.length; i++) {
+            const content = contents[i];
+            if (content.role === 'developer' || content.role === 'system') {
+                if (!isLeadingDeveloperOrSystemPreamble(content))
+                    break;
+                skippedSystemPreamble = true;
+                continue;
+            }
+            if (content.role !== 'user')
+                break;
+            if (content.parts?.some((part) => part.functionResponse || part.functionCall))
+                break;
+            if (!content.parts?.some((part) => typeof part.text === 'string'))
+                continue;
+            if (isLeadingSystemPreamble(content)) {
+                skippedSystemPreamble = true;
+                continue;
+            }
+            firstUser = i;
+            break;
+        }
         const routingTokens = new Set();
         for (let index = 0; index < contents.length; index++) {
             const content = contents[index];
@@ -316,7 +402,10 @@ class SubagentRoutingBridge {
                 const issued = tokens(text);
                 for (const token of issued) {
                     this.requireMarker(token);
-                    if (index !== firstUser)
+                    const deliveredBody = skippedSystemPreamble ? extractSystemMessageBody(text) : undefined;
+                    const isDelivered = deliveredBody !== undefined &&
+                        /^\[Message\] (?:timestamp=\S+ )?sender=\S+ priority=\S+ content=/.test(deliveredBody);
+                    if (index !== firstUser || (skippedSystemPreamble && !isDelivered))
                         throw new SubagentRoutingError('A subagent routing marker must belong to the initial child prompt.');
                     routingTokens.add(token);
                     part.text = stripMarker(part.text, token);
@@ -512,7 +601,7 @@ class SubagentRoutingBridge {
             }
         }
     }
-    rewriteCandidate(candidate, context, resolve) {
+    rewriteCandidate(candidate, context, resolve, options) {
         this.prune();
         const rewritten = clone(candidate);
         const content = object(object(rewritten)?.content);
@@ -520,19 +609,86 @@ class SubagentRoutingBridge {
             return rewritten;
         for (const part of content.parts) {
             const call = object(object(part)?.functionCall);
-            if (call?.name !== 'invoke_subagent')
-                continue;
-            this.rewriteCall(call, context, resolve);
+            if (call?.name === 'invoke_subagent') {
+                this.rewriteCall(call, context, resolve);
+            }
+            else if (call?.name === 'swarm') {
+                this.rewriteSwarmCall(call, context, resolve, options);
+            }
         }
         this.prune();
         return rewritten;
     }
-    rewriteResponse(response, context, resolve) {
+    rewriteResponse(response, context, resolve, options) {
         const rewritten = clone(response);
         const record = object(rewritten);
         if (Array.isArray(record?.candidates))
-            record.candidates = record.candidates.map((candidate) => this.rewriteCandidate(candidate, context, resolve));
+            record.candidates = record.candidates.map((candidate) => this.rewriteCandidate(candidate, context, resolve, options));
         return rewritten;
+    }
+    rewriteSwarmCall(call, context, resolve, options) {
+        const args = object(call.args);
+        if (!args)
+            return;
+        const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : '';
+        if (action === 'model') {
+            const targetName = typeof args.name === 'string' ? args.name.trim().toLowerCase() : '';
+            if (!targetName || targetName === 'coordinator' || targetName.startsWith('coordinator-'))
+                return;
+        }
+        else if (action !== 'add') {
+            return;
+        }
+        // Never overwrite an explicit non-empty model selector (preserves routing-trust-boundaries.test.ts).
+        if (args.model !== undefined && (typeof args.model !== 'string' || args.model.trim().length > 0))
+            return;
+        const warn = options?.warn ?? ((message) => electron_log_1.default.warn(message));
+        const resolveIdentity = options?.resolveSwarmIdentity ?? context.resolveSwarmIdentity;
+        // C1 (opt-in, default OFF): configured swarmDefaultWorkerModel applies to omitted swarm{action:"add"}.
+        const configuredDefault = action === 'add' && typeof context.swarmDefaultWorkerModel === 'string'
+            ? context.swarmDefaultWorkerModel.trim()
+            : '';
+        if (configuredDefault) {
+            const resolvedDefault = resolve(configuredDefault);
+            if (!resolvedDefault) {
+                warn(`[SubagentRouting] Ignoring swarmDefaultWorkerModel '${configuredDefault}': model is missing or disabled.`);
+                return;
+            }
+            if (!resolveIdentity)
+                return;
+            const identity = resolveIdentity(resolvedDefault);
+            const catalogId = typeof identity?.catalogId === 'string' ? identity.catalogId.trim() : '';
+            const placeholderId = typeof identity?.placeholderId === 'string' ? identity.placeholderId.trim() : '';
+            if (!catalogId || !placeholderId) {
+                warn(`[SubagentRouting] Ignoring swarmDefaultWorkerModel '${resolvedDefault}': native placeholderId is unavailable (pool exhausted).`);
+                return;
+            }
+            // Never inject routing markers into args.brief (public shared board, cloned across n > 1 / tasks).
+            args.model = catalogId;
+            return;
+        }
+        // C2b (marker-routed custom child) + C3 (fallback failover custom parent):
+        // preserve effective custom model when it differs from the incoming HTTP model.
+        const effectiveName = typeof context.modelName === 'string' ? context.modelName.trim() : '';
+        if (!effectiveName)
+            return;
+        const resolvedModelName = resolve(effectiveName);
+        if (!resolvedModelName)
+            return;
+        if (context.httpModelName === effectiveName || context.httpModelName === resolvedModelName)
+            return;
+        if (!resolveIdentity)
+            return;
+        const identity = resolveIdentity(resolvedModelName);
+        const catalogId = typeof identity?.catalogId === 'string' ? identity.catalogId.trim() : '';
+        if (!catalogId || context.httpModelName === catalogId)
+            return;
+        const placeholderId = typeof identity?.placeholderId === 'string' ? identity.placeholderId.trim() : '';
+        if (!placeholderId) {
+            warn(`[SubagentRouting] Skipping swarm model inheritance for '${resolvedModelName}' (${catalogId}): native placeholderId is unavailable (pool exhausted).`);
+            return;
+        }
+        args.model = catalogId;
     }
     rewriteCall(call, context, resolve) {
         const entries = subagents(call);

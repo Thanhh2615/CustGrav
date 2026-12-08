@@ -29,12 +29,12 @@ function mapOpenAIFinishReason(reason, hasToolCalls = false) {
     return hasToolCalls ? 'STOP' : 'OTHER';
 }
 // ─── REQUEST: Gemini → OpenAI ──────────────────────────────────────────────
-function mapUserContentParts(parts) {
+function mapUserContentParts(parts, fileOptions) {
     const content = [];
     for (const part of parts) {
         if (part.thought)
             continue;
-        const image = (0, images_1.getImageSource)(part);
+        const image = (0, images_1.getImageSource)(part, fileOptions);
         if (image) {
             content.push({
                 type: 'image_url',
@@ -56,11 +56,13 @@ function mapUserContentParts(parts) {
             }
             if (url?.protocol === 'file:') {
                 const localPath = (0, images_1.localFilePath)(url);
-                try {
-                    text = `[File content from ${file.fileUri}]:\n${(0, images_1.readBoundedLocalFile)(localPath).toString('utf-8')}`;
-                }
-                catch {
-                    // Preserve the reference fallback for unreadable local text files.
+                if (!(0, images_1.isBinaryAttachment)(localPath, file.mimeType)) {
+                    try {
+                        text = `[File content from ${file.fileUri}]:\n${(0, images_1.readBoundedLocalFile)(localPath, undefined, { ...fileOptions, mimeType: file.mimeType }).toString('utf-8')}`;
+                    }
+                    catch {
+                        // Preserve the reference fallback for unreadable local text files.
+                    }
                 }
             }
             content.push({ type: 'text', text });
@@ -125,6 +127,9 @@ function mapGeminiToOpenAI(geminiBody, modelName, stateKey = modelName) {
     const messages = [];
     const tracker = (0, utils_1.createToolCallTracker)('openai', shared_1.modelToolCallIds.get(stateKey));
     const pendingToolResponseContent = [];
+    const deferredSystemMessages = [];
+    const workspaceDirs = (0, images_1.extractActiveWorkspaceDirsFromSystemInstruction)(geminiBody);
+    const fileOptions = workspaceDirs.length > 0 ? { extraAllowedDirs: workspaceDirs } : undefined;
     const flushToolExchange = () => {
         const orphanedCalls = tracker.drainOrphanedCalls();
         for (const orphan of orphanedCalls) {
@@ -134,10 +139,14 @@ function mapGeminiToOpenAI(geminiBody, modelName, stateKey = modelName) {
                 content: '{"error":"Tool execution cancelled or missing result."}',
             });
         }
-        if (!pendingToolResponseContent.length)
-            return;
-        messages.push({ role: 'user', content: compactContent([...pendingToolResponseContent]) });
-        pendingToolResponseContent.length = 0;
+        if (pendingToolResponseContent.length) {
+            messages.push({ role: 'user', content: compactContent([...pendingToolResponseContent]) });
+            pendingToolResponseContent.length = 0;
+        }
+        if (deferredSystemMessages.length) {
+            messages.push(...deferredSystemMessages);
+            deferredSystemMessages.length = 0;
+        }
     };
     if (geminiBody.systemInstruction?.parts) {
         (0, images_1.assertUserImageParts)(geminiBody.systemInstruction.parts, 'system');
@@ -158,6 +167,16 @@ function mapGeminiToOpenAI(geminiBody, modelName, stateKey = modelName) {
             (0, images_1.assertUserImageParts)(item.parts, rawRole);
             const hasFunctionCall = item.parts.some((p) => p.functionCall);
             const hasFunctionResponse = item.parts.some((p) => p.functionResponse);
+            if ((rawRole === 'system' || rawRole === 'developer') &&
+                !hasFunctionCall &&
+                !hasFunctionResponse &&
+                (tracker.hasPendingCalls() || pendingToolResponseContent.length > 0)) {
+                deferredSystemMessages.push({
+                    role: 'system',
+                    content: compactContent(mapUserContentParts(item.parts, fileOptions)),
+                });
+                continue;
+            }
             if (!hasFunctionResponse)
                 flushToolExchange();
             if (hasFunctionCall && (rawRole === 'model' || rawRole === 'assistant')) {
@@ -179,9 +198,7 @@ function mapGeminiToOpenAI(geminiBody, modelName, stateKey = modelName) {
                             type: 'function',
                             function: {
                                 name: originalName,
-                                arguments: typeof originalArgs === 'string'
-                                    ? originalArgs
-                                    : JSON.stringify((0, utils_1.safeToolArgsObject)(originalArgs)),
+                                arguments: typeof originalArgs === 'string' ? originalArgs : JSON.stringify((0, utils_1.safeToolArgsObject)(originalArgs)),
                             },
                         });
                     }
@@ -195,14 +212,14 @@ function mapGeminiToOpenAI(geminiBody, modelName, stateKey = modelName) {
                 let resIdx = 0;
                 for (const p of item.parts) {
                     if (!p.thought)
-                        pendingToolResponseContent.push(...mapUserContentParts([p]));
+                        pendingToolResponseContent.push(...mapUserContentParts([p], fileOptions));
                     if (p.functionResponse) {
                         // Tool media arrives as nested parts, not as top-level image parts.
                         // They cannot live in an OpenAI tool message, so forward them as a
                         // native image in the user turn that accompanies the tool results.
                         const nested = (0, images_1.nestedFunctionResponseParts)(p);
                         if (nested.length) {
-                            const nestedContent = mapUserContentParts(nested);
+                            const nestedContent = mapUserContentParts(nested, fileOptions);
                             if (nestedContent.length)
                                 pendingToolResponseContent.push(...nestedContent);
                         }
@@ -240,7 +257,7 @@ function mapGeminiToOpenAI(geminiBody, modelName, stateKey = modelName) {
                     messages.push(mapAssistantMessage(item.parts));
                 }
                 else {
-                    messages.push({ role, content: compactContent(mapUserContentParts(item.parts)) });
+                    messages.push({ role, content: compactContent(mapUserContentParts(item.parts, fileOptions)) });
                 }
             }
         }
@@ -774,7 +791,9 @@ function mapOpenAIChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
         const dsml = parseDSMLToolCalls(context.accumulatedText, cursor.pos);
         if (dsml && dsml.functionCalls.length > 0) {
             if (dsml.cleanText) {
-                const extracted = cursor.sawExplicitReasoning ? { reasoning: '', cleanText: dsml.cleanText } : (0, kernel_1.extractInlineThink)(dsml.cleanText);
+                const extracted = cursor.sawExplicitReasoning
+                    ? { reasoning: '', cleanText: dsml.cleanText }
+                    : (0, kernel_1.extractInlineThink)(dsml.cleanText);
                 if (extracted.reasoning)
                     completionParts.push({ text: extracted.reasoning, thought: true });
                 if (extracted.cleanText)

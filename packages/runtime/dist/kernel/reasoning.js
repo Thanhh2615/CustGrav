@@ -95,6 +95,16 @@ const CONTINUATION_7_SECTION_MARKERS = [
     '6. **Next Steps**',
     '7. **Commitments & Constraints**',
 ];
+const CONTINUATION_8_SECTION_MARKERS = [
+    '1. **Task Overview**',
+    '2. **Done**',
+    '3. **Files Already Read**',
+    '4. **Code Map**',
+    '5. **Key Findings**',
+    '6. **Active Context**',
+    '7. **Commitments & Constraints**',
+    '8. **Next Steps**',
+];
 const SESSION_SUMMARY_MARKERS = [
     '1. Outstanding User Requests',
     '2. User Knowledge',
@@ -132,7 +142,8 @@ function isAntigravityCompactionRequest(body) {
     const isContinuationTemplate = text.startsWith(CONTINUATION_TEMPLATE_PREFIX) &&
         text.includes(CONTINUATION_TEMPLATE_INFIX) &&
         text.endsWith(CONTINUATION_TEMPLATE_SUFFIX) &&
-        (hasOrderedMarkers(text, CONTINUATION_7_SECTION_MARKERS) ||
+        (hasOrderedMarkers(text, CONTINUATION_8_SECTION_MARKERS) ||
+            hasOrderedMarkers(text, CONTINUATION_7_SECTION_MARKERS) ||
             hasOrderedMarkers(text, CONTINUATION_6_SECTION_MARKERS));
     const isSessionTemplate = text.startsWith('Your main task now is to generate a continuation summary of this session.') &&
         text.includes('Another agent will read ONLY this summary to continue the work.') &&

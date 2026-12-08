@@ -64,12 +64,12 @@ function mapAnthropicStopReason(stopReason, fallback = 'OTHER') {
     return fallback;
 }
 // ─── REQUEST: Gemini → Anthropic ──────────────────────────────────────────
-function mapUserContentParts(parts) {
+function mapUserContentParts(parts, fileOptions) {
     const content = [];
     for (const part of parts) {
         if (part.thought)
             continue;
-        const image = (0, images_1.getImageSource)(part);
+        const image = (0, images_1.getImageSource)(part, fileOptions);
         if (image) {
             content.push({ type: 'image', source: image });
         }
@@ -91,7 +91,10 @@ function mapUserContentParts(parts) {
                 const localPath = (0, images_1.localFilePath)(url);
                 if (mime === 'application/pdf') {
                     try {
-                        const data = (0, images_1.readBoundedLocalFile)(localPath).toString('base64');
+                        const data = (0, images_1.readBoundedLocalFile)(localPath, undefined, {
+                            ...fileOptions,
+                            mimeType: 'application/pdf',
+                        }).toString('base64');
                         if (data) {
                             content.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data } });
                             continue;
@@ -101,9 +104,12 @@ function mapUserContentParts(parts) {
                         // Fall through to metadata reference when unreadable.
                     }
                 }
-                else {
+                else if (!(0, images_1.isBinaryAttachment)(localPath, file.mimeType)) {
                     try {
-                        const fileText = (0, images_1.readBoundedLocalFile)(localPath).toString('utf-8');
+                        const fileText = (0, images_1.readBoundedLocalFile)(localPath, undefined, {
+                            ...fileOptions,
+                            mimeType: file.mimeType,
+                        }).toString('utf-8');
                         content.push({ type: 'text', text: `[File:\n${fileText}\n]` });
                         continue;
                     }
@@ -226,7 +232,8 @@ function mapAssistantParts(parts, tracker) {
             const callId = tracker.registerCall(part.functionCall.id, part.functionCall.name, callIdx++);
             let originalName = part.functionCall.name;
             let originalArgs = part.functionCall.args;
-            const translatedInfo = shared_1.translatedToolCalls.get(callId) || (part.functionCall.id ? shared_1.translatedToolCalls.get(part.functionCall.id) : undefined);
+            const translatedInfo = shared_1.translatedToolCalls.get(callId) ||
+                (part.functionCall.id ? shared_1.translatedToolCalls.get(part.functionCall.id) : undefined);
             if (translatedInfo) {
                 originalName = translatedInfo.originalName;
                 originalArgs = { CommandLine: translatedInfo.cmd, Cwd: translatedInfo.cwd };
@@ -263,6 +270,32 @@ function buildAnthropicSystemBlocks(staticParts, dynamicParts, addCacheControl, 
     }
     return blocks;
 }
+function collectZeroRequiredToolNames(geminiTools) {
+    if (!Array.isArray(geminiTools) || geminiTools.length === 0)
+        return undefined;
+    const names = new Set();
+    for (const group of geminiTools) {
+        if (!Array.isArray(group?.functionDeclarations))
+            continue;
+        for (const func of group.functionDeclarations) {
+            if (!func?.name)
+                continue;
+            const decl = (func.parametersJsonSchema ?? func.parameters);
+            if (!decl || typeof decl !== 'object' || Array.isArray(decl)) {
+                names.add(func.name);
+                continue;
+            }
+            if ('$ref' in decl || 'allOf' in decl || 'anyOf' in decl || 'oneOf' in decl)
+                continue;
+            const required = decl.required;
+            if (!Array.isArray(required) || required.length === 0) {
+                names.add(func.name);
+            }
+        }
+    }
+    return names.size > 0 ? names : undefined;
+}
+const sanitizeAnthropicHistoryWithSchema = kernel_1.sanitizeAnthropicHistory;
 function buildToolResultContent(contentStr, omitSyntheticText, nestedContent) {
     const hasNestedImage = nestedContent.some((block) => block.type === 'image');
     if (!hasNestedImage) {
@@ -290,6 +323,8 @@ function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName, optio
     const pendingToolResponseContent = [];
     const staticSystemParts = [];
     const dynamicSystemParts = [];
+    const workspaceDirs = (0, images_1.extractActiveWorkspaceDirsFromSystemInstruction)(geminiBody);
+    const fileOptions = workspaceDirs.length > 0 ? { extraAllowedDirs: workspaceDirs } : undefined;
     const pushMessage = (role, rawBlocks) => {
         const blocks = rawBlocks.filter((block) => !(block.type === 'text' && (!block.text || block.text.length === 0)));
         if (blocks.length === 0)
@@ -361,10 +396,10 @@ function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName, optio
                 let resIdx = 0;
                 for (const p of item.parts) {
                     if (!p.thought)
-                        pendingToolResponseContent.push(...mapUserContentParts([p]));
+                        pendingToolResponseContent.push(...mapUserContentParts([p], fileOptions));
                     if (p.functionResponse) {
                         // Tool media arrives as nested parts, not as top-level image parts.
-                        const nestedContent = mapUserContentParts((0, images_1.nestedFunctionResponseParts)(p));
+                        const nestedContent = mapUserContentParts((0, images_1.nestedFunctionResponseParts)(p), fileOptions);
                         const funcName = p.functionResponse.name || '';
                         const resolved = tracker.resolveResponse(p.functionResponse.id, funcName, resIdx++);
                         const responseData = p.functionResponse.response;
@@ -402,9 +437,12 @@ function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName, optio
                 pushMessage('assistant', contentBlocks);
             }
             else {
-                const parts = mapUserContentParts(item.parts);
+                const parts = mapUserContentParts(item.parts, fileOptions);
                 if (parts.length > 0 && !parts.some((part) => part.type === 'image' || part.type === 'document')) {
-                    const joined = parts.map((part) => part.text || '').filter((t) => t.length > 0).join('\n');
+                    const joined = parts
+                        .map((part) => part.text || '')
+                        .filter((t) => t.length > 0)
+                        .join('\n');
                     if (joined.length > 0)
                         pushMessage('user', [{ type: 'text', text: joined }]);
                 }
@@ -416,7 +454,8 @@ function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName, optio
     }
     // Anthropic requires tool results before text, even when Gemini splits the results across items.
     flushToolResults();
-    const sanitizedMessages = (0, kernel_1.sanitizeAnthropicHistory)(messages).messages;
+    const zeroRequiredTools = collectZeroRequiredToolNames(geminiBody.tools);
+    const sanitizedMessages = sanitizeAnthropicHistoryWithSchema(messages, zeroRequiredTools).messages;
     const hadConversationContent = Boolean(geminiBody.contents?.some((item) => item.role !== 'system' &&
         item.role !== 'developer' &&
         Array.isArray(item.parts) &&
@@ -711,7 +750,10 @@ function mapAnthropicChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
         const block = chunk.content_block;
         const idx = chunk.index ?? 0;
         if (block?.type === 'tool_use') {
-            const hasInitialInput = Boolean(block.input && typeof block.input === 'object' && !Array.isArray(block.input) && Object.keys(block.input).length > 0);
+            const hasInitialInput = Boolean(block.input &&
+                typeof block.input === 'object' &&
+                !Array.isArray(block.input) &&
+                Object.keys(block.input).length > 0);
             context.toolCalls[idx] = {
                 id: block.id || '',
                 name: block.name || '',

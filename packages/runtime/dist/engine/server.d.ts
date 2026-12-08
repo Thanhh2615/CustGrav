@@ -5,6 +5,13 @@
  */
 import * as http from 'http';
 type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+export type { ModelAuthMode } from '../fleet/codex-auth';
+export type BackgroundGuardEffort = 'minimal' | 'low' | 'medium';
+export interface BackgroundGuardOptions {
+    enabled: boolean;
+    effort?: BackgroundGuardEffort;
+    maxApproxTokens?: number;
+}
 export interface CustomModel {
     name: string;
     displayName: string;
@@ -21,12 +28,14 @@ export interface CustomModel {
     enabled?: boolean;
     nativeRoles?: import('./model-catalog').NativeModelRole[];
     apiFormat?: import('../catalog/providers').ApiFormat;
+    authMode?: import('../fleet/codex-auth').ModelAuthMode;
     fallbackModels?: string[];
     reasoningEffort?: ReasoningEffort;
     defaultReasoningEffort?: ReasoningEffort;
     supportedReasoningEfforts?: ReasoningEffort[];
     compactionReasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
     compactionThresholdPercent?: number;
+    backgroundGuard?: BackgroundGuardOptions;
     thinkingBudget?: number;
     maxOutputTokens?: number;
     contextWindow?: number;
@@ -94,6 +103,8 @@ export interface ProxyStartOptions {
     ideCloudCodeRouting?: boolean;
     /** Override the AICode upstream origin for local fixtures; defaults to aicode.googleapis.com. */
     aicodeOrigin?: string;
+    /** Opt-in zero-patch catalog advertisement adding `modelUrl: gemini-api://<slug>`; default false. */
+    advertiseModelUrl?: boolean;
 }
 import { encodeProtoBuf, encodeVarint, parseProto, readVarint, toProtoInt32 } from './protobuf-codec';
 import { catalogThinkingConfig, resolveModelProviderForCatalog } from './catalog-injector';

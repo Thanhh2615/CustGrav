@@ -3,6 +3,8 @@ import type { CustomModelPricing } from './catalog-manifest';
 import { type ApiFormat } from './providers';
 import { loginGoogleAccount, GoogleLoginOptions } from '../fleet/google-oauth';
 import { prepareGoogleAccount } from '../fleet/google-onboarding';
+import { discoverCodexCliModels, parseDiscoveredReasoningMetadata, parseReasoningEffortList, type DiscoveredReasoningMetadata, type ModelAuthMode } from '../fleet/codex-auth';
+export { parseReasoningEffortList, parseDiscoveredReasoningMetadata, type DiscoveredReasoningMetadata };
 import { type ToolProbeOptions } from '../engine/generation-probe';
 import { type CredentialStorageMode } from '../vault/crypto-store';
 import { GoogleAccount, GooglePoolOptions, refreshGoogleAccount, fetchGoogleQuota } from '../fleet/google-accounts';
@@ -12,7 +14,9 @@ export interface ProbeParams {
     apiUrl: string;
     apiKey?: string;
     apiFormat?: ApiFormat;
+    authMode?: ModelAuthMode;
     externalModelName?: string;
+    rawUrl?: boolean;
     allowUnauthorized?: boolean;
     customHeaders?: Record<string, string>;
     googleAccounts?: GoogleAccount[];
@@ -31,6 +35,8 @@ export interface DiscoveredModel {
     maxOutputTokens?: number;
     supportsVision?: boolean;
     supportsThinking?: boolean;
+    supportedReasoningEfforts?: string[];
+    defaultReasoningEffort?: string;
     supportsPdf?: boolean;
     pricing?: CustomModelPricing;
 }
@@ -42,14 +48,52 @@ export declare function requestJson(urlValue: string, headers?: Record<string, s
 }>;
 export declare function modelListUrl(apiUrl: string, format: string, provider?: string): string;
 export declare function parseModels(data: unknown, provider?: string): DiscoveredModel[];
+export interface BuildInfoMetadata {
+    version: string;
+    commit: string;
+    branch: string;
+}
+export interface AutoUpdateInspection {
+    canAutoUpdate: boolean;
+    mode: 'desktop-staged' | 'standalone-reload' | 'manual';
+    reason?: string;
+    repoRoot?: string;
+    resources?: string;
+    currentBranch?: string;
+    updateCommand: string;
+}
+export interface ApplyUpstreamUpdateContext {
+    repoRoot: string;
+    resources?: string;
+    fromCommit: string;
+    toCommit: string;
+    dataDir: string;
+}
+export interface ApplyUpstreamUpdateOutcome {
+    mode: 'desktop-staged' | 'standalone-restart' | 'built' | 'up-to-date';
+    message?: string;
+    logPath?: string;
+}
+export declare function inspectLocalCheckout(dataDir: string, hostMode?: 'desktop' | 'standalone', packageCandidates?: string[]): AutoUpdateInspection;
 export declare function createModelManager(directory: string, codec: SecretCodec, openExternal: (url: string) => Promise<unknown>, overrides?: Partial<{
     loginGoogleAccount: typeof loginGoogleAccount;
     refreshGoogleAccount: typeof refreshGoogleAccount;
     fetchGoogleQuota: typeof fetchGoogleQuota;
     prepareGoogleAccount: typeof prepareGoogleAccount;
+    discoverCodexCliModels: typeof discoverCodexCliModels;
     now: () => number;
     upstreamCommitUrl: string;
+    upstreamCompareUrl: string;
     upstreamBaseCommit: string;
+    hostMode: 'desktop' | 'standalone';
+    inspectAutoUpdate: () => AutoUpdateInspection;
+    runCommand: (file: string, args: string[], options: {
+        cwd?: string;
+        timeout?: number;
+    }) => Promise<{
+        stdout: string;
+        stderr: string;
+    }>;
 }>): {
     store: ModelStore;
     saveModel: (model: ModelEntry) => {
@@ -77,6 +121,32 @@ export declare function createModelManager(directory: string, codec: SecretCodec
             displayName: string;
         }[];
         status: number;
+    }>;
+    refreshModelMetadata: (modelName: string, externalModelNameOverride?: string) => Promise<{
+        maxOutputTokens?: number;
+        contextWindow?: number;
+        supportsPdf?: boolean;
+        supportsVision?: boolean;
+        defaultReasoningEffort?: string;
+        supportedReasoningEfforts?: string[];
+        supportsThinking?: boolean;
+        success: boolean;
+        found: boolean;
+        modelName: string;
+        externalModelName: string;
+    }>;
+    refreshModelMetadataAsync: (modelName: string, externalModelNameOverride?: string) => Promise<{
+        maxOutputTokens?: number;
+        contextWindow?: number;
+        supportsPdf?: boolean;
+        supportsVision?: boolean;
+        defaultReasoningEffort?: string;
+        supportedReasoningEfforts?: string[];
+        supportsThinking?: boolean;
+        success: boolean;
+        found: boolean;
+        modelName: string;
+        externalModelName: string;
     }>;
     createEffortVariants(name: string): {
         success: boolean;
@@ -220,19 +290,56 @@ export declare function createModelManager(directory: string, codec: SecretCodec
         success: boolean;
     }>;
     checkUpstreamUpdate(): Promise<{
+        updateCommand: string;
+        autoUpdateReason?: string;
+        commitUrl: string;
+        compareUrl: string;
+        repoUrl: string;
+        upToDate: boolean;
+        canAutoUpdate: boolean;
+        autoUpdateMode: "desktop-staged" | "standalone-reload" | "manual";
+        commits?: {
+            sha: string;
+            message: string;
+            date?: string;
+        }[];
+        aheadBy?: number;
+        latestDate: string;
+        latestNotes?: string;
         success: boolean;
         repo: string;
         branch: string;
         currentVersion: string;
         currentCommit: string;
+        currentBranch: string;
         latestCommit: string;
         latestCommitFull: string;
         latestMessage: string;
-        latestDate: string;
-        commitUrl: string;
-        compareUrl: string;
-        repoUrl: string;
-        upToDate: boolean;
+    }>;
+    applyUpstreamUpdate(onApplyUpdate?: (context: ApplyUpstreamUpdateContext) => Promise<ApplyUpstreamUpdateOutcome> | ApplyUpstreamUpdateOutcome): Promise<{
+        success: boolean;
+        error: string;
+        updateCommand: string;
+        code?: undefined;
+        fromCommit?: undefined;
+        toCommit?: undefined;
+    } | {
+        success: boolean;
+        code: string;
+        fromCommit: string;
+        toCommit: string;
+        error: string;
+        updateCommand: string;
+    } | {
+        message: string;
+        logPath?: string;
+        success: boolean;
+        mode: "desktop-staged" | "standalone-restart" | "built" | "up-to-date";
+        fromCommit: string;
+        toCommit: string;
+        error?: undefined;
+        updateCommand?: undefined;
+        code?: undefined;
     }>;
     openUpstreamUrl(targetUrl: string): Promise<{
         success: boolean;

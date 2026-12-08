@@ -4,7 +4,28 @@ exports.stripModelControlMarkup = stripModelControlMarkup;
 exports.sanitizeAnthropicHistory = sanitizeAnthropicHistory;
 const CONTROL_TOKEN_PATTERN = /<\|(?:fim_prefix|fim_middle|fim_suffix|endoftext)\|>/g;
 const LEAKED_FUNCTION_BLOCK_PATTERN = /<function=[^\s>]+>[\s\S]*?<parameter=[^>]+>[\s\S]*?<\/function>/g;
-const VALIDATION_ERROR_PATTERN = /\b(?:validation\s+error|invalid\s+tool|invalid\s+arg|missing\s+required|required\s+(?:parameter|field|property)|additional\s+properties|schema\s+(?:error|validation)|WRITE_ERROR|tool\s+execution\s+cancelled)\b/i;
+const MAX_IMPLICIT_ERROR_CHARS = 512;
+const VALIDATION_ERROR_PATTERN = /\b(?:validation\s+errors?|invalid\s+tool|invalid\s+arg(?:ument)?s?|missing\s+required|required\s+(?:parameter|field|property)|additional\s+properties|schema\s+(?:error|validation)|WRITE_ERROR|tool\s+execution\s+cancelled)\b/i;
+const VALIDATION_ERROR_START_PATTERN = /^(?:validation\s+errors?(?:\s*[:(!.-]|\s+(?:in|for|on|while)\b|$)|invalid\s+(?:tool(?:\s+(?:call|input|arg(?:ument)?s?|param(?:eter)?s?))?(?:\s|[:!-]|$)|arg(?:ument)?s?(?:\s|[:-]|$))|missing\s+required\b|required\s+(?:parameter|field|property)\b|additional\s+properties\b|schema\s+(?:error|validation(?:\s+(?:error|failed))?)\b|WRITE_ERROR\b|tool\s+execution\s+cancelled\b)/i;
+const PLAIN_ERROR_PREFIX_PATTERN = /^(?:\[(?:tool\s+)?error\]:?|(?:(?:tool|mcp|rpc|argument|parameter|input|schema|request)\s+)?error(?:\s+(?:executing|calling|running|invoking)\s+[^\r\n:]{1,64}:|\s*[:-])|(?:tool(?:\s+call)?(?:\s+"?[a-z0-9_.-]{1,64}"?)?\s+(?:failed|error)|failed\s+to\s+(?:execute|call|run|invoke|validate)\s+[^\r\n:]{1,64})[:-])\s*/i;
+const ERROR_ENVELOPE_KEYS = new Set([
+    'error',
+    'code',
+    'status',
+    'ok',
+    'success',
+    'message',
+    'detail',
+    'details',
+    'reason',
+    'type',
+    'name',
+    'is_error',
+    'isError',
+    'tool',
+    'toolName',
+    'result',
+]);
 function stripPlainSegment(segment) {
     if (!segment.includes('<|') && !segment.includes('<function='))
         return segment;
@@ -127,13 +148,88 @@ function extractToolResultText(content) {
         .filter((segment) => segment.length > 0)
         .join('\n');
 }
+function isPlainObject(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function isExplicitSuccessEnvelope(record) {
+    return (record.is_error === false ||
+        record.isError === false ||
+        record.ok === true ||
+        record.success === true ||
+        record.status === 'ok' ||
+        record.status === 'success');
+}
+function isExplicitErrorEnvelope(record) {
+    return (record.is_error === true ||
+        record.isError === true ||
+        record.error === true ||
+        record.ok === false ||
+        record.success === false ||
+        record.status === 'error' ||
+        record.status === 'failed' ||
+        record.type === 'error');
+}
+function isPlainTextValidationError(trimmed) {
+    if (!trimmed || trimmed.length > MAX_IMPLICIT_ERROR_CHARS)
+        return false;
+    if (VALIDATION_ERROR_START_PATTERN.test(trimmed))
+        return true;
+    const prefixMatch = PLAIN_ERROR_PREFIX_PATTERN.exec(trimmed);
+    if (!prefixMatch)
+        return false;
+    const remainder = trimmed.slice(prefixMatch[0].length);
+    const firstLineEnd = remainder.search(/[\r\n]/);
+    const firstLine = firstLineEnd === -1 ? remainder : remainder.slice(0, firstLineEnd);
+    return firstLine.length > 0 && VALIDATION_ERROR_PATTERN.test(firstLine);
+}
+function isJsonValidationError(trimmed) {
+    if (!trimmed.endsWith('}'))
+        return false;
+    let parsed;
+    try {
+        parsed = JSON.parse(trimmed);
+    }
+    catch {
+        return false;
+    }
+    if (!isPlainObject(parsed) || isExplicitSuccessEnvelope(parsed))
+        return false;
+    const keys = Object.keys(parsed);
+    if (keys.length === 1 && (keys[0] === 'result' || keys[0] === 'output')) {
+        const wrapped = parsed[keys[0]];
+        return typeof wrapped === 'string' && isPlainTextValidationError(wrapped.trim());
+    }
+    if (!keys.every((key) => ERROR_ENVELOPE_KEYS.has(key)))
+        return false;
+    const candidates = [];
+    if (typeof parsed.error === 'string') {
+        candidates.push(parsed.error);
+    }
+    else if (isPlainObject(parsed.error)) {
+        candidates.push(parsed.error.message, parsed.error.error, parsed.error.detail, parsed.error.code);
+    }
+    if (isExplicitErrorEnvelope(parsed)) {
+        candidates.push(parsed.message, parsed.detail, parsed.reason, parsed.result);
+    }
+    return candidates.some((value) => typeof value === 'string' && VALIDATION_ERROR_PATTERN.test(value));
+}
 function isDegradedToolResult(block) {
     if (block.is_error === true)
         return true;
-    const text = extractToolResultText(block.content);
-    return text.length > 0 && VALIDATION_ERROR_PATTERN.test(text);
+    if (block.is_error === false)
+        return false;
+    if (Array.isArray(block.content) && block.content.some((part) => part.type === 'image' || part.type === 'document')) {
+        return false;
+    }
+    const trimmed = extractToolResultText(block.content).trim();
+    if (!trimmed || trimmed.length > MAX_IMPLICIT_ERROR_CHARS)
+        return false;
+    if (trimmed.startsWith('{')) {
+        return isJsonValidationError(trimmed);
+    }
+    return isPlainTextValidationError(trimmed);
 }
-function sanitizeAnthropicHistory(messages) {
+function sanitizeAnthropicHistory(messages, zeroRequiredTools) {
     const degradedPairs = new Map();
     for (let i = 0; i < messages.length - 1; i++) {
         const current = messages[i];
@@ -154,7 +250,11 @@ function sanitizeAnthropicHistory(messages) {
             if (block.type !== 'tool_result' || typeof block.tool_use_id !== 'string')
                 continue;
             const toolName = emptyCalls.get(block.tool_use_id);
-            if (!toolName || !isDegradedToolResult(block))
+            if (!toolName)
+                continue;
+            if (block.is_error !== true && zeroRequiredTools?.has(toolName))
+                continue;
+            if (!isDegradedToolResult(block))
                 continue;
             degradedPairs.set(block.tool_use_id, {
                 name: toolName,

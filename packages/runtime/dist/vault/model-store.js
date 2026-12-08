@@ -33,19 +33,30 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ModelStore = exports.writeCustomModelCatalog = void 0;
+exports.ModelStore = exports.ENCRYPTED_SECRET_PREFIX_RE = exports.writeCustomModelCatalog = void 0;
 exports.syncCustomModelCatalogFromDisk = syncCustomModelCatalogFromDisk;
 exports.normalizeModelConfig = normalizeModelConfig;
 exports.readModelConfig = readModelConfig;
 exports.writeJsonAtomic = writeJsonAtomic;
+exports.hasEncryptedSecretPrefix = hasEncryptedSecretPrefix;
 exports.isMaskedSecret = isMaskedSecret;
 exports.decodeSecret = decodeSecret;
 exports.redactModel = redactModel;
+exports.validateCredentialTransition = validateCredentialTransition;
+exports.getDefaultOrchestratorRolesConfig = getDefaultOrchestratorRolesConfig;
+exports.loadOrchestratorRolesConfigState = loadOrchestratorRolesConfigState;
+exports.loadOrchestratorRolesConfig = loadOrchestratorRolesConfig;
+exports.saveOrchestratorRolesConfig = saveOrchestratorRolesConfig;
+exports.saveOrchestratorRolesConfigAsync = saveOrchestratorRolesConfigAsync;
+exports.resetOrchestratorRolesConfig = resetOrchestratorRolesConfig;
+exports.resetOrchestratorRolesConfigAsync = resetOrchestratorRolesConfigAsync;
+exports.updateOrchestratorRolesConfigAsync = updateOrchestratorRolesConfigAsync;
 /** Backward-compatible model storage shared by the addon and proxy. */
 const fs = __importStar(require("node:fs"));
 const path = __importStar(require("node:path"));
 const node_crypto_1 = require("node:crypto");
 const schema_validator_1 = require("./schema-validator");
+const codex_auth_1 = require("../fleet/codex-auth");
 const providers_1 = require("../catalog/providers");
 const model_identity_1 = require("../catalog/model-identity");
 const file_lock_1 = require("./file-lock");
@@ -165,6 +176,10 @@ function writeJsonAtomic(filename, value) {
             (0, file_lock_1.unlinkWithRetrySync)(temporary);
     }
 }
+exports.ENCRYPTED_SECRET_PREFIX_RE = /^(?:enc:|local-gcm:|fallback:|DECRYPTION_FAILED)/;
+function hasEncryptedSecretPrefix(value) {
+    return typeof value === 'string' && exports.ENCRYPTED_SECRET_PREFIX_RE.test(value);
+}
 function isMaskedSecret(value) {
     return typeof value === 'string' && (value === '********' || /^\*{3,}$/.test(value));
 }
@@ -192,6 +207,74 @@ function redactModel(model) {
         });
     }
     return result;
+}
+const GOOGLE_ACCOUNT_SECRET_FIELDS = ['accessToken', 'refreshToken', 'clientSecret'];
+function hasReusedGoogleAccountSecret(nextAccounts, existingAccounts, suppliedGoogleAccounts, treatExistingKeyEchoAsMasked) {
+    if (!Array.isArray(existingAccounts) || existingAccounts.length === 0)
+        return false;
+    if (!Array.isArray(nextAccounts) || nextAccounts.length === 0)
+        return false;
+    const storedById = new Map();
+    for (const entry of existingAccounts) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+            continue;
+        const record = entry;
+        if (typeof record.id === 'string' && record.id)
+            storedById.set(record.id, record);
+    }
+    if (storedById.size === 0)
+        return false;
+    const hasAnyStoredSecret = [...storedById.values()].some((stored) => GOOGLE_ACCOUNT_SECRET_FIELDS.some((field) => typeof stored[field] === 'string' && Boolean(stored[field])));
+    if (treatExistingKeyEchoAsMasked && suppliedGoogleAccounts === undefined && hasAnyStoredSecret) {
+        return true;
+    }
+    for (const entry of nextAccounts) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+            continue;
+        const candidate = entry;
+        const id = typeof candidate.id === 'string' ? candidate.id : '';
+        const stored = id ? storedById.get(id) : undefined;
+        if (!stored)
+            continue;
+        for (const field of GOOGLE_ACCOUNT_SECRET_FIELDS) {
+            const savedSecret = stored[field];
+            if (typeof savedSecret !== 'string' || !savedSecret)
+                continue;
+            const supplied = candidate[field];
+            const echoed = treatExistingKeyEchoAsMasked && supplied !== undefined && supplied === savedSecret;
+            if (supplied === undefined || isMaskedSecret(supplied) || echoed) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+function validateCredentialTransition({ next, existing, originChanged, suppliedApiKey, suppliedCustomHeaders, suppliedGoogleAccounts, treatExistingKeyEchoAsMasked = false, }) {
+    const prevAuthMode = existing
+        ? (0, codex_auth_1.isCodexLocalModel)(existing)
+            ? 'codex-local'
+            : 'api-key'
+        : undefined;
+    const nextAuthMode = (0, codex_auth_1.isCodexLocalModel)(next) ? 'codex-local' : 'api-key';
+    const authModeChanged = Boolean(existing && prevAuthMode !== nextAuthMode);
+    if (existing && (next.provider !== existing.provider || originChanged || authModeChanged)) {
+        const keyIsUnchanged = treatExistingKeyEchoAsMasked && suppliedApiKey !== undefined && suppliedApiKey === existing.apiKey;
+        const keyBlocked = Boolean(existing.apiKey && existing.apiKey !== 'none') &&
+            ((!authModeChanged && (!suppliedApiKey || isMaskedSecret(suppliedApiKey) || keyIsUnchanged)) ||
+                (authModeChanged &&
+                    (isMaskedSecret(suppliedApiKey) || keyIsUnchanged || (nextAuthMode === 'api-key' && !suppliedApiKey))));
+        const headersBlocked = Object.values(next.customHeaders || {}).some(isMaskedSecret) ||
+            Boolean(treatExistingKeyEchoAsMasked &&
+                suppliedCustomHeaders === undefined &&
+                Object.keys(next.customHeaders || {}).length);
+        const googleAccountsBlocked = hasReusedGoogleAccountSecret(next.googleAccounts, existing.googleAccounts, suppliedGoogleAccounts, treatExistingKeyEchoAsMasked);
+        if (keyBlocked || headersBlocked || googleAccountsBlocked) {
+            throw new Error(authModeChanged
+                ? 'Enter fresh credentials when changing the authentication mode'
+                : 'Enter fresh credentials when changing the provider or server address');
+        }
+    }
+    return { authModeChanged, prevAuthMode, nextAuthMode };
 }
 /** All writes are atomic read/modify/write operations serialized per store path. */
 class ModelStore {
@@ -277,6 +360,7 @@ class ModelStore {
         delete model.nativeContextWindow;
         delete model.nativeMaxOutputTokens;
         delete model.nativeModelExperiments;
+        delete model.effectiveReasoningEfforts;
         if (!model.name?.startsWith('models/'))
             model.name = `models/${model.name || ''}`;
         if (model.name === 'models/')
@@ -295,13 +379,26 @@ class ModelStore {
                 originChanged = true;
             }
         }
-        if (existing && (model.provider !== existing.provider || originChanged)) {
-            if ((existing.apiKey && existing.apiKey !== 'none' && (!model.apiKey || isMaskedSecret(model.apiKey))) ||
-                Object.values(model.customHeaders || {}).some(isMaskedSecret)) {
-                throw new Error('Enter fresh credentials when changing the provider or server address');
-            }
+        const { authModeChanged, nextAuthMode } = validateCredentialTransition({
+            next: {
+                ...model,
+                googleAccounts: Array.isArray(model.googleAccounts) ? model.googleAccounts : undefined,
+            },
+            existing: existing
+                ? {
+                    ...existing,
+                    googleAccounts: Array.isArray(existing.googleAccounts) ? existing.googleAccounts : undefined,
+                }
+                : undefined,
+            originChanged,
+            suppliedApiKey: model.apiKey,
+            suppliedGoogleAccounts: Array.isArray(input.googleAccounts) ? input.googleAccounts : undefined,
+        });
+        if (authModeChanged && nextAuthMode === 'codex-local' && (model.apiKey === undefined || model.apiKey === 'none')) {
+            model.apiKey = '';
+            model.encrypted = false;
         }
-        if (isMaskedSecret(model.apiKey) || model.apiKey === undefined) {
+        else if (isMaskedSecret(model.apiKey) || model.apiKey === undefined) {
             if (isMaskedSecret(model.apiKey) && !existing?.apiKey)
                 throw new Error('Enter a key for this new model');
             model.apiKey = existing?.apiKey || '';
@@ -312,7 +409,7 @@ class ModelStore {
             }
         }
         else {
-            if (/^(?:enc:|local-gcm:|fallback:|DECRYPTION_FAILED)/.test(model.apiKey || ''))
+            if (hasEncryptedSecretPrefix(model.apiKey))
                 throw new Error('Machine-encrypted keys cannot be imported. Enter a fresh key.');
             const plain = decodeSecret(model.apiKey, this.codec);
             model.apiKey = plain ? this.codec.encryptString(plain) : '';
@@ -327,7 +424,7 @@ class ModelStore {
                     return [key, existing?.encryptedHeaders ? old[key] : this.codec.encryptString(old[key])];
                 }
                 const supplied = String(value);
-                if (/^(?:enc:|local-gcm:|fallback:|DECRYPTION_FAILED)/.test(supplied))
+                if (hasEncryptedSecretPrefix(supplied))
                     throw new Error(`Header ${key} contains a machine-encrypted value. Enter a fresh value.`);
                 return [key, this.codec.encryptString(supplied)];
             }));
@@ -360,7 +457,7 @@ class ModelStore {
                             delete account[field];
                     }
                     else if (value) {
-                        if (typeof value !== 'string' || /^(enc:|local-gcm:)/.test(value))
+                        if (typeof value !== 'string' || hasEncryptedSecretPrefix(value))
                             throw new Error('Enter fresh account credentials instead of a machine-encrypted token');
                         account[field] = this.codec.encryptString(value);
                     }
@@ -486,6 +583,34 @@ class ModelStore {
         this.assertReasoningTarget(target);
         return this.withWriteLockAsync(() => this.applySetReasoningEffort(target, effort));
     }
+    applySetNativeRoles(name, nativeRoles) {
+        const rawName = typeof name === 'string' ? name.trim() : '';
+        if (!rawName)
+            throw new Error(`Saved model not found: ${name}`);
+        const normalizedName = rawName.startsWith('models/') ? rawName : `models/${rawName}`;
+        const models = this.read();
+        const index = models.findIndex((model) => model.name === rawName || model.name === normalizedName);
+        if (index < 0)
+            throw new Error(`Saved model not found: ${name}`);
+        const updated = { ...models[index] };
+        if (nativeRoles.length > 0)
+            updated.nativeRoles = [...nativeRoles];
+        else
+            delete updated.nativeRoles;
+        const result = (0, schema_validator_1.validateCustomModel)(updated);
+        if (!result.valid)
+            throw new Error(result.error);
+        models[index] = updated;
+        writeJsonAtomic(this.filename, { models });
+        this.syncCatalog(models);
+        return redactModel(updated);
+    }
+    setModelNativeRoles(name, nativeRoles) {
+        return this.withWriteLock(() => this.applySetNativeRoles(name, nativeRoles));
+    }
+    setModelNativeRolesAsync(name, nativeRoles) {
+        return this.withWriteLockAsync(() => this.applySetNativeRoles(name, nativeRoles));
+    }
     applyImport(payload) {
         const incoming = normalizeModelConfig(payload);
         const models = this.read();
@@ -496,7 +621,8 @@ class ModelStore {
                 throw new Error(`Duplicate model in import: ${name}`);
             seen.add(name);
             const index = models.findIndex((m) => m.name === name);
-            const prepared = this.prepare({ ...item, name }, models[index]);
+            const imported = (0, codex_auth_1.isCodexLocalModel)(item) ? { ...item, name, enabled: false } : { ...item, name };
+            const prepared = this.prepare(imported, models[index]);
             if (index < 0)
                 models.push(prepared);
             else
@@ -539,4 +665,202 @@ class ModelStore {
 exports.ModelStore = ModelStore;
 ModelStore.activeWrites = new Set();
 ModelStore.writeQueues = new Map();
+const rolesConfigCache = new Map();
+const rolesConfigWriteQueues = new Map();
+function cloneRoleListPair(pair) {
+    if (!pair)
+        return undefined;
+    return {
+        ...(pair.orchestrators !== undefined ? { orchestrators: [...pair.orchestrators] } : {}),
+        ...(pair.executors !== undefined ? { executors: [...pair.executors] } : {}),
+    };
+}
+function cloneOrchestratorRolesConfig(config) {
+    const nativeSeeds = cloneRoleListPair(config.nativeSeeds);
+    const pinned = cloneRoleListPair(config.pinned);
+    const exclude = cloneRoleListPair(config.exclude);
+    return {
+        schemaVersion: 1,
+        fallbackSynthesis: config.fallbackSynthesis,
+        mode: config.mode,
+        customPlacement: config.customPlacement,
+        filterByUpstreamCatalog: config.filterByUpstreamCatalog,
+        roleIdMode: config.roleIdMode,
+        ...(nativeSeeds ? { nativeSeeds } : {}),
+        ...(pinned ? { pinned } : {}),
+        ...(exclude ? { exclude } : {}),
+        ...(config.swarmDefaultWorkerModel ? { swarmDefaultWorkerModel: config.swarmDefaultWorkerModel } : {}),
+        ...(config.includeCustomInSwarmSuggestedModels === true ? { includeCustomInSwarmSuggestedModels: true } : {}),
+    };
+}
+function getDefaultOrchestratorRolesConfig() {
+    return cloneOrchestratorRolesConfig(schema_validator_1.DEFAULT_ORCHESTRATOR_ROLES_CONFIG);
+}
+function orchestratorRolesConfigPath(dataDirectory) {
+    return path.join(path.resolve(dataDirectory), 'orchestrator_roles_config.json');
+}
+function safeStatRolesConfig(filename) {
+    try {
+        const stat = fs.statSync(filename);
+        return { mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, ino: stat.ino };
+    }
+    catch {
+        return undefined;
+    }
+}
+function sameRolesConfigFingerprint(a, b) {
+    return a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs && a.size === b.size && a.ino === b.ino;
+}
+/**
+ * Load `orchestrator_roles_config.json` with stat-fingerprint caching.
+ * Returns defaults without creating a file when absent, and fails open with a warning if corrupt.
+ */
+function loadOrchestratorRolesConfigState(dataDirectory, options) {
+    const filename = orchestratorRolesConfigPath(dataDirectory);
+    const beforeFp = safeStatRolesConfig(filename);
+    if (!beforeFp) {
+        rolesConfigCache.delete(filename);
+        return { config: getDefaultOrchestratorRolesConfig(), source: 'default' };
+    }
+    const cached = rolesConfigCache.get(filename);
+    if (cached && sameRolesConfigFingerprint(cached.fingerprint, beforeFp)) {
+        return { config: cloneOrchestratorRolesConfig(cached.config), source: cached.source };
+    }
+    let parsedConfig;
+    let warnReason;
+    try {
+        const rawText = fs.readFileSync(filename, 'utf8');
+        const parsedJson = JSON.parse(rawText);
+        const validated = (0, schema_validator_1.validateOrchestratorRolesConfig)(parsedJson);
+        if (validated.valid && validated.value) {
+            parsedConfig = validated.value;
+        }
+        else {
+            warnReason = validated.error || 'schema validation failed';
+        }
+    }
+    catch (error) {
+        if (error?.code === 'ENOENT') {
+            rolesConfigCache.delete(filename);
+            return { config: getDefaultOrchestratorRolesConfig(), source: 'default' };
+        }
+        warnReason = error instanceof Error ? error.message : String(error);
+    }
+    const afterFp = safeStatRolesConfig(filename);
+    if (parsedConfig) {
+        if (afterFp && sameRolesConfigFingerprint(beforeFp, afterFp)) {
+            rolesConfigCache.set(filename, { fingerprint: afterFp, config: parsedConfig, source: 'file' });
+        }
+        else {
+            rolesConfigCache.delete(filename);
+        }
+        return { config: cloneOrchestratorRolesConfig(parsedConfig), source: 'file' };
+    }
+    const warnFn = options?.onWarn ?? ((message) => console.warn(message));
+    warnFn(`[Vault] Invalid orchestrator_roles_config.json; falling back to defaults (${warnReason || 'invalid'})`);
+    const fallback = getDefaultOrchestratorRolesConfig();
+    if (afterFp && sameRolesConfigFingerprint(beforeFp, afterFp)) {
+        rolesConfigCache.set(filename, { fingerprint: afterFp, config: fallback, source: 'corrupt-fallback' });
+    }
+    else {
+        rolesConfigCache.delete(filename);
+    }
+    return { config: cloneOrchestratorRolesConfig(fallback), source: 'corrupt-fallback' };
+}
+function loadOrchestratorRolesConfig(dataDirectory, options) {
+    return loadOrchestratorRolesConfigState(dataDirectory, options).config;
+}
+function runSerializedRolesWrite(filename, task) {
+    const previous = rolesConfigWriteQueues.get(filename) ?? Promise.resolve();
+    const run = previous.catch(() => undefined).then(() => task());
+    const tail = run.then(() => undefined, () => undefined);
+    rolesConfigWriteQueues.set(filename, tail);
+    void tail.finally(() => {
+        if (rolesConfigWriteQueues.get(filename) === tail)
+            rolesConfigWriteQueues.delete(filename);
+    });
+    return run;
+}
+function applySaveRolesConfig(filename, validated) {
+    writeJsonAtomic(filename, validated);
+    const fp = safeStatRolesConfig(filename);
+    if (fp) {
+        rolesConfigCache.set(filename, { fingerprint: fp, config: validated, source: 'file' });
+    }
+    else {
+        rolesConfigCache.delete(filename);
+    }
+    return cloneOrchestratorRolesConfig(validated);
+}
+function applyResetRolesConfig(filename) {
+    (0, file_lock_1.unlinkWithRetrySync)(filename);
+    rolesConfigCache.delete(filename);
+    return getDefaultOrchestratorRolesConfig();
+}
+function withRolesLockSync(filename, operation) {
+    const lockPath = `${filename}.lock`;
+    const token = (0, node_crypto_1.randomUUID)();
+    let acquired = false;
+    try {
+        (0, file_lock_1.acquireFileLockSync)(lockPath, token, { label: 'orchestrator roles config' });
+        acquired = true;
+        return operation();
+    }
+    finally {
+        if (acquired)
+            (0, file_lock_1.releaseFileLock)(lockPath, token);
+    }
+}
+async function withRolesLockAsync(filename, operation) {
+    return runSerializedRolesWrite(filename, async () => {
+        const lockPath = `${filename}.lock`;
+        const token = (0, node_crypto_1.randomUUID)();
+        let acquired = false;
+        try {
+            await (0, file_lock_1.acquireFileLockAsync)(lockPath, token, { label: 'orchestrator roles config' });
+            acquired = true;
+            return await operation();
+        }
+        finally {
+            if (acquired)
+                (0, file_lock_1.releaseFileLock)(lockPath, token);
+        }
+    });
+}
+function saveOrchestratorRolesConfig(dataDirectory, input) {
+    const validated = (0, schema_validator_1.validateOrchestratorRolesConfig)(input);
+    if (!validated.valid || !validated.value) {
+        throw new Error(validated.error || 'Invalid orchestrator roles configuration');
+    }
+    const filename = orchestratorRolesConfigPath(dataDirectory);
+    return withRolesLockSync(filename, () => applySaveRolesConfig(filename, validated.value));
+}
+async function saveOrchestratorRolesConfigAsync(dataDirectory, input) {
+    const validated = (0, schema_validator_1.validateOrchestratorRolesConfig)(input);
+    if (!validated.valid || !validated.value) {
+        throw new Error(validated.error || 'Invalid orchestrator roles configuration');
+    }
+    const filename = orchestratorRolesConfigPath(dataDirectory);
+    return withRolesLockAsync(filename, () => applySaveRolesConfig(filename, validated.value));
+}
+function resetOrchestratorRolesConfig(dataDirectory) {
+    const filename = orchestratorRolesConfigPath(dataDirectory);
+    return withRolesLockSync(filename, () => applyResetRolesConfig(filename));
+}
+async function resetOrchestratorRolesConfigAsync(dataDirectory) {
+    const filename = orchestratorRolesConfigPath(dataDirectory);
+    return withRolesLockAsync(filename, () => applyResetRolesConfig(filename));
+}
+async function updateOrchestratorRolesConfigAsync(dataDirectory, mutator) {
+    const filename = orchestratorRolesConfigPath(dataDirectory);
+    return withRolesLockAsync(filename, async () => {
+        const { config } = loadOrchestratorRolesConfigState(dataDirectory);
+        const candidate = await mutator(cloneOrchestratorRolesConfig(config));
+        const validated = (0, schema_validator_1.validateOrchestratorRolesConfig)(candidate);
+        if (!validated.valid || !validated.value) {
+            throw new Error(validated.error || 'Invalid orchestrator roles configuration');
+        }
+        return applySaveRolesConfig(filename, validated.value);
+    });
+}
 //# sourceMappingURL=model-store.js.map

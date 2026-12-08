@@ -194,7 +194,7 @@ function extractSignedThoughtParts(parts) {
 }
 function sameSignedPartIdentity(left, right) {
     if ('redactedThinking' in left || 'redactedThinking' in right) {
-        return 'redactedThinking' in left && 'redactedThinking' in right && left.redactedThinking === right.redactedThinking;
+        return ('redactedThinking' in left && 'redactedThinking' in right && left.redactedThinking === right.redactedThinking);
     }
     return left.thoughtSignature === right.thoughtSignature;
 }
@@ -367,9 +367,7 @@ class ReasoningReplayCache {
         }
     }
     recordAnthropic(key, parts, reusedHistoryGroup) {
-        const extracted = reusedHistoryGroup
-            ? { parts: [], size: 0, overflow: false }
-            : extractSignedThoughtParts(parts);
+        const extracted = reusedHistoryGroup ? { parts: [], size: 0, overflow: false } : extractSignedThoughtParts(parts);
         const candidateSigned = extracted.overflow || extracted.parts.length === 0 ? null : extracted.parts;
         const existing = this.entries.get(key);
         if (existing) {
@@ -407,8 +405,7 @@ class ReasoningReplayCache {
         if (existing) {
             if (existing.encryptedBlocked ||
                 encrypted === undefined ||
-                (existing.encryptedItems !== undefined &&
-                    JSON.stringify(existing.encryptedItems) !== JSON.stringify(encrypted))) {
+                (existing.encryptedItems !== undefined && JSON.stringify(existing.encryptedItems) !== JSON.stringify(encrypted))) {
                 existing.encryptedItems = undefined;
                 existing.encryptedBlocked = true;
             }

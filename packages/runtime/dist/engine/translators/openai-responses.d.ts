@@ -56,6 +56,9 @@ interface GeminiRequestBody {
         temperature?: number;
         topP?: number;
         maxOutputTokens?: number;
+        responseMimeType?: string;
+        responseSchema?: Record<string, unknown>;
+        responseJsonSchema?: Record<string, unknown>;
     };
     openaiResponsesEncryptedItems?: unknown;
 }
@@ -112,7 +115,10 @@ export declare function clearLeadingOutputItemIDs(items: readonly unknown[], sto
  * `message` or `function_call` item.
  */
 export declare function trimTrailingReasoningItems(items: readonly unknown[]): unknown[];
-export declare function mapGeminiToOpenAIResponses(geminiBody: GeminiRequestBody, modelName: string, stateKey?: string): Record<string, unknown>;
+export interface OpenAIResponsesTranslateOptions {
+    codexBackend?: boolean;
+}
+export declare function mapGeminiToOpenAIResponses(geminiBody: GeminiRequestBody, modelName: string, stateKey?: string, options?: OpenAIResponsesTranslateOptions): Record<string, unknown>;
 export declare function mapOpenAIResponsesToGemini(response: ResponsesObject, modelName: string, toolSchemas?: ToolSchemas): GeminiResponse;
 export declare function resolveResponsesToolKey(toolCalls: StreamContext['toolCalls'], chunk: Record<string, unknown>): number;
 export declare function resolveResponsesItemDoneArguments(toolCalls: StreamContext['toolCalls'], chunk: Record<string, unknown>): unknown;

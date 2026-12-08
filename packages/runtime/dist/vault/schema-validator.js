@@ -12,6 +12,7 @@
  * and preventing cryptic UI errors.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.DEFAULT_ORCHESTRATOR_ROLES_CONFIG = void 0;
 exports.validateCandidate = validateCandidate;
 exports.validateGenerateContentResponse = validateGenerateContentResponse;
 exports.validateCloudCodeEnvelope = validateCloudCodeEnvelope;
@@ -19,8 +20,10 @@ exports.validateCustomModel = validateCustomModel;
 exports.validateCustomModels = validateCustomModels;
 exports.validateGenerateContentRequest = validateGenerateContentRequest;
 exports.validateOpenAiChunk = validateOpenAiChunk;
+exports.validateOrchestratorRolesConfig = validateOrchestratorRolesConfig;
 exports.validateAnthropicEvent = validateAnthropicEvent;
 const providers_1 = require("../catalog/providers");
+const codex_auth_1 = require("../fleet/codex-auth");
 const kernel_1 = require("../kernel/index.js");
 const NORMAL_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const COMPACTION_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
@@ -124,7 +127,10 @@ function validateCustomModel(model) {
             return { valid: false, error: 'API URL must use http or https protocol' };
         }
         if (url.username || url.password) {
-            return { valid: false, error: 'Use the API key or custom headers field instead of embedding credentials in the API URL' };
+            return {
+                valid: false,
+                error: 'Use the API key or custom headers field instead of embedding credentials in the API URL',
+            };
         }
         if ((0, providers_1.workersAiAccountPath)(apiUrl, provider) && m.apiFormat !== undefined && m.apiFormat !== 'openai') {
             return { valid: false, error: 'Cloudflare Workers AI requires the OpenAI compatible API format' };
@@ -148,7 +154,16 @@ function validateCustomModel(model) {
     }
     if (m.provider === 'google-cloudcode' && m.apiFormat !== undefined && m.apiFormat !== 'google')
         return { valid: false, error: 'Google Cloud Code requires the google API format' };
-    for (const field of ['enabled', 'rawUrl', 'gateway', 'supportsVision', 'supportsThinking', 'supportsPdf', 'encryptedHeaders', 'encryptedGoogleAccounts']) {
+    for (const field of [
+        'enabled',
+        'rawUrl',
+        'gateway',
+        'supportsVision',
+        'supportsThinking',
+        'supportsPdf',
+        'encryptedHeaders',
+        'encryptedGoogleAccounts',
+    ]) {
         if (m[field] !== undefined && typeof m[field] !== 'boolean')
             return { valid: false, error: `${field} must be a boolean` };
     }
@@ -182,18 +197,58 @@ function validateCustomModel(model) {
         !supportedEfforts.includes(m.reasoningEffort)) {
         return { valid: false, error: 'reasoningEffort must be included in supportedReasoningEfforts' };
     }
-    for (const field of ['contextWindow', 'maxOutputTokens', 'thinkingBudget', 'timeout', 'idleTimeout', 'retryBudgetMs', 'maxRetries']) {
+    for (const field of [
+        'contextWindow',
+        'maxOutputTokens',
+        'thinkingBudget',
+        'timeout',
+        'idleTimeout',
+        'retryBudgetMs',
+        'maxRetries',
+    ]) {
         const value = m[field];
         const minimum = field === 'thinkingBudget' || field === 'maxRetries' ? 0 : 1;
-        const maximum = field === 'maxRetries' ? 5 : ['timeout', 'idleTimeout', 'retryBudgetMs'].includes(field) ? 3600000 : 1000000000;
+        const maximum = field === 'maxRetries'
+            ? 5
+            : ['timeout', 'idleTimeout', 'retryBudgetMs'].includes(field)
+                ? 3600000
+                : 1000000000;
         if (value !== undefined && (!Number.isSafeInteger(value) || Number(value) < minimum || Number(value) > maximum)) {
             return { valid: false, error: `${field} must be an integer from ${minimum} to ${maximum}` };
         }
     }
-    if (m.contextWindow !== undefined && m.maxOutputTokens !== undefined && Number(m.maxOutputTokens) >= Number(m.contextWindow)) {
+    if (m.contextWindow !== undefined &&
+        m.maxOutputTokens !== undefined &&
+        Number(m.maxOutputTokens) >= Number(m.contextWindow)) {
         return { valid: false, error: 'maxOutputTokens must be smaller than contextWindow' };
     }
     const format = (0, providers_1.resolveApiFormat)(provider, m.apiFormat);
+    if (m.authMode !== undefined && m.authMode !== 'api-key' && m.authMode !== 'codex-local') {
+        return { valid: false, error: 'authMode must be "api-key" or "codex-local"' };
+    }
+    if (provider === 'openai-codex' && m.authMode === 'api-key') {
+        return { valid: false, error: 'provider "openai-codex" requires authMode "codex-local"' };
+    }
+    if ((0, codex_auth_1.isCodexLocalModel)({ provider, authMode: m.authMode })) {
+        if (format !== 'openai-responses') {
+            return { valid: false, error: 'authMode "codex-local" requires apiFormat "openai-responses"' };
+        }
+        if (!(0, codex_auth_1.isPinnedCodexApiUrl)(apiUrl)) {
+            return { valid: false, error: `authMode "codex-local" requires apiUrl to be ${codex_auth_1.CODEX_PINNED_API_URL}` };
+        }
+        if (m.allowUnauthorized === true) {
+            return { valid: false, error: 'allowUnauthorized cannot be enabled with authMode "codex-local"' };
+        }
+        if (m.customHeaders &&
+            typeof m.customHeaders === 'object' &&
+            !Array.isArray(m.customHeaders) &&
+            Object.keys(m.customHeaders).some((key) => /^(authorization|chatgpt-account-id)$/i.test(key))) {
+            return {
+                valid: false,
+                error: 'customHeaders cannot override Authorization or ChatGPT-Account-ID when authMode is "codex-local"',
+            };
+        }
+    }
     if (format === 'anthropic' && m.thinkingBudget !== undefined) {
         const budget = Number(m.thinkingBudget);
         if (budget > 0 && budget < 1024) {
@@ -204,7 +259,9 @@ function validateCustomModel(model) {
         }
     }
     if (m.compactionThresholdPercent !== undefined) {
-        if (!Number.isSafeInteger(m.compactionThresholdPercent) || Number(m.compactionThresholdPercent) < 10 || Number(m.compactionThresholdPercent) > 90) {
+        if (!Number.isSafeInteger(m.compactionThresholdPercent) ||
+            Number(m.compactionThresholdPercent) < 10 ||
+            Number(m.compactionThresholdPercent) > 90) {
             return { valid: false, error: 'compactionThresholdPercent must be an integer from 10 to 90' };
         }
         if (m.contextWindow === undefined) {
@@ -212,14 +269,48 @@ function validateCustomModel(model) {
         }
         const cap = (0, kernel_1.detectModelCapabilities)(m);
         if (cap.maxTokens - cap.maxOutputTokens - kernel_1.COMPACTION_TOKEN_RESERVE < kernel_1.NATIVE_DEFAULT_CHECKPOINT_THRESHOLD) {
-            return { valid: false, error: 'IDE 2.5.5 requires at least 50000 input tokens after reserving the real model output limit and 1024 extra tokens before it can apply a custom compaction threshold; use the actual provider limits or leave the threshold unset' };
+            return {
+                valid: false,
+                error: 'IDE 2.5.5 requires at least 50000 input tokens after reserving the real model output limit and 1024 extra tokens before it can apply a custom compaction threshold; use the actual provider limits or leave the threshold unset',
+            };
         }
-        const threshold = Math.min(Math.floor(cap.maxTokens * Number(m.compactionThresholdPercent) / 100), cap.maxTokens - cap.maxOutputTokens - kernel_1.COMPACTION_TOKEN_RESERVE);
+        const threshold = Math.min(Math.floor((cap.maxTokens * Number(m.compactionThresholdPercent)) / 100), cap.maxTokens - cap.maxOutputTokens - kernel_1.COMPACTION_TOKEN_RESERVE);
         if (threshold < 1024) {
-            return { valid: false, error: 'Compaction needs at least 1024 input tokens after reserving the model output limit and 1024 extra tokens; increase contextWindow or lower maxOutputTokens to the actual provider limit' };
+            return {
+                valid: false,
+                error: 'Compaction needs at least 1024 input tokens after reserving the model output limit and 1024 extra tokens; increase contextWindow or lower maxOutputTokens to the actual provider limit',
+            };
         }
     }
-    if (m.fallbackModels !== undefined && (!Array.isArray(m.fallbackModels) || m.fallbackModels.length > 20 || m.fallbackModels.some((value) => typeof value !== 'string' || !value.trim()))) {
+    if (m.backgroundGuard !== undefined) {
+        if (!m.backgroundGuard || typeof m.backgroundGuard !== 'object' || Array.isArray(m.backgroundGuard)) {
+            return { valid: false, error: 'Invalid backgroundGuard' };
+        }
+        const guard = m.backgroundGuard;
+        const allowedGuardKeys = new Set(['enabled', 'effort', 'maxApproxTokens']);
+        if (Object.keys(guard).some((key) => !allowedGuardKeys.has(key))) {
+            return { valid: false, error: 'Invalid backgroundGuard field' };
+        }
+        if (typeof guard.enabled !== 'boolean') {
+            return { valid: false, error: 'backgroundGuard.enabled must be a boolean' };
+        }
+        if (guard.enabled && format !== 'openai-responses') {
+            return { valid: false, error: 'backgroundGuard is currently supported only for openai-responses models' };
+        }
+        if (guard.effort !== undefined && !['minimal', 'low', 'medium'].includes(guard.effort)) {
+            return { valid: false, error: 'Invalid backgroundGuard.effort' };
+        }
+        if (guard.maxApproxTokens !== undefined &&
+            (!Number.isSafeInteger(guard.maxApproxTokens) ||
+                Number(guard.maxApproxTokens) < 64 ||
+                Number(guard.maxApproxTokens) > 64000)) {
+            return { valid: false, error: 'backgroundGuard.maxApproxTokens must be an integer between 64 and 64000' };
+        }
+    }
+    if (m.fallbackModels !== undefined &&
+        (!Array.isArray(m.fallbackModels) ||
+            m.fallbackModels.length > 20 ||
+            m.fallbackModels.some((value) => typeof value !== 'string' || !value.trim()))) {
         return { valid: false, error: 'fallbackModels must contain up to 20 saved model names' };
     }
     if (m.nativeRoles !== undefined) {
@@ -237,7 +328,8 @@ function validateCustomModel(model) {
         if (options.enabled !== undefined && typeof options.enabled !== 'boolean')
             return { valid: false, error: 'circuitBreaker.enabled must be boolean' };
         for (const field of ['failureThreshold', 'cooldownMs']) {
-            if (options[field] !== undefined && (!Number.isSafeInteger(options[field]) || Number(options[field]) < 1 || Number(options[field]) > 3600000)) {
+            if (options[field] !== undefined &&
+                (!Number.isSafeInteger(options[field]) || Number(options[field]) < 1 || Number(options[field]) > 3600000)) {
                 return { valid: false, error: `circuitBreaker.${field} must be a positive integer up to 3600000` };
             }
         }
@@ -276,6 +368,31 @@ function validateCustomModel(model) {
         const reserved = ['model', 'messages', 'contents', 'system', 'systemInstruction', 'tools', 'stream'];
         if (format === 'openai-responses')
             reserved.push('input', 'instructions');
+        const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
+        const findForbiddenKey = (node, seen = new Set(), depth = 0) => {
+            if (!node || typeof node !== 'object' || depth > 32 || seen.has(node))
+                return undefined;
+            seen.add(node);
+            if (Array.isArray(node)) {
+                for (const item of node) {
+                    const hit = findForbiddenKey(item, seen, depth + 1);
+                    if (hit)
+                        return hit;
+                }
+                return undefined;
+            }
+            for (const prop of Object.getOwnPropertyNames(node)) {
+                if (forbidden.has(prop))
+                    return prop;
+                const hit = findForbiddenKey(node[prop], seen, depth + 1);
+                if (hit)
+                    return hit;
+            }
+            return undefined;
+        };
+        const forbiddenHit = findForbiddenKey(m.extraBody);
+        if (forbiddenHit)
+            return { valid: false, error: `extraBody cannot contain forbidden key ${forbiddenHit}` };
         for (const key of Object.keys(m.extraBody)) {
             if (reserved.includes(key))
                 return { valid: false, error: `extraBody cannot override ${key}` };
@@ -300,7 +417,8 @@ function validateCustomModel(model) {
             }
             if (entry.authMode !== undefined && !['custom', 'antigravity'].includes(entry.authMode))
                 return { valid: false, error: 'Google account authMode must be custom or antigravity' };
-            if (entry.cloudCodeEndpoint !== undefined && !['https://cloudcode-pa.googleapis.com', 'https://daily-cloudcode-pa.googleapis.com'].includes(entry.cloudCodeEndpoint))
+            if (entry.cloudCodeEndpoint !== undefined &&
+                !['https://cloudcode-pa.googleapis.com', 'https://daily-cloudcode-pa.googleapis.com'].includes(entry.cloudCodeEndpoint))
                 return { valid: false, error: 'Google account cloudCodeEndpoint must be an official Cloud Code origin' };
             if (entry.expiresAt !== undefined && (!Number.isSafeInteger(entry.expiresAt) || entry.expiresAt < 0))
                 return { valid: false, error: 'Google account expiresAt must be a timestamp in milliseconds' };
@@ -315,7 +433,8 @@ function validateCustomModel(model) {
         const pricing = m.pricing;
         for (const field of ['input', 'output', 'cacheRead', 'cacheWrite']) {
             const value = pricing[field];
-            if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1000000)) {
+            if (value !== undefined &&
+                (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1000000)) {
                 return { valid: false, error: `pricing.${field} must be a non-negative finite number up to 1000000` };
             }
         }
@@ -330,13 +449,19 @@ function validateCustomModel(model) {
         const options = m.googlePool;
         if (options.nativeFailoverEnabled !== undefined && typeof options.nativeFailoverEnabled !== 'boolean')
             return { valid: false, error: 'googlePool.nativeFailoverEnabled must be a boolean' };
-        if (options.preferredAccountId !== undefined && (typeof options.preferredAccountId !== 'string' || !options.preferredAccountId.trim() || !Array.isArray(m.googleAccounts) || !m.googleAccounts.some((account) => account.id === options.preferredAccountId)))
+        if (options.preferredAccountId !== undefined &&
+            (typeof options.preferredAccountId !== 'string' ||
+                !options.preferredAccountId.trim() ||
+                !Array.isArray(m.googleAccounts) ||
+                !m.googleAccounts.some((account) => account.id === options.preferredAccountId)))
             return { valid: false, error: 'googlePool.preferredAccountId must identify an account in this model' };
-        if (options.strategy !== undefined && !['round-robin', 'least-loaded', 'quota', 'adaptive'].includes(options.strategy))
+        if (options.strategy !== undefined &&
+            !['round-robin', 'least-loaded', 'quota', 'adaptive'].includes(options.strategy))
             return { valid: false, error: 'Invalid Google pool strategy' };
         for (const field of ['maxConcurrency', 'cooldownMs', 'stickyLimit']) {
             const maximum = field === 'maxConcurrency' ? 100 : field === 'stickyLimit' ? 50 : 3600000;
-            if (options[field] !== undefined && (!Number.isSafeInteger(options[field]) || Number(options[field]) < 1 || Number(options[field]) > maximum))
+            if (options[field] !== undefined &&
+                (!Number.isSafeInteger(options[field]) || Number(options[field]) < 1 || Number(options[field]) > maximum))
                 return { valid: false, error: `googlePool.${field} must be a positive integer up to ${maximum}` };
         }
     }
@@ -391,6 +516,165 @@ function validateOpenAiChunk(chunk) {
         return { valid: false, error: 'Chunk choices is not an array' };
     }
     return { valid: true };
+}
+exports.DEFAULT_ORCHESTRATOR_ROLES_CONFIG = {
+    schemaVersion: 1,
+    fallbackSynthesis: 'auto',
+    mode: 'merge',
+    customPlacement: 'append',
+    filterByUpstreamCatalog: true,
+    roleIdMode: 'exact',
+};
+const ORCHESTRATOR_ROLES_CONFIG_KEYS = new Set([
+    'schemaVersion',
+    'fallbackSynthesis',
+    'mode',
+    'customPlacement',
+    'filterByUpstreamCatalog',
+    'roleIdMode',
+    'nativeSeeds',
+    'pinned',
+    'exclude',
+    'swarmDefaultWorkerModel',
+    'includeCustomInSwarmSuggestedModels',
+]);
+const FORBIDDEN_ROLES_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const ORCHESTRATOR_ROLE_PAIR_KEYS = new Set(['orchestrators', 'executors']);
+const MAX_ROLE_IDS_PER_LIST = 64;
+const MAX_ROLE_ID_LENGTH = 128;
+function validateRoleIdList(raw, fieldPath) {
+    if (!Array.isArray(raw)) {
+        return { valid: false, error: `${fieldPath} must be an array of model IDs` };
+    }
+    if (raw.length > MAX_ROLE_IDS_PER_LIST) {
+        return { valid: false, error: `${fieldPath} must contain at most ${MAX_ROLE_IDS_PER_LIST} IDs` };
+    }
+    const seen = new Set();
+    const normalized = [];
+    for (let i = 0; i < raw.length; i++) {
+        const item = raw[i];
+        if (typeof item !== 'string' || /[\x00-\x1f\x7f]/.test(item)) {
+            return { valid: false, error: `${fieldPath}[${i}] must be a printable string` };
+        }
+        const trimmed = item.trim();
+        if (!trimmed || trimmed.length > MAX_ROLE_ID_LENGTH) {
+            return {
+                valid: false,
+                error: `${fieldPath}[${i}] must be 1 to ${MAX_ROLE_ID_LENGTH} non-whitespace characters`,
+            };
+        }
+        if (seen.has(trimmed)) {
+            return { valid: false, error: `${fieldPath} contains duplicate model ID: ${trimmed}` };
+        }
+        seen.add(trimmed);
+        normalized.push(trimmed);
+    }
+    return { valid: true, value: normalized };
+}
+function validateRoleListPair(raw, fieldName, keepEmptyLists) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return { valid: false, error: `${fieldName} must be an object` };
+    }
+    const obj = raw;
+    for (const key of Object.keys(obj)) {
+        if (!ORCHESTRATOR_ROLE_PAIR_KEYS.has(key)) {
+            return { valid: false, error: `Unknown ${fieldName} field: ${key}` };
+        }
+    }
+    const result = {};
+    for (const roleKey of ['orchestrators', 'executors']) {
+        if (obj[roleKey] === undefined)
+            continue;
+        const checked = validateRoleIdList(obj[roleKey], `${fieldName}.${roleKey}`);
+        if (!checked.valid)
+            return { valid: false, error: checked.error };
+        if (keepEmptyLists || (checked.value && checked.value.length > 0)) {
+            result[roleKey] = checked.value;
+        }
+    }
+    if (result.orchestrators === undefined && result.executors === undefined) {
+        return { valid: true, value: undefined };
+    }
+    return { valid: true, value: result };
+}
+/** Validate and normalize an `orchestrator_roles_config.json` payload. */
+function validateOrchestratorRolesConfig(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return { valid: false, error: 'Orchestrator roles configuration must be an object' };
+    }
+    const cfg = raw;
+    for (const key of Object.getOwnPropertyNames(cfg)) {
+        if (FORBIDDEN_ROLES_KEYS.has(key) || !ORCHESTRATOR_ROLES_CONFIG_KEYS.has(key)) {
+            return { valid: false, error: `Unknown orchestrator roles field: ${key}` };
+        }
+    }
+    if (cfg.schemaVersion !== undefined && cfg.schemaVersion !== 1) {
+        return { valid: false, error: 'schemaVersion must be 1' };
+    }
+    if (cfg.fallbackSynthesis !== undefined && cfg.fallbackSynthesis !== 'auto' && cfg.fallbackSynthesis !== 'never') {
+        return { valid: false, error: 'fallbackSynthesis must be "auto" or "never"' };
+    }
+    if (cfg.mode !== undefined && cfg.mode !== 'merge' && cfg.mode !== 'replace') {
+        return { valid: false, error: 'mode must be "merge" or "replace"' };
+    }
+    if (cfg.customPlacement !== undefined && cfg.customPlacement !== 'append' && cfg.customPlacement !== 'prepend') {
+        return { valid: false, error: 'customPlacement must be "append" or "prepend"' };
+    }
+    if (cfg.filterByUpstreamCatalog !== undefined && typeof cfg.filterByUpstreamCatalog !== 'boolean') {
+        return { valid: false, error: 'filterByUpstreamCatalog must be a boolean' };
+    }
+    if (cfg.roleIdMode !== undefined &&
+        cfg.roleIdMode !== 'exact' &&
+        cfg.roleIdMode !== 'group' &&
+        cfg.roleIdMode !== 'both') {
+        return { valid: false, error: 'roleIdMode must be "exact", "group", or "both"' };
+    }
+    if (cfg.includeCustomInSwarmSuggestedModels !== undefined &&
+        typeof cfg.includeCustomInSwarmSuggestedModels !== 'boolean') {
+        return { valid: false, error: 'includeCustomInSwarmSuggestedModels must be a boolean' };
+    }
+    let swarmDefaultWorkerModel;
+    if (cfg.swarmDefaultWorkerModel !== undefined) {
+        if (typeof cfg.swarmDefaultWorkerModel !== 'string' || /[\x00-\x1f\x7f]/.test(cfg.swarmDefaultWorkerModel)) {
+            return { valid: false, error: 'swarmDefaultWorkerModel must be a printable string' };
+        }
+        const trimmed = cfg.swarmDefaultWorkerModel.trim();
+        if (trimmed.length > MAX_ROLE_ID_LENGTH) {
+            return {
+                valid: false,
+                error: `swarmDefaultWorkerModel must be at most ${MAX_ROLE_ID_LENGTH} characters`,
+            };
+        }
+        if (FORBIDDEN_ROLES_KEYS.has(trimmed)) {
+            return { valid: false, error: 'swarmDefaultWorkerModel contains a forbidden identifier' };
+        }
+        if (trimmed)
+            swarmDefaultWorkerModel = trimmed;
+    }
+    const normalized = {
+        schemaVersion: 1,
+        fallbackSynthesis: cfg.fallbackSynthesis ?? 'auto',
+        mode: cfg.mode ?? 'merge',
+        customPlacement: cfg.customPlacement ?? 'append',
+        filterByUpstreamCatalog: typeof cfg.filterByUpstreamCatalog === 'boolean' ? cfg.filterByUpstreamCatalog : true,
+        roleIdMode: cfg.roleIdMode ?? 'exact',
+        ...(swarmDefaultWorkerModel ? { swarmDefaultWorkerModel } : {}),
+        ...(cfg.includeCustomInSwarmSuggestedModels === true ? { includeCustomInSwarmSuggestedModels: true } : {}),
+    };
+    for (const [fieldName, keepEmpty] of [
+        ['nativeSeeds', true],
+        ['pinned', false],
+        ['exclude', false],
+    ]) {
+        if (cfg[fieldName] === undefined)
+            continue;
+        const checked = validateRoleListPair(cfg[fieldName], fieldName, keepEmpty);
+        if (!checked.valid)
+            return { valid: false, error: checked.error };
+        if (checked.value)
+            normalized[fieldName] = checked.value;
+    }
+    return { valid: true, value: normalized };
 }
 /**
  * Validates an Anthropic streaming event.

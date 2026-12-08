@@ -28,7 +28,9 @@ export interface GoogleForwardDeps {
     cloudCodeRouting?: CloudCodeRouting;
     aicodeOrigin: string;
 }
-export declare function isAICodePath(pathname: string): boolean;
+export declare function normalizeRequestPathname(rawUrl: string): string;
+export declare function isAICodeFetchConfigPath(pathname: string, rawUrl?: string): boolean;
+export declare function isAICodePath(pathname: string, rawUrl?: string): boolean;
 export declare function forwardingHeaders(source: http.IncomingHttpHeaders): http.OutgoingHttpHeaders;
 export declare function proxyToGoogle(req: http.IncomingMessage, res: http.ServerResponse, reqBody: Buffer, deps: GoogleForwardDeps, nativeSubagent?: NativeSubagentRouting): void;
 export declare function forwardToGoogle(req: http.IncomingMessage, res: http.ServerResponse, reqBody: Buffer, deps: GoogleForwardDeps, nativeSubagent?: NativeSubagentRouting, cloudCodeOrigin?: string): void;

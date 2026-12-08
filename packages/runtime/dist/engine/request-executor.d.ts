@@ -1,5 +1,7 @@
 import * as http from 'http';
 import type { CustomModel } from './server';
+import { setOrchestratorRolesDiagnostics } from './diagnostics';
+export { setOrchestratorRolesDiagnostics };
 import { CircuitBreaker } from './circuit-breaker';
 import { GeminiBody } from './request-options';
 import { type SubagentRoutingContext } from './subagent-routing';

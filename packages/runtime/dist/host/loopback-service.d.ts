@@ -6,6 +6,7 @@ export interface ServiceOptions {
     instance: string;
     onStop?: () => void;
     bodyTimeoutMs?: number;
+    advertiseModelUrl?: boolean;
 }
 export declare function startStandaloneService(options: ServiceOptions): Promise<{
     port: number;

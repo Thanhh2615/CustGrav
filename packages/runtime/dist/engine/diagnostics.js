@@ -6,6 +6,8 @@ exports.latestMeasuredUsageForConversation = latestMeasuredUsageForConversation;
 exports.getDiagnostics = getDiagnostics;
 exports.getRecentModelNames = getRecentModelNames;
 exports.clearDiagnostics = clearDiagnostics;
+exports.setOrchestratorRolesDiagnostics = setOrchestratorRolesDiagnostics;
+exports.getOrchestratorRolesDiagnostics = getOrchestratorRolesDiagnostics;
 /** Process-local, bounded diagnostics. No prompts, response text, URLs or credentials are retained. */
 const node_crypto_1 = require("node:crypto");
 const MAX_REQUESTS = 200;
@@ -124,9 +126,7 @@ function beginDiagnosticRequest(input) {
             }
         },
         isCacheUnknown() {
-            return (usage.inputTokens !== undefined &&
-                usage.cachedTokens === undefined &&
-                usage.cacheCreateTokens === undefined);
+            return (usage.inputTokens !== undefined && usage.cachedTokens === undefined && usage.cacheCreateTokens === undefined);
         },
         finish(result) {
             if (finished)
@@ -136,7 +136,9 @@ function beginDiagnosticRequest(input) {
             if (requestEpoch !== epoch)
                 return;
             const status = count(result.status);
-            const headerLatencyMs = typeof result.headerLatencyMs === 'number' && Number.isFinite(result.headerLatencyMs) && result.headerLatencyMs >= 0
+            const headerLatencyMs = typeof result.headerLatencyMs === 'number' &&
+                Number.isFinite(result.headerLatencyMs) &&
+                result.headerLatencyMs >= 0
                 ? Math.round(result.headerLatencyMs)
                 : undefined;
             const ttftMs = typeof result.ttftMs === 'number' && Number.isFinite(result.ttftMs) && result.ttftMs >= 0
@@ -189,11 +191,11 @@ function latestMeasuredUsageForConversation(conversationId) {
 function getDiagnostics() {
     const recentModels = getRecentModelNames();
     const total = (key) => requests.reduce((sum, r) => sum + (r[key] ?? 0), 0);
-    const avgLatencyMs = requests.length > 0
-        ? Math.round(requests.reduce((sum, r) => sum + r.latencyMs, 0) / requests.length)
-        : undefined;
+    const avgLatencyMs = requests.length > 0 ? Math.round(requests.reduce((sum, r) => sum + r.latencyMs, 0) / requests.length) : undefined;
     const ttftValues = requests.filter((r) => typeof r.ttftMs === 'number').map((r) => r.ttftMs);
-    const avgTtftMs = ttftValues.length > 0 ? Math.round(ttftValues.reduce((sum, value) => sum + value, 0) / ttftValues.length) : undefined;
+    const avgTtftMs = ttftValues.length > 0
+        ? Math.round(ttftValues.reduce((sum, value) => sum + value, 0) / ttftValues.length)
+        : undefined;
     const cacheMeasured = requests.filter((r) => (r.inputTokens ?? 0) > 0 && r.cachedTokens !== undefined);
     const cacheInputTokens = cacheMeasured.reduce((sum, r) => sum + (r.inputTokens ?? 0), 0);
     const cacheHitTokens = cacheMeasured.reduce((sum, r) => sum + (r.cachedTokens ?? 0), 0);
@@ -237,9 +239,7 @@ function getDiagnostics() {
         }
     }
     const perModel = [...groups.values()]
-        .sort((a, b) => b.requests - a.requests ||
-        a.model.localeCompare(b.model) ||
-        a.provider.localeCompare(b.provider))
+        .sort((a, b) => b.requests - a.requests || a.model.localeCompare(b.model) || a.provider.localeCompare(b.provider))
         .slice(0, 30)
         .map((group) => ({
         model: group.model,
@@ -295,5 +295,25 @@ function clearDiagnostics() {
     requests.length = 0;
     startedAt = Date.now();
     return { success: true };
+}
+let orchestratorRolesDiagnostics = {
+    aicodeMendelActive: false,
+    aicodeFetchConfigSeen: false,
+    seedDrift: false,
+};
+function setOrchestratorRolesDiagnostics(snapshot) {
+    orchestratorRolesDiagnostics = {
+        aicodeMendelActive: Boolean(snapshot.aicodeMendelActive),
+        aicodeFetchConfigSeen: Boolean(snapshot.aicodeFetchConfigSeen),
+        seedDrift: Boolean(snapshot.seedDrift),
+        ...(snapshot.lastEvent !== undefined ? { lastEvent: snapshot.lastEvent } : {}),
+        ...(snapshot.counters ? { counters: { ...snapshot.counters } } : {}),
+    };
+}
+function getOrchestratorRolesDiagnostics() {
+    return {
+        ...orchestratorRolesDiagnostics,
+        ...(orchestratorRolesDiagnostics.counters ? { counters: { ...orchestratorRolesDiagnostics.counters } } : {}),
+    };
 }
 //# sourceMappingURL=diagnostics.js.map

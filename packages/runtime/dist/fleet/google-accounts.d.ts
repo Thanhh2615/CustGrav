@@ -77,18 +77,25 @@ export declare function resolveGoogleAccountIdsByToken(accessToken: string): str
 export declare function resolveGoogleAccountIdByToken(accessToken: string): string | undefined;
 export declare function configureGoogleAccountPersistence(callback?: typeof persistAccount): void;
 export declare function quotaFamily(name: string): 'third-party' | 'gemini' | undefined;
-/** Preserve local test/custom endpoints, and use the prepared tier for official Google requests. */
-export declare function googleAccountEndpoint(account: GoogleAccount, configured?: string): string;
-/** Refresh requests are coalesced and cached. Endpoint override is restricted to localhost fixtures. */
-export declare function refreshGoogleAccount(account: GoogleAccount, tokenEndpointOverride?: string): Promise<GoogleAccount>;
+export interface GoogleEndpointOptions {
+    /** Explicitly opt into plaintext/loopback mock endpoints (test fixtures only; never enabled in production). */
+    allowLoopbackHttp?: boolean;
+}
+/** Test-only injection hook for integration suites targeting local mock Cloud Code servers. */
+export declare function setGoogleLoopbackHttpForTests(enabled: boolean): void;
+/** Use the prepared official tier origin; loopback HTTP requires explicit test opt-in. */
+export declare function googleAccountEndpoint(account: GoogleAccount, configured?: string, options?: GoogleEndpointOptions): string;
+/** Refresh requests are coalesced and cached. Loopback endpoints require explicit test opt-in. */
+export declare function refreshGoogleAccount(account: GoogleAccount, tokenEndpointOverride?: string, options?: GoogleEndpointOptions): Promise<GoogleAccount>;
 /** Explicit quota refresh; never infers subscription eligibility or fabricates an available quota. */
 export declare function fetchGoogleQuota(account: GoogleAccount, baseURL?: string, options?: {
     includeIdentity?: boolean;
     signal?: AbortSignal;
     fetchUserInfo?: typeof fetchGoogleUserInfo;
+    allowLoopbackHttp?: boolean;
 }): Promise<GoogleQuotaSnapshot>;
 /** Discover only the models returned for this authenticated account/project. */
-export declare function fetchGoogleModels(account: GoogleAccount, baseURL?: string): Promise<{
+export declare function fetchGoogleModels(account: GoogleAccount, baseURL?: string, options?: GoogleEndpointOptions): Promise<{
     id: string;
     displayName: string;
 }[]>;

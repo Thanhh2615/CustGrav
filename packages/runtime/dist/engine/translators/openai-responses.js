@@ -26,11 +26,13 @@ function isRecord(value) {
 function inputPartType(role) {
     return role === 'assistant' ? 'output_text' : 'input_text';
 }
-function normalizeRole(role) {
+function normalizeRole(role, preserveDeveloper = false) {
     if (role === 'model' || role === 'assistant')
         return 'assistant';
-    if (role === 'system' || role === 'developer')
-        return 'system';
+    if (role === 'developer')
+        return preserveDeveloper ? 'developer' : 'system';
+    if (role === 'system')
+        return preserveDeveloper ? 'developer' : 'system';
     return 'user';
 }
 function serializeToolResponse(value) {
@@ -87,12 +89,12 @@ function buildMappedFunctionCallPart(id, name, rawArgs, modelName, toolSchemas) 
     }
     return { functionCall: { name: translated.name, args: translated.args, ...(id ? { id } : {}) } };
 }
-function mapInputParts(parts, role) {
+function mapInputParts(parts, role, fileOptions) {
     const result = [];
     for (const part of parts) {
         if (part.thought)
             continue;
-        const image = (0, images_1.getImageSource)(part);
+        const image = (0, images_1.getImageSource)(part, fileOptions);
         if (image) {
             result.push({
                 type: 'input_image',
@@ -106,7 +108,36 @@ function mapInputParts(parts, role) {
             continue;
         }
         if (part.fileData) {
-            const text = `[File reference: ${part.fileData.fileUri ?? ''} (${part.fileData.mimeType ?? 'unknown'})]`;
+            const file = part.fileData;
+            let text = `[File reference: ${file.fileUri ?? ''} (${file.mimeType ?? 'unknown'})]`;
+            let url;
+            if (typeof file.fileUri === 'string' && file.fileUri) {
+                try {
+                    url = new URL(file.fileUri);
+                }
+                catch {
+                    // Preserve the reference fallback for malformed URIs.
+                }
+            }
+            if (url?.protocol === 'file:') {
+                let localPath;
+                try {
+                    localPath = (0, images_1.localFilePath)(url);
+                }
+                catch (error) {
+                    if (/network shares/i.test(error.message))
+                        throw error;
+                    // Preserve reference fallback for cross-OS file:// paths (e.g. POSIX /tmp on Windows).
+                }
+                if (localPath && !(0, images_1.isBinaryAttachment)(localPath, file.mimeType)) {
+                    try {
+                        text = `[File content from ${file.fileUri}]:\n${(0, images_1.readBoundedLocalFile)(localPath, undefined, { ...fileOptions, mimeType: file.mimeType }).toString('utf-8')}`;
+                    }
+                    catch {
+                        // Preserve the reference fallback for unreadable local text files.
+                    }
+                }
+            }
             result.push({ type: inputPartType(role), text });
             continue;
         }
@@ -206,16 +237,17 @@ function trimTrailingReasoningItems(items) {
     }
     return items.slice(0, end);
 }
-// ─── REQUEST: Gemini → Responses ──────────────────────────────────────────
-function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName) {
+function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName, options) {
+    const codexBackend = options?.codexBackend === true;
     const input = [];
     const tracker = (0, utils_1.createToolCallTracker)('openai', shared_1.modelToolCallIds.get(stateKey));
+    const workspaceDirs = (0, images_1.extractActiveWorkspaceDirsFromSystemInstruction)(geminiBody);
+    const fileOptions = workspaceDirs.length > 0 ? { extraAllowedDirs: workspaceDirs } : undefined;
     const contents = geminiBody.contents || [];
     const topLevelEncryptedItems = Array.isArray(geminiBody.openaiResponsesEncryptedItems)
         ? geminiBody.openaiResponsesEncryptedItems.filter(isRecord)
         : [];
-    const hasPerTurnEncryptedItems = contents.some((content) => Array.isArray(content.openaiResponsesEncryptedItems) &&
-        content.openaiResponsesEncryptedItems.some(isRecord));
+    const hasPerTurnEncryptedItems = contents.some((content) => Array.isArray(content.openaiResponsesEncryptedItems) && content.openaiResponsesEncryptedItems.some(isRecord));
     let lastAssistantTurn = -1;
     if (!hasPerTurnEncryptedItems && topLevelEncryptedItems.length > 0) {
         for (let i = 0; i < contents.length; i++) {
@@ -224,7 +256,8 @@ function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName)
                 continue;
             if (content.parts.some((part) => part.functionResponse))
                 continue;
-            if (content.parts.some((part) => part.functionCall) || mapInputParts(content.parts, 'assistant').length > 0) {
+            if (content.parts.some((part) => part.functionCall) ||
+                mapInputParts(content.parts, 'assistant', fileOptions).length > 0) {
                 lastAssistantTurn = i;
             }
         }
@@ -233,7 +266,15 @@ function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName)
         .map((part) => (typeof part.text === 'string' ? part.text : ''))
         .filter((text) => text.trim().length > 0)
         .join('\n\n');
+    if (codexBackend && instructions) {
+        input.push({
+            type: 'message',
+            role: 'developer',
+            content: [{ type: 'input_text', text: instructions }],
+        });
+    }
     const pendingToolUserParts = [];
+    const deferredSystemItems = [];
     const flushToolExchange = () => {
         for (const orphan of tracker.drainOrphanedCalls()) {
             input.push({
@@ -246,12 +287,16 @@ function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName)
             input.push({ type: 'message', role: 'user', content: [...pendingToolUserParts] });
             pendingToolUserParts.length = 0;
         }
+        if (deferredSystemItems.length > 0) {
+            input.push(...deferredSystemItems);
+            deferredSystemItems.length = 0;
+        }
     };
     for (let contentIndex = 0; contentIndex < contents.length; contentIndex++) {
         const content = contents[contentIndex];
         if (!Array.isArray(content.parts))
             continue;
-        const role = normalizeRole(content.role);
+        const role = normalizeRole(content.role, codexBackend);
         tracker.nextTurn();
         (0, images_1.assertUserImageParts)(content.parts, role);
         const turnEncryptedItems = Array.isArray(content.openaiResponsesEncryptedItems)
@@ -274,14 +319,13 @@ function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName)
             for (const part of content.parts) {
                 if (!part.functionResponse) {
                     if (!part.thought)
-                        pendingToolUserParts.push(...mapInputParts([part], 'user'));
+                        pendingToolUserParts.push(...mapInputParts([part], 'user', fileOptions));
                     continue;
                 }
                 const response = part.functionResponse;
                 const funcName = response.name || '';
                 const resolved = tracker.resolveResponse(response.id, funcName, responseIndex++);
-                const translatedInfo = shared_1.translatedToolCalls.get(resolved.id) ||
-                    (response.id ? shared_1.translatedToolCalls.get(response.id) : undefined);
+                const translatedInfo = shared_1.translatedToolCalls.get(resolved.id) || (response.id ? shared_1.translatedToolCalls.get(response.id) : undefined);
                 const output = translatedInfo
                     ? (0, utils_1.formatTranslatedResponse)(translatedInfo, response.response)
                     : serializeToolResponse(response.response);
@@ -301,17 +345,26 @@ function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName)
                 }
                 const nested = (0, images_1.nestedFunctionResponseParts)(part);
                 if (nested.length > 0) {
-                    const nestedContent = mapInputParts(nested, 'user');
+                    const nestedContent = mapInputParts(nested, 'user', fileOptions);
                     if (nestedContent.length > 0)
                         pendingToolUserParts.push(...nestedContent);
                 }
             }
             continue;
         }
-        flushToolExchange();
         const hasFunctionCall = content.parts.some((part) => part.functionCall);
+        if ((role === 'system' || role === 'developer') &&
+            !hasFunctionCall &&
+            (tracker.hasPendingCalls() || pendingToolUserParts.length > 0)) {
+            const deferredParts = mapInputParts(content.parts, role, fileOptions);
+            if (deferredParts.length > 0) {
+                deferredSystemItems.push({ type: 'message', role, content: deferredParts });
+            }
+            continue;
+        }
+        flushToolExchange();
         if (hasFunctionCall && role === 'assistant') {
-            const textParts = mapInputParts(content.parts.filter((part) => !part.functionCall), 'assistant');
+            const textParts = mapInputParts(content.parts.filter((part) => !part.functionCall), 'assistant', fileOptions);
             if (textParts.length > 0) {
                 insertTurnEncrypted();
                 input.push({ type: 'message', role: 'assistant', content: textParts });
@@ -338,7 +391,7 @@ function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName)
             }
             continue;
         }
-        const parts = mapInputParts(content.parts, role);
+        const parts = mapInputParts(content.parts, role, fileOptions);
         if (parts.length === 0)
             continue;
         if (role === 'assistant') {
@@ -358,15 +411,19 @@ function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName)
         store,
         stream: geminiBody.stream === true,
     };
-    if (instructions)
+    if (codexBackend) {
+        payload.instructions = 'Follow the conversation instructions.';
+    }
+    else if (instructions) {
         payload.instructions = instructions;
+    }
     if (tools.length > 0) {
         payload.tools = tools;
         if (toolChoice !== undefined)
             payload.tool_choice = toolChoice;
     }
     const lowerName = modelName.toLowerCase();
-    const isThinkingModel = /thinking|reasoning/i.test(lowerName);
+    const isThinkingModel = !(0, kernel_1.hasNoThinkPrefix)(lowerName) && /thinking|reasoning/i.test(lowerName);
     const isReasoningModel = /(?:^|\/)o(?:1|3|4)(?:$|-)/i.test(lowerName);
     const isGpt5PlusModel = /(?:^|\/)(?:gpt-)?[5-9](?:$|[.-])|(?:^|\/|-)codex(?:$|[.-])/i.test(lowerName);
     const needsNoTemperature = isThinkingModel || isReasoningModel || isGpt5PlusModel;
@@ -376,6 +433,19 @@ function mapGeminiToOpenAIResponses(geminiBody, modelName, stateKey = modelName)
         payload.temperature = generation.temperature;
     if (!needsNoTemperature && typeof generation?.topP === 'number')
         payload.top_p = generation.topP;
+    const responseSchema = generation?.responseJsonSchema ?? generation?.responseSchema;
+    if (responseSchema && typeof responseSchema === 'object' && !Array.isArray(responseSchema)) {
+        payload.text = {
+            format: {
+                type: 'json_schema',
+                name: 'response',
+                schema: (0, utils_1.sanitizeProviderToolSchema)(responseSchema),
+            },
+        };
+    }
+    else if (generation?.responseMimeType === 'application/json') {
+        payload.text = { format: { type: 'json_object' } };
+    }
     return payload;
 }
 // ─── RESPONSE: Responses → Gemini ─────────────────────────────────────────
@@ -535,8 +605,7 @@ function mapOpenAIResponsesChunkToGemini(chunk, modelName, streamKey, toolSchema
             ...meta,
         };
     }
-    if (type === 'response.reasoning_text.delta' ||
-        type === 'response.reasoning_summary_text.delta') {
+    if (type === 'response.reasoning_text.delta' || type === 'response.reasoning_summary_text.delta') {
         const delta = typeof chunk.delta === 'string' ? chunk.delta : '';
         if (!delta)
             return null;
@@ -584,8 +653,7 @@ function mapOpenAIResponsesChunkToGemini(chunk, modelName, streamKey, toolSchema
         const key = resolveResponsesToolKey(context.toolCalls, chunk);
         const existing = context.toolCalls[key];
         const itemId = typeof item.id === 'string' ? item.id : '';
-        const explicitCallId = (typeof item.call_id === 'string' && item.call_id) ||
-            (existing?.id && existing.id !== itemId ? existing.id : '');
+        const explicitCallId = (typeof item.call_id === 'string' && item.call_id) || (existing?.id && existing.id !== itemId ? existing.id : '');
         const callId = explicitCallId || existing?.id || itemId;
         const name = (typeof item.name === 'string' && item.name) || existing?.name || '';
         const args = resolveResponsesItemDoneArguments(context.toolCalls, chunk);

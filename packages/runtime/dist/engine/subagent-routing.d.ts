@@ -1,5 +1,14 @@
 import type { GeminiBody } from './request-options';
 export type SubagentModelResolver = (selector: string) => string | undefined;
+export interface SwarmModelIdentity {
+    catalogId: string;
+    placeholderId?: string;
+}
+export type SwarmModelIdentityResolver = (modelName: string) => SwarmModelIdentity | undefined;
+export interface RewriteCandidateOptions {
+    resolveSwarmIdentity?: SwarmModelIdentityResolver;
+    warn?: (message: string) => void;
+}
 export declare class SubagentRoutingError extends Error {
     readonly status: number;
     constructor(message: string, status?: number);
@@ -12,6 +21,10 @@ export interface SubagentRoutingContext {
     modelName?: string;
     /** The incoming HTTP request's matched custom model before subagent override. */
     httpModelName?: string;
+    /** Lazily resolves allocated catalogId + placeholderId for swarm omitted-model routing. */
+    resolveSwarmIdentity?: SwarmModelIdentityResolver;
+    /** Opt-in default custom model saved name for omitted swarm{action:"add"} calls (default OFF). */
+    swarmDefaultWorkerModel?: string;
 }
 /**
  * Bridge the IDE's fixed subagent tiers at the common Gemini boundary. Provider
@@ -49,8 +62,9 @@ export declare class SubagentRoutingBridge {
     };
     private relaxTools;
     private restoreHistory;
-    rewriteCandidate<T>(candidate: T, context: SubagentRoutingContext, resolve: SubagentModelResolver): T;
-    rewriteResponse<T>(response: T, context: SubagentRoutingContext, resolve: SubagentModelResolver): T;
+    rewriteCandidate<T>(candidate: T, context: SubagentRoutingContext, resolve: SubagentModelResolver, options?: RewriteCandidateOptions): T;
+    rewriteResponse<T>(response: T, context: SubagentRoutingContext, resolve: SubagentModelResolver, options?: RewriteCandidateOptions): T;
+    private rewriteSwarmCall;
     private rewriteCall;
 }
 export type PreparedSubagentRequest = ReturnType<SubagentRoutingBridge['prepareRequest']>;

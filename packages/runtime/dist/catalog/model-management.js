@@ -33,29 +33,32 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.parseDiscoveredReasoningMetadata = exports.parseReasoningEffortList = void 0;
 exports.checkedUrl = checkedUrl;
 exports.requestJson = requestJson;
 exports.modelListUrl = modelListUrl;
 exports.parseModels = parseModels;
+exports.inspectLocalCheckout = inspectLocalCheckout;
 exports.createModelManager = createModelManager;
 const http = __importStar(require("node:http"));
 const https = __importStar(require("node:https"));
 const fs = __importStar(require("node:fs"));
 const path = __importStar(require("node:path"));
+const node_child_process_1 = require("node:child_process");
 const model_store_1 = require("../vault/model-store");
 const providers_1 = require("./providers");
 const google_oauth_1 = require("../fleet/google-oauth");
 const google_onboarding_1 = require("../fleet/google-onboarding");
+const codex_auth_1 = require("../fleet/codex-auth");
+Object.defineProperty(exports, "parseDiscoveredReasoningMetadata", { enumerable: true, get: function () { return codex_auth_1.parseDiscoveredReasoningMetadata; } });
+Object.defineProperty(exports, "parseReasoningEffortList", { enumerable: true, get: function () { return codex_auth_1.parseReasoningEffortList; } });
+const kernel_1 = require("../kernel/index.js");
 const generation_probe_1 = require("../engine/generation-probe");
 const schema_validator_1 = require("../vault/schema-validator");
 const crypto_store_1 = require("../vault/crypto-store");
 const google_accounts_1 = require("../fleet/google-accounts");
 function parsePerTokenPriceToPerMillion(raw) {
-    const numeric = typeof raw === 'number'
-        ? raw
-        : typeof raw === 'string' && raw.trim()
-            ? Number(raw.trim())
-            : Number.NaN;
+    const numeric = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw.trim()) : Number.NaN;
     if (!Number.isFinite(numeric) || numeric < 0 || numeric > 1)
         return undefined;
     return Number((numeric * 1000000).toFixed(6));
@@ -264,21 +267,26 @@ function parseModels(data, provider) {
                 : hasPdfModality
                     ? true
                     : undefined;
-        const supportsThinking = typeof item.supportsThinking === 'boolean'
-            ? item.supportsThinking
-            : typeof item.thinking === 'boolean'
-                ? item.thinking
+        const id = String(nativeWorkers ? item.name || '' : item.id || item.model || item.name || '').replace(/^models\//, '');
+        const thinkingParameters = new Set(['reasoning', 'reasoning_effort', 'include_reasoning', 'thinking']);
+        const supportsThinking = item.supportsThinking === false || item.thinking === false || (0, kernel_1.hasNoThinkPrefix)(id)
+            ? false
+            : item.supportsThinking === true || item.thinking === true
+                ? true
                 : Array.isArray(item.supported_parameters)
-                    ? item.supported_parameters.some((value) => value === 'reasoning' || value === 'reasoning_effort')
+                    ? item.supported_parameters.some((value) => typeof value === 'string' && thinkingParameters.has(value))
                     : undefined;
+        const { supportedReasoningEfforts, defaultReasoningEffort } = (0, codex_auth_1.parseDiscoveredReasoningMetadata)(item);
         const pricing = parseDiscoveredPricing(item.pricing);
         return {
-            id: String(nativeWorkers ? item.name || '' : item.id || item.model || item.name || '').replace(/^models\//, ''),
+            id,
             displayName: String(item.displayName || item.display_name || item.title || item.name || item.id || item.model || ''),
             ...(contextWindow ? { contextWindow } : {}),
             ...(maxOutputTokens ? { maxOutputTokens } : {}),
             ...(supportsVision !== undefined ? { supportsVision } : {}),
             ...(supportsThinking !== undefined ? { supportsThinking } : {}),
+            ...(supportedReasoningEfforts ? { supportedReasoningEfforts } : {}),
+            ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
             ...(supportsPdf !== undefined ? { supportsPdf } : {}),
             ...(pricing ? { pricing } : {}),
         };
@@ -295,21 +303,308 @@ function parseModels(data, provider) {
 }
 const UPSTREAM_REPO = 'Thanhh2615/CustGrav';
 const UPSTREAM_BRANCH = 'main';
-const UPSTREAM_BASE_COMMIT = 'c4a5f11';
 const UPSTREAM_COMMIT_API_URL = `https://api.github.com/repos/${UPSTREAM_REPO}/commits/${UPSTREAM_BRANCH}`;
 const UPSTREAM_REPO_URL = `https://github.com/${UPSTREAM_REPO}`;
-let cachedLocalPackageVersion;
-function readLocalPackageVersion() {
-    if (cachedLocalPackageVersion)
-        return cachedLocalPackageVersion;
+const MANUAL_UPDATE_COMMAND = 'git pull --ff-only && npm run build && custgrav up';
+const NPM_UPDATE_COMMAND = 'npm i -g custgrav@latest';
+const MANUAL_LOCKFILE_PRE_PULL_COMMAND = 'git pull --ff-only && npm ci --ignore-scripts && npm run build && custgrav up';
+const MANUAL_LOCKFILE_POST_PULL_COMMAND = 'npm ci --ignore-scripts && npm run build && custgrav up';
+const INSTALL_METADATA_FILENAME = 'custgrav_install.json';
+const MAX_RELEASE_NOTES_CHARS = 600;
+const MAX_COMPARE_COMMITS = 8;
+const MAX_CMD_ERROR_CHARS = 400;
+const GIT_SHA_RE = /^[a-f0-9]{7,40}$/i;
+let cachedBuildInfo;
+function readBuildInfo() {
+    if (cachedBuildInfo)
+        return cachedBuildInfo;
+    const infoCandidates = [
+        path.resolve(__dirname, '..', 'build-info.js'),
+        path.resolve(__dirname, '..', '..', 'dist', 'build-info.js'),
+    ];
+    for (const candidate of infoCandidates) {
+        try {
+            if (!fs.existsSync(candidate))
+                continue;
+            const raw = fs.readFileSync(candidate, 'utf8');
+            const match = raw.match(/^exports\.BUILD_INFO = Object\.freeze\((\{[^\r\n]*\})\);$/m);
+            if (!match?.[1])
+                continue;
+            const parsed = JSON.parse(match[1]);
+            const version = typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '';
+            const commit = typeof parsed.commit === 'string' && /^[a-f0-9]{7,40}$/i.test(parsed.commit.trim())
+                ? parsed.commit.trim().slice(0, 7).toLowerCase()
+                : '';
+            const branch = typeof parsed.branch === 'string' && parsed.branch.trim() ? parsed.branch.trim() : UPSTREAM_BRANCH;
+            if (version) {
+                cachedBuildInfo = { version, commit, branch };
+                return cachedBuildInfo;
+            }
+        }
+        catch {
+            /* try next fallback */
+        }
+    }
+    const pkgCandidates = [
+        path.resolve(__dirname, '..', 'package.json'),
+        path.resolve(__dirname, '..', '..', '..', 'package.json'),
+        path.resolve(__dirname, '..', '..', '..', '..', 'package.json'),
+    ];
+    for (const candidate of pkgCandidates) {
+        try {
+            if (!fs.existsSync(candidate))
+                continue;
+            const pkg = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+            if (typeof pkg.version === 'string' && pkg.version.trim()) {
+                cachedBuildInfo = { version: pkg.version.trim(), commit: '', branch: UPSTREAM_BRANCH };
+                return cachedBuildInfo;
+            }
+        }
+        catch {
+            /* try next fallback */
+        }
+    }
+    cachedBuildInfo = { version: '2.0.0', commit: '', branch: UPSTREAM_BRANCH };
+    return cachedBuildInfo;
+}
+function isCustGravRemoteUrl(rawUrl) {
+    const trimmed = rawUrl.trim();
+    if (/^git@github\.com:Thanhh2615\/CustGrav(?:\.git)?$/i.test(trimmed))
+        return true;
     try {
-        const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8'));
-        cachedLocalPackageVersion = typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '2.0.1';
+        const parsed = new URL(trimmed);
+        return (parsed.protocol === 'https:' &&
+            parsed.hostname.toLowerCase() === 'github.com' &&
+            !parsed.port &&
+            !parsed.username &&
+            !parsed.password &&
+            !parsed.search &&
+            !parsed.hash &&
+            /^\/Thanhh2615\/CustGrav(?:\.git)?$/i.test(parsed.pathname));
     }
     catch {
-        cachedLocalPackageVersion = '2.0.1';
+        return false;
     }
-    return cachedLocalPackageVersion;
+}
+function isSafeLocalAbsolutePath(candidate) {
+    return (Boolean(candidate) && path.isAbsolute(candidate) && !/[\0\r\n]/.test(candidate) && !/^[\\/]{2}/.test(candidate));
+}
+function isSymlinkPath(targetPath) {
+    try {
+        return fs.lstatSync(targetPath).isSymbolicLink();
+    }
+    catch {
+        return false;
+    }
+}
+function isValidCheckoutRoot(candidate) {
+    if (!isSafeLocalAbsolutePath(candidate))
+        return false;
+    try {
+        if (isSymlinkPath(candidate))
+            return false;
+        const binPath = path.join(candidate, 'packages', 'cli', 'bin.mjs');
+        const pkgPath = path.join(candidate, 'package.json');
+        if (!fs.existsSync(path.join(candidate, '.git')))
+            return false;
+        if (!fs.existsSync(binPath) || isSymlinkPath(binPath))
+            return false;
+        if (!fs.existsSync(pkgPath) || isSymlinkPath(pkgPath))
+            return false;
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        return pkg?.name === 'custgrav';
+    }
+    catch {
+        return false;
+    }
+}
+function runGitSync(repoRoot, args) {
+    try {
+        const stdout = (0, node_child_process_1.execFileSync)('git', ['-C', repoRoot, ...args], {
+            encoding: 'utf8',
+            timeout: 3000,
+            windowsHide: true,
+            stdio: ['ignore', 'pipe', 'ignore'],
+        });
+        return { ok: true, stdout: stdout.trim() };
+    }
+    catch {
+        return { ok: false, stdout: '' };
+    }
+}
+function execFileAsync(file, args, options) {
+    return new Promise((resolve, reject) => {
+        (0, node_child_process_1.execFile)(file, args, {
+            cwd: options.cwd,
+            timeout: options.timeout ?? 30000,
+            windowsHide: true,
+            encoding: 'utf8',
+            maxBuffer: 4 * 1024 * 1024,
+        }, (error, stdout, stderr) => {
+            if (error) {
+                const rawDetail = (stderr || stdout || error.message || '')
+                    .trim()
+                    .split(/\r?\n/)
+                    .slice(-4)
+                    .join(' | ')
+                    .replace(/https?:\/\/[^@\s]+@/gi, 'https://***@')
+                    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+                    .trim();
+                const detail = rawDetail.length > MAX_CMD_ERROR_CHARS
+                    ? `${rawDetail.slice(0, MAX_CMD_ERROR_CHARS - 1).trimEnd()}…`
+                    : rawDetail;
+                reject(new Error(detail || `${file} exited with an error.`));
+                return;
+            }
+            resolve({ stdout: stdout.trim(), stderr: stderr.trim() });
+        });
+    });
+}
+function isNonGitCustGravPackageRoot(candidate) {
+    try {
+        if (!isSafeLocalAbsolutePath(candidate) || isSymlinkPath(candidate))
+            return false;
+        if (fs.existsSync(path.join(candidate, '.git')))
+            return false;
+        const pkgPath = path.join(candidate, 'package.json');
+        if (!fs.existsSync(pkgPath) || isSymlinkPath(pkgPath))
+            return false;
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        return pkg?.name === 'custgrav';
+    }
+    catch {
+        return false;
+    }
+}
+function inspectLocalCheckout(dataDir, hostMode, packageCandidates) {
+    const insideAsar = __dirname.toLowerCase().includes('.asar');
+    const resolvedHostMode = hostMode ?? (insideAsar ? 'desktop' : 'standalone');
+    const directCandidates = packageCandidates ?? [
+        path.resolve(__dirname, '..', '..', '..'),
+        path.resolve(__dirname, '..', '..', '..', '..'),
+    ];
+    let repoRoot;
+    let resources;
+    let npmInstalled = false;
+    if (resolvedHostMode === 'standalone' && !insideAsar) {
+        repoRoot = directCandidates.find(isValidCheckoutRoot);
+    }
+    if (!repoRoot) {
+        try {
+            const metaPath = path.join(dataDir, INSTALL_METADATA_FILENAME);
+            if (fs.existsSync(metaPath) && !isSymlinkPath(metaPath)) {
+                const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+                if (meta.installKind === 'npm') {
+                    npmInstalled = true;
+                }
+                if (typeof meta.repoRoot === 'string') {
+                    if (isValidCheckoutRoot(meta.repoRoot)) {
+                        repoRoot = path.resolve(meta.repoRoot);
+                    }
+                    else if (isNonGitCustGravPackageRoot(meta.repoRoot)) {
+                        npmInstalled = true;
+                    }
+                }
+                if (typeof meta.resources === 'string' &&
+                    isSafeLocalAbsolutePath(meta.resources) &&
+                    !isSymlinkPath(meta.resources) &&
+                    fs.existsSync(meta.resources)) {
+                    resources = path.resolve(meta.resources);
+                }
+            }
+        }
+        catch {
+            /* treat missing/corrupt metadata as manual */
+        }
+    }
+    if (!repoRoot && !insideAsar && !directCandidates.some(isValidCheckoutRoot)) {
+        npmInstalled = npmInstalled || directCandidates.some(isNonGitCustGravPackageRoot);
+    }
+    if (!repoRoot) {
+        if (npmInstalled) {
+            return {
+                canAutoUpdate: false,
+                mode: 'manual',
+                reason: `Installed from npm (no .git checkout detected). Update with "${NPM_UPDATE_COMMAND}".`,
+                updateCommand: NPM_UPDATE_COMMAND,
+            };
+        }
+        return {
+            canAutoUpdate: false,
+            mode: 'manual',
+            reason: 'Run "custgrav up" once from your local CustGrav git checkout to enable one-click updates.',
+            updateCommand: MANUAL_UPDATE_COMMAND,
+        };
+    }
+    const remote = runGitSync(repoRoot, ['remote', 'get-url', 'origin']);
+    if (!remote.ok || !isCustGravRemoteUrl(remote.stdout)) {
+        return {
+            canAutoUpdate: false,
+            mode: 'manual',
+            reason: `Git remote origin does not match ${UPSTREAM_REPO}.`,
+            updateCommand: MANUAL_UPDATE_COMMAND,
+        };
+    }
+    const branchResult = runGitSync(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    const currentBranch = branchResult.ok ? branchResult.stdout : '';
+    if (currentBranch !== UPSTREAM_BRANCH) {
+        return {
+            canAutoUpdate: false,
+            mode: 'manual',
+            currentBranch: currentBranch || undefined,
+            reason: `Checkout is on branch "${currentBranch || 'detached'}" (one-click update only tracks ${UPSTREAM_BRANCH}).`,
+            updateCommand: MANUAL_UPDATE_COMMAND,
+        };
+    }
+    const statusResult = runGitSync(repoRoot, ['status', '--porcelain']);
+    if (!statusResult.ok) {
+        return {
+            canAutoUpdate: false,
+            mode: 'manual',
+            currentBranch,
+            reason: 'Could not verify git working tree status.',
+            updateCommand: MANUAL_UPDATE_COMMAND,
+        };
+    }
+    if (statusResult.stdout.length > 0) {
+        return {
+            canAutoUpdate: false,
+            mode: 'manual',
+            currentBranch,
+            reason: 'Local checkout has uncommitted changes. Commit or stash them before updating.',
+            updateCommand: MANUAL_UPDATE_COMMAND,
+        };
+    }
+    if (resolvedHostMode === 'desktop') {
+        try {
+            (0, node_child_process_1.execFileSync)('node', ['--version'], {
+                encoding: 'utf8',
+                timeout: 3000,
+                windowsHide: true,
+                stdio: ['ignore', 'ignore', 'ignore'],
+            });
+        }
+        catch {
+            return {
+                canAutoUpdate: false,
+                mode: 'manual',
+                currentBranch,
+                reason: 'Node.js is not available on PATH to rebuild and re-patch Antigravity.',
+                updateCommand: MANUAL_UPDATE_COMMAND,
+            };
+        }
+        if (!resources && typeof process.resourcesPath === 'string' && fs.existsSync(process.resourcesPath)) {
+            resources = process.resourcesPath;
+        }
+    }
+    return {
+        canAutoUpdate: true,
+        mode: resolvedHostMode === 'desktop' ? 'desktop-staged' : 'standalone-reload',
+        repoRoot,
+        ...(resources ? { resources } : {}),
+        currentBranch,
+        updateCommand: MANUAL_UPDATE_COMMAND,
+    };
 }
 function isAllowedUpstreamUrl(rawUrl) {
     try {
@@ -326,16 +621,22 @@ function isAllowedUpstreamUrl(rawUrl) {
     }
 }
 function createModelManager(directory, codec, openExternal, overrides = {}) {
+    const buildInfo = readBuildInfo();
     const dependencies = {
         loginGoogleAccount: google_oauth_1.loginGoogleAccount,
         refreshGoogleAccount: google_accounts_1.refreshGoogleAccount,
         fetchGoogleQuota: google_accounts_1.fetchGoogleQuota,
         prepareGoogleAccount: google_onboarding_1.prepareGoogleAccount,
+        discoverCodexCliModels: codex_auth_1.discoverCodexCliModels,
         now: Date.now,
         upstreamCommitUrl: UPSTREAM_COMMIT_API_URL,
-        upstreamBaseCommit: UPSTREAM_BASE_COMMIT,
+        upstreamCompareUrl: '',
+        upstreamBaseCommit: buildInfo.commit,
+        inspectAutoUpdate: () => inspectLocalCheckout(directory, overrides.hostMode),
+        runCommand: execFileAsync,
         ...overrides,
     };
+    let updateInProgress = false;
     const pending = new Map();
     let loginController;
     function pendingAccount(id) {
@@ -485,7 +786,7 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
         for (const field of ['accessToken', 'refreshToken', 'clientSecret']) {
             const supplied = input.account?.[field];
             if (supplied && !(0, model_store_1.isMaskedSecret)(supplied) && supplied !== saved?.[field]) {
-                if (/^(enc:|fallback:|local-gcm:|DECRYPTION_FAILED)/.test(supplied))
+                if ((0, model_store_1.hasEncryptedSecretPrefix)(supplied))
                     throw new Error('Enter fresh Google credentials instead of a machine-encrypted value');
                 account[field] = supplied;
             }
@@ -536,7 +837,24 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
             throw error;
         }
     }
+    function assertNoEncryptedGoogleAccountSecrets(accounts) {
+        if (!Array.isArray(accounts))
+            return;
+        for (const entry of accounts) {
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+                continue;
+            const record = entry;
+            for (const field of ['accessToken', 'refreshToken', 'clientSecret']) {
+                if ((0, model_store_1.hasEncryptedSecretPrefix)(record[field])) {
+                    throw new Error('Enter fresh Google credentials instead of a machine-encrypted value');
+                }
+            }
+        }
+    }
     function resolveGateway(input) {
+        if (input && (0, model_store_1.hasEncryptedSecretPrefix)(input.token)) {
+            throw new Error('Machine-encrypted gateway tokens cannot be supplied directly. Enter a fresh token.');
+        }
         const previous = gatewayRaw();
         const connection = input ? { ...previous, ...input } : previous;
         connection.url = checkedUrl(connection.url).toString().replace(/\/$/, '');
@@ -547,51 +865,100 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
         }
         if (connection.dashboardUrl)
             connection.dashboardUrl = checkedUrl(connection.dashboardUrl).toString();
-        connection.token =
-            (0, model_store_1.isMaskedSecret)(connection.token) || connection.token === undefined
-                ? (0, model_store_1.decodeSecret)(previous.token, codec)
-                : (0, model_store_1.decodeSecret)(connection.token, codec);
+        const useStoredToken = !input || input.token === undefined || (0, model_store_1.isMaskedSecret)(input.token);
+        connection.token = useStoredToken
+            ? (0, model_store_1.decodeSecret)(previous.token, codec)
+            : input.token === 'none'
+                ? ''
+                : String(input.token || '');
         if (!connection.token)
             throw new Error('Gateway access token is required. Run gateway setup to obtain it.');
         return connection;
     }
     function resolveProbe(input) {
-        const stored = input.name ? store.read().find((model) => model.name === input.name) : undefined;
-        const model = { ...(stored || {}), ...input };
-        if (stored &&
-            (stored.provider !== model.provider || checkedUrl(stored.apiUrl).origin !== checkedUrl(model.apiUrl).origin)) {
-            if ((stored.apiKey &&
-                stored.apiKey !== 'none' &&
-                (!input.apiKey || (0, model_store_1.isMaskedSecret)(input.apiKey) || input.apiKey === stored.apiKey)) ||
-                Object.values(model.customHeaders || {}).some(model_store_1.isMaskedSecret) ||
-                (input.customHeaders === undefined && Object.keys(model.customHeaders || {}).length)) {
-                throw new Error('Enter fresh credentials when changing the provider or server address');
+        if ((0, model_store_1.hasEncryptedSecretPrefix)(input.apiKey)) {
+            throw new Error('Machine-encrypted API keys cannot be supplied directly. Enter a fresh key.');
+        }
+        if (input.customHeaders && typeof input.customHeaders === 'object') {
+            for (const [key, value] of Object.entries(input.customHeaders)) {
+                if ((0, model_store_1.hasEncryptedSecretPrefix)(value)) {
+                    throw new Error(`Header ${key} contains a machine-encrypted value. Enter a fresh value.`);
+                }
             }
         }
-        if ((0, model_store_1.isMaskedSecret)(model.apiKey) || model.apiKey === undefined)
-            model.apiKey = stored?.apiKey;
-        if ((0, model_store_1.isMaskedSecret)(model.apiKey))
-            throw new Error('Enter an API key or select a saved model');
-        model.apiKey = (0, model_store_1.decodeSecret)(model.apiKey, codec);
+        assertNoEncryptedGoogleAccountSecrets(input.googleAccounts);
+        const stored = input.name ? store.read().find((model) => model.name === input.name) : undefined;
+        const model = { ...(stored || {}), ...input };
+        const { authModeChanged, nextAuthMode } = (0, model_store_1.validateCredentialTransition)({
+            next: {
+                ...model,
+                googleAccounts: Array.isArray(model.googleAccounts) ? model.googleAccounts : undefined,
+            },
+            existing: stored
+                ? {
+                    ...stored,
+                    googleAccounts: Array.isArray(stored.googleAccounts) ? stored.googleAccounts : undefined,
+                }
+                : undefined,
+            originChanged: stored ? checkedUrl(stored.apiUrl).origin !== checkedUrl(model.apiUrl).origin : false,
+            suppliedApiKey: input.apiKey,
+            suppliedCustomHeaders: input.customHeaders,
+            suppliedGoogleAccounts: Array.isArray(input.googleAccounts) ? input.googleAccounts : undefined,
+            treatExistingKeyEchoAsMasked: true,
+        });
+        if (authModeChanged && nextAuthMode === 'codex-local' && (input.apiKey === undefined || input.apiKey === 'none')) {
+            model.apiKey = '';
+        }
+        else if ((0, model_store_1.isMaskedSecret)(input.apiKey) || input.apiKey === undefined) {
+            if ((0, model_store_1.isMaskedSecret)(input.apiKey) && !stored?.apiKey)
+                throw new Error('Enter an API key or select a saved model');
+            model.apiKey = (0, model_store_1.decodeSecret)(stored?.apiKey, codec);
+        }
+        else {
+            model.apiKey = input.apiKey === 'none' ? '' : input.apiKey;
+        }
         const savedHeaders = (stored?.customHeaders || {});
         model.customHeaders = Object.fromEntries(Object.entries(model.customHeaders || {}).map(([key, value]) => {
-            const saved = (0, model_store_1.isMaskedSecret)(value) || value === savedHeaders[key];
-            const resolved = (0, model_store_1.isMaskedSecret)(value) ? savedHeaders[key] : value;
+            const callerSupplied = input.customHeaders !== undefined && Object.prototype.hasOwnProperty.call(input.customHeaders, key);
+            const useSaved = !callerSupplied || (0, model_store_1.isMaskedSecret)(value);
+            const resolved = useSaved ? savedHeaders[key] : value;
             if (!resolved || (0, model_store_1.isMaskedSecret)(resolved))
                 throw new Error(`Enter a value for header ${key}`);
-            return [key, saved && stored?.encryptedHeaders ? (0, model_store_1.decodeSecret)(resolved, codec) : resolved];
+            return [key, useSaved && stored?.encryptedHeaders ? (0, model_store_1.decodeSecret)(resolved, codec) : resolved];
         }));
         return model;
     }
     async function discoverModels(input) {
         if (input.provider === 'google-cloudcode') {
+            assertNoEncryptedGoogleAccountSecrets(input.googleAccounts);
             const saved = input.name ? store.read().find((model) => model.name === input.name) : undefined;
             const accounts = input.googleAccounts || saved?.googleAccounts;
+            if (saved) {
+                const effectiveApiUrl = input.apiUrl || saved.apiUrl;
+                const originChanged = Boolean(input.apiUrl) && checkedUrl(saved.apiUrl).origin !== checkedUrl(effectiveApiUrl).origin;
+                (0, model_store_1.validateCredentialTransition)({
+                    next: {
+                        provider: input.provider,
+                        apiUrl: effectiveApiUrl,
+                        apiKey: input.apiKey,
+                        googleAccounts: Array.isArray(accounts) ? accounts : undefined,
+                    },
+                    existing: {
+                        ...saved,
+                        googleAccounts: Array.isArray(saved.googleAccounts) ? saved.googleAccounts : undefined,
+                    },
+                    originChanged,
+                    suppliedApiKey: input.apiKey,
+                    suppliedGoogleAccounts: Array.isArray(input.googleAccounts) ? input.googleAccounts : undefined,
+                    treatExistingKeyEchoAsMasked: true,
+                });
+            }
             const selected = accounts?.find((account) => account.enabled !== false);
             if (!selected)
                 throw new Error('Add or enable a Google account before discovering models');
             const previous = resolveGoogleAccount({ modelName: input.name, account: selected });
-            previous.project || (previous.project = input.googleProject || saved?.googleProject);
+            const requestedProject = input.googleProject !== undefined ? input.googleProject : saved?.googleProject;
+            previous.project || (previous.project = requestedProject);
             const account = await dependencies.refreshGoogleAccount(previous);
             // Persist refreshed tokens only if their source credentials are still current.
             if (input.name)
@@ -599,6 +966,12 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
             else if (pending.has(account.id))
                 pending.set(account.id, { account, expiresAt: dependencies.now() + 10 * 60 * 1000 });
             return { success: true, models: await (0, google_accounts_1.fetchGoogleModels)(account, input.apiUrl), status: 200 };
+        }
+        const saved = input.name ? store.read().find((model) => model.name === input.name) : undefined;
+        const effectiveAuthMode = input.authMode ?? saved?.authMode;
+        if ((0, codex_auth_1.isCodexLocalModel)({ provider: input.provider, authMode: effectiveAuthMode })) {
+            const discovered = await dependencies.discoverCodexCliModels();
+            return { success: true, models: discovered.models, status: 200 };
         }
         const model = resolveProbe(input);
         const workersAi = !!(0, providers_1.workersAiAccountPath)(model.apiUrl, model.provider);
@@ -800,6 +1173,54 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
             throw new Error(statusError(response.status));
         return { connection, models: parseModels(response.data) };
     }
+    async function refreshModelMetadata(modelName, externalModelNameOverride) {
+        const normalizedName = typeof modelName === 'string' ? modelName.trim() : '';
+        if (!normalizedName)
+            throw new Error('Invalid model name');
+        const saved = store.read().find((model) => model.name === normalizedName);
+        if (!saved)
+            throw new Error('Original model no longer exists');
+        const targetId = (externalModelNameOverride ?? saved.externalModelName ?? '').trim().replace(/^models\//, '');
+        if (!targetId)
+            throw new Error('Model has no provider model ID configured');
+        const discovered = await discoverModels({
+            name: saved.name,
+            provider: saved.provider,
+            apiUrl: saved.apiUrl,
+            apiFormat: (0, providers_1.isApiFormat)(saved.apiFormat) ? saved.apiFormat : undefined,
+            authMode: saved.authMode,
+            rawUrl: typeof saved.rawUrl === 'boolean' ? saved.rawUrl : undefined,
+            allowUnauthorized: typeof saved.allowUnauthorized === 'boolean' ? saved.allowUnauthorized : undefined,
+            googleAccounts: Array.isArray(saved.googleAccounts) ? saved.googleAccounts : undefined,
+            googleProject: typeof saved.googleProject === 'string' ? saved.googleProject : undefined,
+        });
+        const stripModelsPrefix = (value) => value.trim().replace(/^models\//, '');
+        const lowerTarget = targetId.toLowerCase();
+        const discoveredModels = discovered.models;
+        const matched = discoveredModels.find((item) => stripModelsPrefix(item.id) === targetId) ??
+            discoveredModels.find((item) => stripModelsPrefix(item.id).toLowerCase() === lowerTarget);
+        if (!matched) {
+            return {
+                success: true,
+                found: false,
+                modelName: saved.name,
+                externalModelName: targetId,
+            };
+        }
+        return {
+            success: true,
+            found: true,
+            modelName: saved.name,
+            externalModelName: matched.id,
+            ...(matched.supportsThinking !== undefined ? { supportsThinking: matched.supportsThinking } : {}),
+            ...(matched.supportedReasoningEfforts ? { supportedReasoningEfforts: matched.supportedReasoningEfforts } : {}),
+            ...(matched.defaultReasoningEffort ? { defaultReasoningEffort: matched.defaultReasoningEffort } : {}),
+            ...(matched.supportsVision !== undefined ? { supportsVision: matched.supportsVision } : {}),
+            ...(matched.supportsPdf !== undefined ? { supportsPdf: matched.supportsPdf } : {}),
+            ...(matched.contextWindow !== undefined ? { contextWindow: matched.contextWindow } : {}),
+            ...(matched.maxOutputTokens !== undefined ? { maxOutputTokens: matched.maxOutputTokens } : {}),
+        };
+    }
     return {
         store,
         saveModel,
@@ -825,6 +1246,8 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
         },
         presets: () => providers_1.PROVIDERS,
         discoverModels,
+        refreshModelMetadata,
+        refreshModelMetadataAsync: refreshModelMetadata,
         createEffortVariants(name) {
             const copies = buildEffortVariants(name);
             for (const copy of copies)
@@ -893,9 +1316,7 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
                 }
                 if (!/^(DECRYPTION_FAILED|enc:|fallback:|local-gcm:)/.test(decoded || ''))
                     return;
-                const reason = decoded === 'DECRYPTION_FAILED_STORAGE_UNAVAILABLE'
-                    ? 'SAFE_STORAGE_UNAVAILABLE'
-                    : 'DECRYPTION_FAILED';
+                const reason = decoded === 'DECRYPTION_FAILED_STORAGE_UNAVAILABLE' ? 'SAFE_STORAGE_UNAVAILABLE' : 'DECRYPTION_FAILED';
                 recordReason(modelName, reason);
             };
             for (const model of store.read()) {
@@ -929,7 +1350,8 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
                 const accounts = Array.isArray(model.googleAccounts) ? model.googleAccounts : [];
                 const index = accounts.findIndex((existing) => input.replaceAccountId
                     ? existing.id === input.replaceAccountId
-                    : existing.id === account.id || (!!account.email && existing.email?.toLowerCase() === account.email.toLowerCase()));
+                    : existing.id === account.id ||
+                        (!!account.email && existing.email?.toLowerCase() === account.email.toLowerCase()));
                 if (input.replaceAccountId && index < 0)
                     continue;
                 if (index >= 0) {
@@ -956,7 +1378,8 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
             return updateGoogleModels(changed, resetIds);
         },
         googleSelectAccount(input) {
-            const changed = googleModels().filter((model) => model.name === input.modelName && Array.isArray(model.googleAccounts) &&
+            const changed = googleModels().filter((model) => model.name === input.modelName &&
+                Array.isArray(model.googleAccounts) &&
                 (input.accountId === undefined ||
                     model.googleAccounts.some((account) => account.id === input.accountId && account.enabled !== false)));
             for (const model of changed) {
@@ -974,17 +1397,23 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
             for (const model of googleModels()) {
                 if (model.name !== input.modelName)
                     continue;
-                if (!Array.isArray(model.googleAccounts) || !model.googleAccounts.some((account) => account.id === input.accountId))
+                if (!Array.isArray(model.googleAccounts) ||
+                    !model.googleAccounts.some((account) => account.id === input.accountId))
                     continue;
                 const accounts = model.googleAccounts.filter((account) => account.id !== input.accountId);
                 const pool = { ...(model.googlePool || {}) };
                 if (pool.preferredAccountId === input.accountId)
                     delete pool.preferredAccountId;
-                changed.push({ ...model, googleAccounts: accounts, googlePool: pool,
-                    ...(!accounts.some((account) => account.enabled !== false) ? { enabled: false } : {}) });
+                changed.push({
+                    ...model,
+                    googleAccounts: accounts,
+                    googlePool: pool,
+                    ...(!accounts.some((account) => account.enabled !== false) ? { enabled: false } : {}),
+                });
             }
             const result = updateGoogleModels(changed, []);
-            if (!googleModels().some((model) => Array.isArray(model.googleAccounts) && model.googleAccounts.some((account) => account.id === input.accountId))) {
+            if (!googleModels().some((model) => Array.isArray(model.googleAccounts) &&
+                model.googleAccounts.some((account) => account.id === input.accountId))) {
                 (0, google_accounts_1.resetGoogleAccountState)(input.accountId);
                 pending.delete(input.accountId);
             }
@@ -1152,22 +1581,30 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
             const { connection, models } = await gatewayModels(input);
             if (!models.length)
                 throw new Error('Gateway has no model aliases. Add them in the dashboard first.');
-            const incoming = models.map((model) => ({
-                name: `models/gateway-${model.id}`,
-                externalModelName: model.id,
-                displayName: `${model.displayName} (Gateway)`,
-                provider: 'google',
-                apiFormat: 'google',
-                gateway: true,
-                contextWindow: model.contextWindow ?? 128000,
-                supportsVision: model.supportsVision ?? false,
-                supportsThinking: model.supportsThinking ?? false,
-                ...(model.supportsPdf !== undefined ? { supportsPdf: model.supportsPdf } : {}),
-                ...(model.maxOutputTokens ? { maxOutputTokens: model.maxOutputTokens } : {}),
-                apiUrl: `${connection.url}/v1beta`,
-                apiKey: connection.token,
-                enabled: true,
-            }));
+            const incoming = models.map((model) => {
+                const validDefaultEffort = model.defaultReasoningEffort &&
+                    (!model.supportedReasoningEfforts || model.supportedReasoningEfforts.includes(model.defaultReasoningEffort))
+                    ? model.defaultReasoningEffort
+                    : undefined;
+                return {
+                    name: `models/gateway-${model.id}`,
+                    externalModelName: model.id,
+                    displayName: `${model.displayName} (Gateway)`,
+                    provider: 'google',
+                    apiFormat: 'google',
+                    gateway: true,
+                    contextWindow: model.contextWindow ?? 128000,
+                    supportsVision: model.supportsVision ?? false,
+                    supportsThinking: model.supportsThinking ?? model.supportedReasoningEfforts?.some((effort) => effort !== 'none') ?? false,
+                    ...(model.supportsPdf !== undefined ? { supportsPdf: model.supportsPdf } : {}),
+                    ...(model.supportedReasoningEfforts ? { supportedReasoningEfforts: model.supportedReasoningEfforts } : {}),
+                    ...(validDefaultEffort ? { defaultReasoningEffort: validDefaultEffort } : {}),
+                    ...(model.maxOutputTokens ? { maxOutputTokens: model.maxOutputTokens } : {}),
+                    apiUrl: `${connection.url}/v1beta`,
+                    apiKey: connection.token,
+                    enabled: true,
+                };
+            });
             const count = store.import({ models: incoming });
             (0, model_store_1.writeJsonAtomic)(gatewayFile, { ...connection, token: codec.encryptString(connection.token) });
             return { success: true, count };
@@ -1195,9 +1632,15 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
                 throw new Error('GitHub returned an unexpected commit response.');
             }
             const shortSha = sha.slice(0, 7);
-            const baseCommit = dependencies.upstreamBaseCommit;
+            const baseCommit = (dependencies.upstreamBaseCommit || '').trim();
+            const hasBaseCommit = GIT_SHA_RE.test(baseCommit);
             const rawMessage = typeof payload.commit?.message === 'string' ? payload.commit.message : '';
-            const latestMessage = rawMessage.split(/\r?\n/, 1)[0]?.trim() || 'Latest commit on main';
+            const messageLines = rawMessage.split(/\r?\n/);
+            const latestMessage = messageLines[0]?.trim() || 'Latest commit on main';
+            const rawNotes = messageLines.slice(1).join('\n').trim();
+            const latestNotes = rawNotes.length > MAX_RELEASE_NOTES_CHARS
+                ? `${rawNotes.slice(0, MAX_RELEASE_NOTES_CHARS - 1).trimEnd()}…`
+                : rawNotes;
             const latestDate = typeof payload.commit?.committer?.date === 'string'
                 ? payload.commit.committer.date
                 : typeof payload.commit?.author?.date === 'string'
@@ -1205,21 +1648,213 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
                     : '';
             const validatedCommitUrl = typeof payload.html_url === 'string' ? isAllowedUpstreamUrl(payload.html_url) : null;
             const commitUrl = validatedCommitUrl ? validatedCommitUrl.toString() : `${UPSTREAM_REPO_URL}/commit/${sha}`;
+            const upToDate = hasBaseCommit && sha.toLowerCase().startsWith(baseCommit.toLowerCase());
+            let aheadBy;
+            let commits;
+            const compareApiUrl = dependencies.upstreamCompareUrl ||
+                (!upToDate && dependencies.upstreamCommitUrl === UPSTREAM_COMMIT_API_URL && hasBaseCommit
+                    ? `https://api.github.com/repos/${UPSTREAM_REPO}/compare/${encodeURIComponent(baseCommit)}...${UPSTREAM_BRANCH}`
+                    : '');
+            if (compareApiUrl && !upToDate) {
+                try {
+                    const compareRes = await requestJson(compareApiUrl, { Accept: 'application/vnd.github+json', 'User-Agent': 'custgrav' }, false, 'GET', undefined, 4000);
+                    if (compareRes.status === 200 && compareRes.data && typeof compareRes.data === 'object') {
+                        const cmp = compareRes.data;
+                        if (typeof cmp.ahead_by === 'number' && Number.isFinite(cmp.ahead_by) && cmp.ahead_by >= 0) {
+                            aheadBy = cmp.ahead_by;
+                        }
+                        if (Array.isArray(cmp.commits) && cmp.commits.length > 0) {
+                            commits = cmp.commits
+                                .slice(-MAX_COMPARE_COMMITS)
+                                .reverse()
+                                .map((item) => {
+                                const itemSha = typeof item?.sha === 'string' ? item.sha.trim().slice(0, 7) : '';
+                                const itemMsg = typeof item?.commit?.message === 'string'
+                                    ? item.commit.message.split(/\r?\n/, 1)[0]?.trim() || ''
+                                    : '';
+                                const itemDate = typeof item?.commit?.committer?.date === 'string'
+                                    ? item.commit.committer.date
+                                    : typeof item?.commit?.author?.date === 'string'
+                                        ? item.commit.author.date
+                                        : undefined;
+                                return itemSha && itemMsg
+                                    ? { sha: itemSha, message: itemMsg, ...(itemDate ? { date: itemDate } : {}) }
+                                    : null;
+                            })
+                                .filter((item) => item !== null);
+                        }
+                    }
+                }
+                catch {
+                    /* non-fatal: commit summary already available */
+                }
+            }
+            const inspection = dependencies.inspectAutoUpdate();
             return {
                 success: true,
                 repo: UPSTREAM_REPO,
                 branch: UPSTREAM_BRANCH,
-                currentVersion: readLocalPackageVersion(),
+                currentVersion: buildInfo.version,
                 currentCommit: baseCommit,
+                currentBranch: inspection.currentBranch || buildInfo.branch,
                 latestCommit: shortSha,
                 latestCommitFull: sha,
                 latestMessage,
+                ...(latestNotes ? { latestNotes } : {}),
                 latestDate,
+                ...(aheadBy !== undefined ? { aheadBy } : {}),
+                ...(commits?.length ? { commits } : {}),
                 commitUrl,
-                compareUrl: `${UPSTREAM_REPO_URL}/compare/${baseCommit}...${UPSTREAM_BRANCH}`,
+                compareUrl: hasBaseCommit
+                    ? `${UPSTREAM_REPO_URL}/compare/${encodeURIComponent(baseCommit)}...${UPSTREAM_BRANCH}`
+                    : `${UPSTREAM_REPO_URL}/commits/${UPSTREAM_BRANCH}`,
                 repoUrl: UPSTREAM_REPO_URL,
-                upToDate: sha.toLowerCase().startsWith(baseCommit.toLowerCase()),
+                upToDate,
+                canAutoUpdate: inspection.canAutoUpdate,
+                autoUpdateMode: inspection.mode,
+                ...(inspection.reason ? { autoUpdateReason: inspection.reason } : {}),
+                updateCommand: inspection.updateCommand,
             };
+        },
+        async applyUpstreamUpdate(onApplyUpdate) {
+            if (updateInProgress) {
+                return {
+                    success: false,
+                    error: 'An update is already running. Wait for it to finish.',
+                    updateCommand: MANUAL_UPDATE_COMMAND,
+                };
+            }
+            updateInProgress = true;
+            try {
+                const inspection = dependencies.inspectAutoUpdate();
+                if (!inspection.canAutoUpdate || !inspection.repoRoot) {
+                    return {
+                        success: false,
+                        error: inspection.reason || 'Automatic update is unavailable for this installation.',
+                        updateCommand: inspection.updateCommand || MANUAL_UPDATE_COMMAND,
+                    };
+                }
+                const repoRoot = inspection.repoRoot;
+                const fromResult = await dependencies.runCommand('git', ['-C', repoRoot, 'rev-parse', 'HEAD'], {
+                    timeout: 10000,
+                });
+                const fromFull = fromResult.stdout.trim();
+                if (!GIT_SHA_RE.test(fromFull)) {
+                    throw new Error('Could not resolve local HEAD commit SHA.');
+                }
+                const fromCommit = fromFull.slice(0, 7);
+                await dependencies.runCommand('git', ['-C', repoRoot, 'fetch', '--no-tags', 'origin', UPSTREAM_BRANCH], {
+                    timeout: 30000,
+                });
+                const targetResult = await dependencies.runCommand('git', ['-C', repoRoot, 'rev-parse', `origin/${UPSTREAM_BRANCH}`], { timeout: 10000 });
+                const targetFull = targetResult.stdout.trim();
+                if (!GIT_SHA_RE.test(targetFull)) {
+                    throw new Error(`Could not resolve upstream origin/${UPSTREAM_BRANCH} commit SHA.`);
+                }
+                const targetCommit = targetFull.slice(0, 7);
+                const runtimeBase = (dependencies.upstreamBaseCommit || '').trim().toLowerCase();
+                const alreadyMerged = fromFull.toLowerCase() === targetFull.toLowerCase();
+                const runtimeMatchesTarget = runtimeBase.length === 0 ||
+                    (GIT_SHA_RE.test(runtimeBase) && targetFull.toLowerCase().startsWith(runtimeBase));
+                if (alreadyMerged && runtimeMatchesTarget) {
+                    return {
+                        success: true,
+                        mode: 'up-to-date',
+                        fromCommit,
+                        toCommit: targetCommit,
+                        message: `Already up to date (${targetCommit}).`,
+                    };
+                }
+                let toFull = fromFull;
+                if (!alreadyMerged) {
+                    // Inspect package-lock.json BEFORE advancing HEAD so lockfile updates never desync node_modules.
+                    const lockDiff = await dependencies.runCommand('git', ['-C', repoRoot, 'diff', '--name-only', fromFull, targetFull, '--', 'package-lock.json'], { timeout: 10000 });
+                    if (lockDiff.stdout.trim()) {
+                        return {
+                            success: false,
+                            code: 'LOCKFILE_CHANGED',
+                            fromCommit,
+                            toCommit: targetCommit,
+                            error: `Upstream changes package-lock.json (${fromCommit} -> ${targetCommit}). Local checkout was not modified. Run "${MANUAL_LOCKFILE_PRE_PULL_COMMAND}".`,
+                            updateCommand: MANUAL_LOCKFILE_PRE_PULL_COMMAND,
+                        };
+                    }
+                    await dependencies.runCommand('git', ['-C', repoRoot, 'merge', '--ff-only', targetFull], {
+                        timeout: 30000,
+                    });
+                    const toResult = await dependencies.runCommand('git', ['-C', repoRoot, 'rev-parse', 'HEAD'], {
+                        timeout: 10000,
+                    });
+                    const mergedFull = toResult.stdout.trim();
+                    if (!GIT_SHA_RE.test(mergedFull)) {
+                        throw new Error('Could not resolve merged HEAD commit SHA.');
+                    }
+                    toFull = mergedFull;
+                }
+                else if (GIT_SHA_RE.test(runtimeBase)) {
+                    try {
+                        const staleLockDiff = await dependencies.runCommand('git', ['-C', repoRoot, 'diff', '--name-only', runtimeBase, targetFull, '--', 'package-lock.json'], { timeout: 10000 });
+                        if (staleLockDiff.stdout.trim()) {
+                            return {
+                                success: false,
+                                code: 'LOCKFILE_CHANGED',
+                                fromCommit: runtimeBase.slice(0, 7),
+                                toCommit: targetCommit,
+                                error: `package-lock.json changed since running build (${runtimeBase.slice(0, 7)} -> ${targetCommit}). Run "${MANUAL_LOCKFILE_POST_PULL_COMMAND}".`,
+                                updateCommand: MANUAL_LOCKFILE_POST_PULL_COMMAND,
+                            };
+                        }
+                    }
+                    catch {
+                        /* proceed to rebuild if running commit is outside shallow history */
+                    }
+                }
+                const effectiveFrom = alreadyMerged && runtimeBase.length >= 7 ? runtimeBase.slice(0, 7) : fromCommit;
+                const toCommit = toFull.slice(0, 7);
+                if (process.platform === 'win32') {
+                    await dependencies.runCommand(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'npm run build'], {
+                        cwd: repoRoot,
+                        timeout: 120000,
+                    });
+                }
+                else {
+                    await dependencies.runCommand('npm', ['run', 'build'], {
+                        cwd: repoRoot,
+                        timeout: 120000,
+                    });
+                }
+                if (!fs.existsSync(path.join(repoRoot, 'packages', 'runtime', 'dist', 'manifest.json'))) {
+                    throw new Error('Build completed without generating packages/runtime/dist/manifest.json.');
+                }
+                const outcome = (await onApplyUpdate?.({
+                    repoRoot,
+                    resources: inspection.resources,
+                    fromCommit: effectiveFrom,
+                    toCommit,
+                    dataDir: directory,
+                })) ?? {
+                    mode: 'built',
+                    message: `Updated ${effectiveFrom} -> ${toCommit} and rebuilt. Run "custgrav up" to apply.`,
+                };
+                return {
+                    success: true,
+                    mode: outcome.mode,
+                    fromCommit: effectiveFrom,
+                    toCommit,
+                    ...(outcome.logPath ? { logPath: outcome.logPath } : {}),
+                    message: outcome.message || `Updated ${effectiveFrom} -> ${toCommit}.`,
+                };
+            }
+            catch (error) {
+                return {
+                    success: false,
+                    error: error instanceof Error ? error.message : 'Update failed.',
+                    updateCommand: MANUAL_UPDATE_COMMAND,
+                };
+            }
+            finally {
+                updateInProgress = false;
+            }
         },
         async openUpstreamUrl(targetUrl) {
             const url = isAllowedUpstreamUrl(targetUrl);

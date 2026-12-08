@@ -5,7 +5,7 @@ import type { CustomModel } from './server';
 import type { ApiFormat } from '../catalog/providers';
 import type { ModelIdentity } from '../catalog/model-identity';
 import { type ModelCapabilities } from '@custgrav/kernel';
-import { type OrchestratorRoleIds } from './model-catalog';
+import { type OrchestratorRoleIds, type OrchestratorRolesPolicy } from './model-catalog';
 export interface CatalogLogger {
     info(...args: unknown[]): void;
     warn(...args: unknown[]): void;
@@ -99,14 +99,29 @@ export declare function mapListedCustomModel(model: CustomModel, includeSampling
 };
 export declare function resolveModelProviderForCatalog(model: CustomModel): string;
 export declare function catalogThinkingConfig(model: CustomModel, cap: ModelCapabilities): Record<string, unknown>;
-export declare function buildCloudCodeCatalog(models: CustomModel[], identities: Map<string, ModelIdentity>, upstream?: unknown): Record<string, unknown>;
-export declare function collectOptedInOrchestratorRoleIds(models: CustomModel[], resolveIdentities: (models: CustomModel[]) => Map<string, ModelIdentity>): OrchestratorRoleIds;
+export declare function buildCloudCodeCatalog(models: CustomModel[], identities: Map<string, ModelIdentity>, upstream?: unknown, options?: {
+    advertiseModelUrl?: boolean;
+}): Record<string, unknown>;
+export type OrchestratorRoleIdMode = 'exact' | 'group' | 'both';
+export interface RoleForwardOutcome {
+    source: 'cloudcode' | 'aicode';
+    statusCode: number;
+    changed: boolean;
+    synthesized?: boolean;
+    seedDrift?: boolean;
+    parseError?: boolean;
+    contentType?: string;
+    contentEncoding?: string;
+}
+export declare function collectOptedInOrchestratorRoleIds(models: CustomModel[], resolveIdentities: (models: CustomModel[]) => Map<string, ModelIdentity>, options?: {
+    roleIdMode?: OrchestratorRoleIdMode;
+}): OrchestratorRoleIds;
 /** Read-only check for upstream `use-aicode-mendel` flag. Returns undefined when absent. */
 export declare function detectAicodeMendelFlag(upstream: unknown): boolean | undefined;
 /** Forward the native model catalog and add saved models; any upstream failure lists saved models only. */
-export declare function forwardCloudCodeCatalog(req: http.IncomingMessage, res: http.ServerResponse, body: Buffer, targetUrl: string, buildCatalog: (upstream: unknown) => Record<string, unknown>, deps: CatalogForwardDeps): void;
+export declare function forwardCloudCodeCatalog(req: http.IncomingMessage, res: http.ServerResponse, body: Buffer, targetUrl: string, buildCatalog: (upstream: unknown) => Record<string, unknown>, deps: CatalogForwardDeps, onUpstreamCatalog?: (upstream: unknown) => void): void;
 /** Forward AICode `:fetchConfig` and append opted-in catalog IDs to `orchestrator-model-roles` only. */
-export declare function forwardAICodeFetchConfig(req: http.IncomingMessage, res: http.ServerResponse, body: Buffer, targetUrl: string, roleIds: OrchestratorRoleIds, inspectExperimentsFlags: (upstream: unknown) => void, deps: CatalogForwardDeps): void;
+export declare function forwardAICodeFetchConfig(req: http.IncomingMessage, res: http.ServerResponse, body: Buffer, targetUrl: string, roleIds: OrchestratorRoleIds, inspectExperimentsFlags: (upstream: unknown) => void, deps: CatalogForwardDeps, policy?: OrchestratorRolesPolicy, onOutcome?: (outcome: RoleForwardOutcome) => void): void;
 /** Forward `/v1internal:listExperiments` and append opted-in catalog IDs to `orchestrator-model-roles` only. */
-export declare function forwardCloudCodeExperiments(req: http.IncomingMessage, res: http.ServerResponse, body: Buffer, targetUrl: string, roleIds: OrchestratorRoleIds, inspectExperimentsFlags: (upstream: unknown) => void, deps: CatalogForwardDeps): void;
+export declare function forwardCloudCodeExperiments(req: http.IncomingMessage, res: http.ServerResponse, body: Buffer, targetUrl: string, roleIds: OrchestratorRoleIds, inspectExperimentsFlags: (upstream: unknown) => void, deps: CatalogForwardDeps, policy?: OrchestratorRolesPolicy, onOutcome?: (outcome: RoleForwardOutcome) => void): void;
 //# sourceMappingURL=catalog-injector.d.ts.map

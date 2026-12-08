@@ -356,12 +356,81 @@ function coerceScalarBySchemaTypes(value, types) {
     }
     return value;
 }
+const MAX_SCALAR_COERCE_DEPTH = 8;
+function resolveEffectiveSubschema(schema) {
+    if (!schema || typeof schema !== 'object' || Array.isArray(schema))
+        return undefined;
+    const record = schema;
+    if (record.properties || record.items || record.prefixItems)
+        return record;
+    for (const combinator of ['anyOf', 'oneOf']) {
+        const branches = record[combinator];
+        if (!Array.isArray(branches))
+            continue;
+        const nonNull = branches.filter((b) => Boolean(b) &&
+            typeof b === 'object' &&
+            !Array.isArray(b) &&
+            String(b.type ?? '').toLowerCase() !== 'null');
+        if (nonNull.length === 1)
+            return nonNull[0];
+    }
+    return record;
+}
+function coerceValueBySchema(value, schema, depth) {
+    if (typeof value === 'string') {
+        return coerceScalarBySchemaTypes(value, collectPropertyScalarTypes(schema));
+    }
+    if (depth >= MAX_SCALAR_COERCE_DEPTH || !value || typeof value !== 'object')
+        return value;
+    const effective = resolveEffectiveSubschema(schema);
+    if (!effective)
+        return value;
+    if (Array.isArray(value)) {
+        const prefixItems = Array.isArray(effective.prefixItems) ? effective.prefixItems : undefined;
+        const itemsSchema = effective.items;
+        if (!prefixItems && !itemsSchema)
+            return value;
+        let next;
+        for (let i = 0; i < value.length; i++) {
+            const itemSchema = prefixItems && i < prefixItems.length
+                ? prefixItems[i]
+                : Array.isArray(itemsSchema)
+                    ? itemsSchema[i]
+                    : itemsSchema;
+            if (!itemSchema)
+                continue;
+            const coerced = coerceValueBySchema(value[i], itemSchema, depth + 1);
+            if (coerced !== value[i]) {
+                if (!next)
+                    next = value.slice();
+                next[i] = coerced;
+            }
+        }
+        return next ?? value;
+    }
+    const nestedProps = effective.properties;
+    if (!nestedProps || typeof nestedProps !== 'object' || Array.isArray(nestedProps))
+        return value;
+    const propsRecord = nestedProps;
+    const record = value;
+    let next;
+    for (const [key, itemValue] of Object.entries(record)) {
+        if (!hasOwn(propsRecord, key))
+            continue;
+        const coerced = coerceValueBySchema(itemValue, propsRecord[key], depth + 1);
+        if (coerced !== itemValue) {
+            if (!next)
+                next = { ...record };
+            next[key] = coerced;
+        }
+    }
+    return next ?? value;
+}
 function coerceSchemaScalarArgs(normalized, properties) {
     for (const [key, value] of Object.entries(normalized)) {
-        if (typeof value !== 'string' || !hasOwn(properties, key))
+        if (!hasOwn(properties, key))
             continue;
-        const types = collectPropertyScalarTypes(properties[key]);
-        const coerced = coerceScalarBySchemaTypes(value, types);
+        const coerced = coerceValueBySchema(value, properties[key], 0);
         if (coerced !== value)
             normalized[key] = coerced;
     }
@@ -377,6 +446,12 @@ const OFFICIAL_TOOL_ALIAS_CANDIDATES = {
     websearch: ['search_web'],
     webfetch: ['read_url_content'],
     question: ['ask_question'],
+    askuserquestion: ['ask_question'],
+    ask_user_question: ['ask_question'],
+    askquestion: ['ask_question'],
+    'ask-question': ['ask_question'],
+    request_user_input: ['ask_question'],
+    prompt_user: ['ask_question'],
     subagent: ['invoke_subagent'],
     task: ['invoke_subagent'],
 };
@@ -396,7 +471,7 @@ function resolveUndeclaredToolAlias(name, schemas) {
 }
 const LIVE_SCHEMA_PARAM_NORMALIZATION = {
     run_command: [
-        { primaryKey: 'toolSummary', aliases: ['description', 'summary', 'tool_summary', 'title'] },
+        { primaryKey: 'toolSummary', aliases: ['description', 'summary', 'tool_summary', 'title', 'ToolSummary'] },
         {
             primaryKey: 'WaitMsBeforeAsync',
             aliases: ['wait_ms_before_async', 'waitMsBeforeAsync', 'wait_ms', 'timeout', 'timeout_ms', 'timeoutMs'],
@@ -464,7 +539,10 @@ const LIVE_SCHEMA_PARAM_NORMALIZATION = {
                 'target_file',
             ],
         },
-        { primaryKey: 'Target', aliases: ['oldString', 'old_string', 'oldText', 'old_text', 'target', 'search', 'TargetContent'] },
+        {
+            primaryKey: 'Target',
+            aliases: ['oldString', 'old_string', 'oldText', 'old_text', 'target', 'search', 'TargetContent'],
+        },
         {
             primaryKey: 'Replacement',
             aliases: ['newString', 'new_string', 'newText', 'new_text', 'replacement', 'replace', 'ReplacementContent'],
@@ -498,12 +576,13 @@ function normalizeLiveRunCommandArgs(normalized, schema, properties) {
             delete normalized[dirKey];
         }
         if (rawDir &&
+            !/[\0\r\n]/.test(rawDir) &&
             typeof normalized.CommandLine === 'string' &&
             normalized.CommandLine.trim() &&
             !/^\s*(?:Set-Location|cd)\b/i.test(normalized.CommandLine)) {
             normalized.CommandLine =
                 process.platform === 'win32'
-                    ? `Set-Location -LiteralPath '${rawDir.replace(/'/g, "''")}' -ErrorAction Stop; ${normalized.CommandLine}`
+                    ? `Set-Location -LiteralPath '${rawDir.replace(/['\u2018\u2019\u201a\u201b]/g, '$&$&')}' -ErrorAction Stop; ${normalized.CommandLine}`
                     : `cd '${rawDir.replace(/'/g, "'\\''")}' && ${normalized.CommandLine}`;
         }
     }
@@ -543,6 +622,107 @@ function normalizeLiveReadFileWindow(normalized, properties) {
         }
     }
     delete normalized.limit;
+}
+function coerceBooleanFlag(value) {
+    if (typeof value === 'boolean')
+        return value;
+    if (typeof value === 'string') {
+        const trimmed = value.trim().toLowerCase();
+        if (trimmed === 'true')
+            return true;
+        if (trimmed === 'false')
+            return false;
+    }
+    return value;
+}
+function normalizeAskQuestionOption(option) {
+    if (!option || typeof option !== 'object' || Array.isArray(option))
+        return option;
+    const record = option;
+    const label = typeof record.label === 'string' ? record.label.trim() : '';
+    if (!label)
+        return option;
+    const description = typeof record.description === 'string' ? record.description.trim() : '';
+    return description && description !== label ? `${label} — ${description}` : label;
+}
+function normalizeAskQuestionEntry(entry) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+        return entry;
+    const source = entry;
+    const item = { ...source };
+    if (item.question === undefined) {
+        if (source.text !== undefined)
+            item.question = source.text;
+        else if (source.prompt !== undefined)
+            item.question = source.prompt;
+    }
+    delete item.text;
+    delete item.prompt;
+    delete item.header;
+    if (item.options === undefined && source.choices !== undefined) {
+        item.options = source.choices;
+    }
+    delete item.choices;
+    if (Array.isArray(item.options)) {
+        item.options = item.options.map(normalizeAskQuestionOption);
+    }
+    if (item.is_multi_select === undefined) {
+        if (source.multiSelect !== undefined)
+            item.is_multi_select = source.multiSelect;
+        else if (source.multiple !== undefined)
+            item.is_multi_select = source.multiple;
+    }
+    delete item.multiSelect;
+    delete item.multiple;
+    if (item.is_multi_select !== undefined) {
+        item.is_multi_select = coerceBooleanFlag(item.is_multi_select);
+    }
+    return item;
+}
+function normalizeLiveAskQuestionArgs(normalized, properties) {
+    if (!hasOwn(properties, 'questions'))
+        return;
+    if (normalized.questions === undefined &&
+        (normalized.question !== undefined || normalized.text !== undefined || normalized.prompt !== undefined)) {
+        const flatEntry = {};
+        for (const key of [
+            'question',
+            'text',
+            'prompt',
+            'options',
+            'choices',
+            'is_multi_select',
+            'multiSelect',
+            'multiple',
+            'header',
+        ]) {
+            if (hasOwn(properties, key) || !hasOwn(normalized, key))
+                continue;
+            flatEntry[key] = normalized[key];
+            delete normalized[key];
+        }
+        normalized.questions = [flatEntry];
+    }
+    if (typeof normalized.questions === 'string') {
+        const trimmed = normalized.questions.trim();
+        if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+            try {
+                const parsed = JSON.parse(trimmed);
+                if (Array.isArray(parsed) || (parsed && typeof parsed === 'object')) {
+                    normalized.questions = parsed;
+                }
+            }
+            catch {
+                /* leave invalid JSON string unchanged */
+            }
+        }
+    }
+    if (normalized.questions && typeof normalized.questions === 'object' && !Array.isArray(normalized.questions)) {
+        normalized.questions = [normalized.questions];
+    }
+    if (Array.isArray(normalized.questions)) {
+        normalized.questions = normalized.questions.map(normalizeAskQuestionEntry);
+    }
 }
 /**
  * Resolve explicit legacy aliases only, then coerce stringified scalar values
@@ -607,6 +787,8 @@ function normalizeToolArgs(name, args, schemas) {
             normalizeLiveRunCommandArgs(normalized, liveSchema, properties);
         else if (name === 'read_file')
             normalizeLiveReadFileWindow(normalized, properties);
+        else if (name === 'ask_question')
+            normalizeLiveAskQuestionArgs(normalized, properties);
     }
     return normalized;
 }
@@ -659,7 +841,11 @@ function normalizeSchemaNode(value) {
     }
     else if (Array.isArray(schema.type)) {
         const mappedList = schema.type
-            .map((item) => (typeof item === 'number' ? normalizeSchemaTypeScalar(item) : typeof item === 'string' ? item.toLowerCase() : item))
+            .map((item) => typeof item === 'number'
+            ? normalizeSchemaTypeScalar(item)
+            : typeof item === 'string'
+                ? item.toLowerCase()
+                : item)
             .filter((item) => item !== undefined);
         if (mappedList.length > 0)
             schema.type = mappedList;
@@ -902,6 +1088,9 @@ function createToolCallTracker(format, fallbackIdsByName = {}) {
                 paired: false,
             };
         },
+        hasPendingCalls() {
+            return activePending.size > 0;
+        },
         drainOrphanedCalls() {
             if (activePending.size === 0)
                 return [];
@@ -989,7 +1178,8 @@ function translateToolCallToNative(name, args, schemas) {
         }
     }
     // 3. grep_search translation
-    if ((cmd.toLowerCase().startsWith('grep') || cmd.toLowerCase().startsWith('findstr')) && canTranslateTo('grep_search')) {
+    if ((cmd.toLowerCase().startsWith('grep') || cmd.toLowerCase().startsWith('findstr')) &&
+        canTranslateTo('grep_search')) {
         let query = '';
         let searchPath = cwd;
         const isFindstr = cmd.toLowerCase().startsWith('findstr');

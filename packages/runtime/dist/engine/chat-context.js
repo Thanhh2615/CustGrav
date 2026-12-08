@@ -50,8 +50,17 @@ const MEASURED_USAGE_MAX_AGE_MS = 30 * 60000;
 const transcriptCache = new Map();
 const pendingTranscripts = new Map();
 const validLimit = (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-const label = (value) => typeof value === 'string' ? value.trim().replace(/[▾▲▼◂▸◀▶]/g, '').replace(/\s+/g, ' ').trim().toLowerCase() : '';
-const modelKey = (value) => label(value).replace(/^models\//, '').replace(/[^a-z0-9]/g, '');
+const label = (value) => typeof value === 'string'
+    ? value
+        .trim()
+        .replace(/[▾▲▼◂▸◀▶]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase()
+    : '';
+const modelKey = (value) => label(value)
+    .replace(/^models\//, '')
+    .replace(/[^a-z0-9]/g, '');
 function matchesDisambiguatedLabel(model, base, slug, models) {
     const baseMatches = [model.displayName, model.externalModelName, model.name?.replace(/^models\//, '')].some((value) => value && label(value) === base);
     if (!baseMatches)
@@ -62,7 +71,11 @@ function matchesDisambiguatedLabel(model, base, slug, models) {
         model.externalModelName,
         ...(model.name
             ? [
-                (0, model_catalog_1.localModelSlug)({ name: model.name, externalModelName: model.externalModelName, displayName: model.displayName }),
+                (0, model_catalog_1.localModelSlug)({
+                    name: model.name,
+                    externalModelName: model.externalModelName,
+                    displayName: model.displayName,
+                }),
                 (0, model_catalog_1.catalogModelSlug)({ name: model.name, externalModelName: model.externalModelName, displayName: model.displayName }, models),
             ]
             : []),
@@ -84,7 +97,10 @@ function findContextModel(name, models) {
     const disambiguated = nameLabel.match(/^(.+?)\s+\(([^()]+)\)$/);
     if (disambiguated) {
         const base = disambiguated[1].trim();
-        const slug = disambiguated[2].trim().replace(/\s+#\d+$/, '').trim();
+        const slug = disambiguated[2]
+            .trim()
+            .replace(/\s+#\d+$/, '')
+            .trim();
         if (base && slug) {
             const matches = models.filter((model) => matchesDisambiguatedLabel(model, base, slug, models));
             if (matches.length === 1)
@@ -110,7 +126,8 @@ function findConversationIdByTitle(title, dataDirectory) {
         const { DatabaseSync } = require('node:sqlite');
         const db = new DatabaseSync(filename, { readOnly: true });
         try {
-            const rows = db.prepare('SELECT conversation_id FROM conversation_summaries WHERE title = ? LIMIT 2')
+            const rows = db
+                .prepare('SELECT conversation_id FROM conversation_summaries WHERE title = ? LIMIT 2')
                 .all(title.trim());
             return rows.length === 1 && UUID.test(rows[0].conversation_id) ? rows[0].conversation_id : undefined;
         }
@@ -154,7 +171,9 @@ async function readChatContextUsage(conversationId, dataDirectory) {
                         continue;
                     try {
                         const entry = JSON.parse(line);
-                        if (!entry || typeof entry !== 'object' || typeof entry.type !== 'string' ||
+                        if (!entry ||
+                            typeof entry !== 'object' ||
+                            typeof entry.type !== 'string' ||
                             typeof entry.source !== 'string') {
                             malformed = true;
                             continue;
@@ -313,13 +332,19 @@ async function getContextInformation(payload, dataDirectory, models) {
             result.source = 'measured';
             result.currentTokens = measured.inputTokens;
             result.inputTokens = measured.inputTokens;
-            if (typeof measured.outputTokens === 'number' && Number.isSafeInteger(measured.outputTokens) && measured.outputTokens >= 0) {
+            if (typeof measured.outputTokens === 'number' &&
+                Number.isSafeInteger(measured.outputTokens) &&
+                measured.outputTokens >= 0) {
                 result.outputTokens = measured.outputTokens;
             }
-            if (typeof measured.cachedTokens === 'number' && Number.isSafeInteger(measured.cachedTokens) && measured.cachedTokens >= 0) {
+            if (typeof measured.cachedTokens === 'number' &&
+                Number.isSafeInteger(measured.cachedTokens) &&
+                measured.cachedTokens >= 0) {
                 result.cachedTokens = measured.cachedTokens;
             }
-            if (typeof measured.thoughtTokens === 'number' && Number.isSafeInteger(measured.thoughtTokens) && measured.thoughtTokens >= 0) {
+            if (typeof measured.thoughtTokens === 'number' &&
+                Number.isSafeInteger(measured.thoughtTokens) &&
+                measured.thoughtTokens >= 0) {
                 result.thoughtTokens = measured.thoughtTokens;
             }
         }

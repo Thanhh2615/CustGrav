@@ -15,6 +15,7 @@ const preset = (id, label, defaultUrl, apiFormat = 'openai', keyRequired = true)
 exports.PROVIDERS = [
     preset('openai', 'OpenAI', 'https://api.openai.com/v1/chat/completions'),
     preset('openai-responses', 'OpenAI Responses', 'https://api.openai.com/v1/responses', 'openai-responses'),
+    preset('openai-codex', 'OpenAI Codex (ChatGPT OAuth)', 'https://chatgpt.com/backend-api/codex/responses', 'openai-responses', false),
     preset('anthropic', 'Anthropic', 'https://api.anthropic.com/v1/messages', 'anthropic'),
     preset('google', 'Google Gemini', 'https://generativelanguage.googleapis.com/v1beta', 'google'),
     preset('google-cloudcode', 'Google Cloud Code account pool', 'https://daily-cloudcode-pa.googleapis.com', 'google', false),

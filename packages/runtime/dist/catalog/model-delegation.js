@@ -28,6 +28,7 @@ function boundedWorkerModel(selected) {
         timeout: Math.min(selected.timeout ?? 120000, 120000),
         retryBudgetMs: Math.min(selected.retryBudgetMs ?? 120000, 120000),
         maxOutputTokens,
+        backgroundGuard: undefined,
         ...(selected.thinkingBudget === undefined ? {} : { thinkingBudget: budget(selected.thinkingBudget) }),
     };
     const thinking = selected.extraBody?.thinking;

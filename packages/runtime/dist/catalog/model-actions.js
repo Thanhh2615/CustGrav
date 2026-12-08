@@ -42,8 +42,14 @@ const model_identity_1 = require("./model-identity");
 const catalog_manifest_1 = require("./catalog-manifest");
 const kernel_1 = require("../kernel/index.js");
 const chat_context_1 = require("../engine/chat-context");
+const request_options_1 = require("../engine/request-options");
+const catalog_injector_1 = require("../engine/catalog-injector");
+const model_catalog_1 = require("../engine/model-catalog");
+const model_store_1 = require("../vault/model-store");
 const stringValue = (value) => typeof value === 'string' && value.trim().length > 0 ? value : undefined;
-const stringList = (value) => Array.isArray(value) ? value.filter((item) => typeof item === 'string' && item.trim().length > 0) : [];
+const stringList = (value) => Array.isArray(value)
+    ? value.filter((item) => typeof item === 'string' && item.trim().length > 0)
+    : [];
 /** Secret-free route metadata with fallback health warnings for the overview. */
 function toOverviewModels(models) {
     const normalized = models.map((model) => {
@@ -83,6 +89,37 @@ function toOverviewModels(models) {
         }
     }
     return normalized;
+}
+function buildOrchestratorRolesPayload(manager, dataDir, config, configSource, nativeModelCapacity) {
+    const models = manager.store.list();
+    const identityOptions = nativeModelCapacity !== undefined ? { capacity: nativeModelCapacity } : undefined;
+    const resolveIdentities = (targetModels) => {
+        try {
+            const allocated = (0, model_identity_1.allocateModelIdentities)(dataDir, targetModels, undefined, identityOptions);
+            return new Map(allocated.map((entry) => [entry.name, entry]));
+        }
+        catch {
+            const snapshot = (0, model_identity_1.readModelIdentitiesSnapshot)(dataDir, targetModels);
+            return new Map(snapshot.map((entry) => [entry.name, entry]));
+        }
+    };
+    const roleIds = (0, catalog_injector_1.collectOptedInOrchestratorRoleIds)(models, resolveIdentities, { roleIdMode: config.roleIdMode });
+    const policy = {
+        synthesizeWhenMissing: config.fallbackSynthesis === 'auto',
+        mode: config.mode,
+        customPlacement: config.customPlacement,
+        filterByUpstreamCatalog: config.filterByUpstreamCatalog,
+        nativeCatalogIds: null,
+        ...(config.nativeSeeds ? { nativeSeeds: config.nativeSeeds } : {}),
+        ...(config.pinned ? { pinned: config.pinned } : {}),
+        ...(config.exclude ? { exclude: config.exclude } : {}),
+    };
+    return {
+        config,
+        defaults: (0, model_store_1.getDefaultOrchestratorRolesConfig)(),
+        effectiveRoles: (0, model_catalog_1.previewEffectiveOrchestratorRoles)(roleIds, policy),
+        configSource,
+    };
 }
 function createModelActions(manager, options) {
     return {
@@ -142,6 +179,7 @@ function createModelActions(manager, options) {
                     nativeContextWindow: capabilities.maxTokens,
                     nativeMaxOutputTokens: capabilities.maxOutputTokens,
                     nativeModelExperiments: (0, kernel_1.nativeModelExperiments)(model),
+                    effectiveReasoningEfforts: (0, request_options_1.deriveEffectiveReasoningEfforts)(model),
                     nativePickerError: identity?.placeholderId
                         ? undefined
                         : !isFirstOccurrence
@@ -171,6 +209,7 @@ function createModelActions(manager, options) {
             return { success: true };
         },
         'storage:check-upstream-update': manager.checkUpstreamUpdate,
+        'storage:apply-upstream-update': () => manager.applyUpstreamUpdate(options?.onApplyUpstreamUpdate),
         'storage:open-upstream-url': (url) => {
             if (typeof url !== 'string' || !url.trim())
                 throw new Error('Invalid upstream URL');
@@ -212,7 +251,25 @@ function createModelActions(manager, options) {
         'storage:google-link-account': manager.googleLinkAccount,
         'storage:google-select-account': manager.googleSelectAccount,
         'storage:google-remove-account': manager.googleRemoveAccount,
-        'storage:get-diagnostics': diagnostics_1.getDiagnostics,
+        'storage:get-diagnostics': () => {
+            const diag = (0, diagnostics_1.getDiagnostics)();
+            const runtimeRoles = (0, diagnostics_1.getOrchestratorRolesDiagnostics)();
+            const dataDir = path.dirname(manager.store.filename);
+            const rolesConfigState = (0, model_store_1.loadOrchestratorRolesConfigState)(dataDir);
+            const rolesPayload = buildOrchestratorRolesPayload(manager, dataDir, rolesConfigState.config, rolesConfigState.source, options?.nativeModelCapacity);
+            return {
+                ...diag,
+                orchestratorRoles: {
+                    ...runtimeRoles,
+                    configSource: rolesPayload.configSource,
+                    fallbackSynthesis: rolesPayload.config.fallbackSynthesis,
+                    mode: rolesPayload.config.mode,
+                    roleIdMode: rolesPayload.config.roleIdMode,
+                    orchestratorCount: rolesPayload.effectiveRoles.orchestrators.length,
+                    executorCount: rolesPayload.effectiveRoles.executors.length,
+                },
+            };
+        },
         'storage:clear-diagnostics': diagnostics_1.clearDiagnostics,
         'storage:get-overview': () => {
             const credentialDiagnostics = typeof manager.getCredentialDiagnostics === 'function'
@@ -231,6 +288,51 @@ function createModelActions(manager, options) {
         },
         'storage:reset-circuits': () => ({ success: true, ...(0, request_executor_1.resetCircuitBreakers)() }),
         'storage:get-chat-context-usage': (payload) => (0, chat_context_1.getContextInformation)(payload, path.dirname(manager.store.filename), manager.store.list()),
+        'storage:get-orchestrator-roles-config': () => {
+            const dataDir = path.dirname(manager.store.filename);
+            const { config, source } = (0, model_store_1.loadOrchestratorRolesConfigState)(dataDir);
+            return buildOrchestratorRolesPayload(manager, dataDir, config, source, options?.nativeModelCapacity);
+        },
+        'storage:save-orchestrator-roles-config': async (payload) => {
+            const dataDir = path.dirname(manager.store.filename);
+            const config = await (0, model_store_1.saveOrchestratorRolesConfigAsync)(dataDir, payload);
+            return {
+                success: true,
+                ...buildOrchestratorRolesPayload(manager, dataDir, config, 'file', options?.nativeModelCapacity),
+            };
+        },
+        'storage:reset-orchestrator-roles-config': async () => {
+            const dataDir = path.dirname(manager.store.filename);
+            const config = await (0, model_store_1.resetOrchestratorRolesConfigAsync)(dataDir);
+            return {
+                success: true,
+                ...buildOrchestratorRolesPayload(manager, dataDir, config, 'default', options?.nativeModelCapacity),
+            };
+        },
+        'storage:refresh-model-metadata': (name, externalModelName) => {
+            if (typeof name !== 'string' || !name.trim()) {
+                throw new Error('Invalid model name');
+            }
+            const overrideId = typeof externalModelName === 'string' && externalModelName.trim() ? externalModelName : undefined;
+            return manager.refreshModelMetadata(name, overrideId);
+        },
+        'storage:restart-runtime': async () => {
+            const circuits = (0, request_executor_1.resetCircuitBreakers)();
+            manager.syncCatalog?.();
+            const outcome = (await options?.onRestartRuntime?.()) ?? {
+                mode: 'proxy-reload',
+                message: 'Reloaded custom model catalog and reset circuit breakers.',
+            };
+            return {
+                success: true,
+                mode: outcome.mode,
+                resetCircuits: circuits.reset,
+                message: outcome.message ||
+                    (outcome.mode === 'app-relaunch'
+                        ? 'Restarting Antigravity…'
+                        : 'Reloaded custom model catalog and reset circuit breakers.'),
+            };
+        },
     };
 }
 //# sourceMappingURL=model-actions.js.map

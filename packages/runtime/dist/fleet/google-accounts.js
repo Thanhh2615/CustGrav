@@ -39,6 +39,7 @@ exports.resolveGoogleAccountIdsByToken = resolveGoogleAccountIdsByToken;
 exports.resolveGoogleAccountIdByToken = resolveGoogleAccountIdByToken;
 exports.configureGoogleAccountPersistence = configureGoogleAccountPersistence;
 exports.quotaFamily = quotaFamily;
+exports.setGoogleLoopbackHttpForTests = setGoogleLoopbackHttpForTests;
 exports.googleAccountEndpoint = googleAccountEndpoint;
 exports.refreshGoogleAccount = refreshGoogleAccount;
 exports.fetchGoogleQuota = fetchGoogleQuota;
@@ -261,23 +262,29 @@ function validAccess(account) {
         !/^(enc:|fallback:|local-gcm:|DECRYPTION_FAILED)/.test(account.accessToken) &&
         (!account.expiresAt || account.expiresAt > Date.now() + 60000));
 }
-function checkedEndpoint(value, hosts) {
+let allowLoopbackHttpForTests = false;
+/** Test-only injection hook for integration suites targeting local mock Cloud Code servers. */
+function setGoogleLoopbackHttpForTests(enabled) {
+    allowLoopbackHttpForTests = enabled === true;
+}
+function checkedEndpoint(value, hosts, options) {
     const url = new URL(value);
-    const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+    const allowLoopback = options?.allowLoopbackHttp ?? allowLoopbackHttpForTests;
+    const local = allowLoopback && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
     if (!['http:', 'https:'].includes(url.protocol) ||
-        (!local && (url.protocol !== 'https:' || !hosts.includes(url.hostname))) ||
+        (!local && (url.protocol !== 'https:' || !hosts.includes(url.hostname) || (url.port && url.port !== '443'))) ||
         url.username ||
         url.password) {
         throw new GoogleAccountError('Google credentials may only be sent to the configured official service.', 400);
     }
     return url;
 }
-/** Preserve local test/custom endpoints, and use the prepared tier for official Google requests. */
-function googleAccountEndpoint(account, configured) {
+/** Use the prepared official tier origin; loopback HTTP requires explicit test opt-in. */
+function googleAccountEndpoint(account, configured, options) {
     const official = ['https://cloudcode-pa.googleapis.com', 'https://daily-cloudcode-pa.googleapis.com'];
     if (account.cloudCodeEndpoint !== undefined && !official.includes(account.cloudCodeEndpoint))
         throw new GoogleAccountError('Prepared Google endpoint must be an official Cloud Code origin.', 400);
-    const selected = checkedEndpoint(configured || account.cloudCodeEndpoint || official[1], official.map((url) => new URL(url).hostname));
+    const selected = checkedEndpoint(configured || account.cloudCodeEndpoint || official[1], official.map((url) => new URL(url).hostname), options);
     return account.cloudCodeEndpoint && official.includes(selected.origin)
         ? account.cloudCodeEndpoint
         : selected.toString();
@@ -329,8 +336,8 @@ async function postJson(url, headers, body, signal) {
         request.end(body);
     });
 }
-/** Refresh requests are coalesced and cached. Endpoint override is restricted to localhost fixtures. */
-async function refreshGoogleAccount(account, tokenEndpointOverride = 'https://oauth2.googleapis.com/token') {
+/** Refresh requests are coalesced and cached. Loopback endpoints require explicit test opt-in. */
+async function refreshGoogleAccount(account, tokenEndpointOverride = 'https://oauth2.googleapis.com/token', options) {
     for (const [key, cached] of tokenCache)
         if (cached.expiresAt && cached.expiresAt < Date.now())
             tokenCache.delete(key);
@@ -371,7 +378,7 @@ async function refreshGoogleAccount(account, tokenEndpointOverride = 'https://oa
         };
     }
     const refresh = (async () => {
-        const endpoint = checkedEndpoint(tokenEndpointOverride, ['oauth2.googleapis.com']);
+        const endpoint = checkedEndpoint(tokenEndpointOverride, ['oauth2.googleapis.com'], options);
         const body = new URLSearchParams({
             grant_type: 'refresh_token',
             refresh_token: account.refreshToken,
@@ -405,7 +412,7 @@ async function refreshGoogleAccount(account, tokenEndpointOverride = 'https://oa
 }
 /** Explicit quota refresh; never infers subscription eligibility or fabricates an available quota. */
 async function fetchGoogleQuota(account, baseURL, options = {}) {
-    const endpoint = new URL(googleAccountEndpoint(account, baseURL));
+    const endpoint = new URL(googleAccountEndpoint(account, baseURL, { allowLoopbackHttp: options.allowLoopbackHttp }));
     endpoint.pathname = '/v1internal:retrieveUserQuotaSummary';
     endpoint.search = '';
     const current = await refreshGoogleAccount(account);
@@ -655,8 +662,8 @@ async function fetchGoogleQuota(account, baseURL, options = {}) {
     return state.quotas.get(key) || snapshot;
 }
 /** Discover only the models returned for this authenticated account/project. */
-async function fetchGoogleModels(account, baseURL) {
-    const endpoint = new URL(googleAccountEndpoint(account, baseURL));
+async function fetchGoogleModels(account, baseURL, options) {
+    const endpoint = new URL(googleAccountEndpoint(account, baseURL, options));
     endpoint.pathname = '/v1internal:fetchAvailableModels';
     endpoint.search = '';
     const current = await refreshGoogleAccount(account);
@@ -721,9 +728,7 @@ async function acquireGoogleAccount(modelName, accounts, options = {}, requestId
         const stickyLimit = resolveStickyLimit(options);
         const stick = identityKey ? sticky.get(identityKey) : undefined;
         const stickyExpiredByCount = stickyLimit !== undefined && stick !== undefined && stick.count >= stickyLimit;
-        const stickyCandidate = stick && !stickyExpiredByCount
-            ? candidates.find((account) => poolKey(account) === stick.accountKey)
-            : undefined;
+        const stickyCandidate = stick && !stickyExpiredByCount ? candidates.find((account) => poolKey(account) === stick.accountKey) : undefined;
         const eligibleSticky = stickyCandidate && stateFor(stickyCandidate).consecutiveFailures === 0 && !stateFor(stickyCandidate).authState
             ? stickyCandidate
             : undefined;
