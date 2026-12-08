@@ -1409,9 +1409,9 @@ function installStyles() {
     #agy-modal-overlay input[type=checkbox],.agy-modal-overlay input[type=checkbox]{width:auto;height:auto;accent-color:var(--primary,var(--agy-primary-fb))}
     #agy-modal-overlay,.agy-modal-overlay{position:fixed;inset:0;z-index:999999;background:var(--scrim,rgb(0 0 0 / 0.66));backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:24px;color:var(--foreground,#ededed)}
     .agy-modal-overlay.agy-modal-stacked{z-index:1000000}
-    :where(#agy-modal-card,.agy-dialog){width:680px;max-width:100%;max-height:min(88vh,780px);display:flex;flex-direction:column;overflow:hidden;background-color:var(--card,#161618);border:1px solid var(--border,rgb(255 255 255 / 0.1));border-radius:var(--radius-xl,16px);padding:0;box-shadow:var(--shadow-lg,0 16px 40px rgb(0 0 0 / 0.45))}
-    :where(#agy-modal-card,.agy-dialog)[data-size="sm"]{width:480px}
-    :where(#agy-modal-card,.agy-dialog)[data-size="lg"]{width:760px}
+    :where(#agy-modal-card,.agy-modal-overlay>.agy-modal-card){width:680px;max-width:100%;max-height:min(88vh,780px);display:flex;flex-direction:column;overflow:hidden;background-color:var(--card,#161618);border:1px solid var(--border,rgb(255 255 255 / 0.1));border-radius:var(--radius-xl,16px);padding:0;box-shadow:var(--shadow-lg,0 16px 40px rgb(0 0 0 / 0.45))}
+    :where(#agy-modal-card,.agy-modal-overlay>.agy-modal-card)[data-size="sm"]{width:480px}
+    :where(#agy-modal-card,.agy-modal-overlay>.agy-modal-card)[data-size="lg"]{width:760px}
     .agy-modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 20px;border-bottom:1px solid var(--border,rgb(255 255 255 / 0.08));flex-shrink:0}
     .agy-modal-head-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
     .agy-modal-subtitle{margin:0;font-size:var(--text-sm,12px);line-height:1.35;color:var(--muted-foreground,var(--agy-muted-fb))}
@@ -1693,7 +1693,7 @@ function openModal(state, title, options) {
     const overlay = element('div', stacked ? 'agy-modal-overlay agy-modal-stacked' : 'agy-modal-overlay');
     if (!stacked)
         overlay.id = 'agy-modal-overlay';
-    const card = element('div', 'agy-dialog');
+    const card = element('div', 'agy-modal-card agy-dialog');
     if (!stacked)
         card.id = 'agy-modal-card';
     if (options?.size && options.size !== 'md')

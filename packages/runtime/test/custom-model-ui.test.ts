@@ -6323,4 +6323,54 @@ describe('gateway auto-sync UI and event hooks', () => {
 
     expect(statusEl.textContent).toBe('');
   });
+
+  it('does not leak modal sizing CSS onto native .agy-dialog elements while still styling primary and stacked CustGrav modals', async () => {
+    const f = await fixture();
+    const css = f.document.getElementById('agy-manager-style')?.textContent || '';
+    expect(css).not.toContain(',.agy-dialog)');
+    expect(css).not.toMatch(/(^|[}\s,])\.agy-dialog(?![a-zA-Z0-9_-])/);
+
+    const nativeDialog = f.document.createElement('div');
+    nativeDialog.className = 'agy-dialog';
+    nativeDialog.setAttribute('role', 'dialog');
+    f.document.body.append(nativeDialog);
+
+    expect(f.dom.window.getComputedStyle(nativeDialog).width).not.toBe('680px');
+    for (const size of ['sm', 'lg'] as const) {
+      nativeDialog.dataset.size = size;
+      expect(f.dom.window.getComputedStyle(nativeDialog).width).not.toBe(size === 'sm' ? '480px' : '760px');
+    }
+    delete nativeDialog.dataset.size;
+
+    const strippedCss = css
+      .replace(/@keyframes\s+[^{]+\{(?:[^{}]|\{[^}]*\})*\}/g, '')
+      .replace(/@media[^{]+\{/g, '');
+    for (const block of strippedCss.split('}')) {
+      const braceIdx = block.indexOf('{');
+      if (braceIdx < 0) continue;
+      const selector = block.slice(0, braceIdx).trim();
+      if (!selector || selector.includes('::')) continue;
+      try {
+        expect(nativeDialog.matches(selector), `Selector "${selector}" leaked onto native .agy-dialog`).toBe(false);
+      } catch {
+        // Ignore selectors unsupported by JSDOM's selector engine
+      }
+    }
+
+    await f.click('Add model');
+    const modalCard = f.document.getElementById('agy-modal-card')!;
+    expect(modalCard.classList.contains('agy-modal-card')).toBe(true);
+    expect(modalCard.classList.contains('agy-dialog')).toBe(true);
+    expect(modalCard.dataset.size).toBe('lg');
+    expect(f.dom.window.getComputedStyle(modalCard).width).toBe('760px');
+
+    const stackedOverlay = f.document.createElement('div');
+    stackedOverlay.className = 'agy-modal-overlay agy-modal-stacked';
+    const stackedCard = f.document.createElement('div');
+    stackedCard.className = 'agy-modal-card agy-dialog';
+    stackedCard.dataset.size = 'sm';
+    stackedOverlay.append(stackedCard);
+    f.document.body.append(stackedOverlay);
+    expect(f.dom.window.getComputedStyle(stackedCard).width).toBe('480px');
+  });
 });

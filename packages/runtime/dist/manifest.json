@@ -275,7 +275,7 @@
     },
     {
       "path": "overlay.js",
-      "sha256": "f36b4306551ec74464475dcf58d45818a17e58252eb566c42e1d331b201d522e"
+      "sha256": "58b75f8cc479ac6e33079e63c65cad2877464d1ce759329a37dcd4e1e2bca986"
     },
     {
       "path": "vault/crypto-store.js",
