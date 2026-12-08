@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.0.3] — 2026-12-08
+
+### Changed
+- ci(release): publish GitHub Releases only and remove npm publish step
+
 ## [2.0.2] — 2026-12-08
 
 ### Changed
