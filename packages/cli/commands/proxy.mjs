@@ -14,6 +14,10 @@ const ROOT = path.resolve(path.dirname(SELF), '..', '..', '..');
 const require = createRequire(import.meta.url);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function defaultDataDirectory() {
+  return path.join(os.homedir(), '.gemini', 'antigravity');
+}
+
 export const PROXY_HELP_TEXT = [
   'custgrav proxy — Run, restart, stop, or inspect the standalone loopback proxy service',
   '',
@@ -36,7 +40,7 @@ export function parseServiceOptions(args) {
   const options = {
     command: args[0] || 'status',
     port: 50999,
-    dataDirectory: path.join(os.homedir(), '.gemini', 'antigravity'),
+    dataDirectory: defaultDataDirectory(),
     open: false,
     advertiseModelUrl: false,
     showToken: false,
@@ -252,7 +256,22 @@ export function acquireLock(options, name = 'start.lock') {
   };
 }
 
-export async function serviceCommand(options, hooks = {}) {
+export async function serviceCommand(rawOptions, hooks = {}) {
+  if (
+    rawOptions?.dataDirectory !== undefined &&
+    (typeof rawOptions.dataDirectory !== 'string' || !rawOptions.dataDirectory.trim())
+  ) {
+    throw new Error('dataDirectory must be a non-empty path string');
+  }
+  const options = {
+    ...rawOptions,
+    command: rawOptions?.command || 'status',
+    port: rawOptions?.port ?? 50999,
+    dataDirectory:
+      rawOptions?.dataDirectory === undefined
+        ? defaultDataDirectory()
+        : path.resolve(rawOptions.dataDirectory),
+  };
   if (options.command === 'restart') {
     const before = await serviceCommand({ ...options, command: 'status' }, hooks);
     const wasRunning = before.status === 'running';

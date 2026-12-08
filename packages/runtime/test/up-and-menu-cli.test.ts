@@ -591,4 +591,52 @@ describe('interactive menu (menu.mjs)', () => {
       expect(res.stdout.trim().length, `${rel} --help printed empty stdout`).toBeGreaterThan(0);
     }
   }, 45_000);
+
+  it('defaults dataDirectory when serviceCommand or menu option 3 runs without --data-dir', async () => {
+    const fakeHome = makeTempDir('custgrav-menu3-home-');
+    vi.spyOn(os, 'homedir').mockReturnValue(fakeHome);
+    const defaultDir = path.join(fakeHome, '.gemini', 'antigravity');
+
+    await expect(serviceCommand({ command: 'status' })).resolves.toEqual({ status: 'stopped' });
+    await expect(serviceCommand({ command: 'status', dataDirectory: undefined })).resolves.toEqual({
+      status: 'stopped',
+    });
+    await expect(serviceCommand({ command: 'status', dataDirectory: '   ' })).rejects.toThrow(/non-empty path/i);
+
+    const port = await unusedPort();
+    activeServices.push({ port, dataDirectory: defaultDir });
+    const openedUrls: string[] = [];
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let captured = '';
+    output.on('data', (chunk) => {
+      captured += chunk.toString('utf8');
+    });
+
+    const menuPromise = runInteractiveMenu({
+      input,
+      output,
+      port,
+      runners: {
+        serviceCommand: (opts: Record<string, unknown>) =>
+          serviceCommand(opts, {
+            openBrowser: async (url: string) => {
+              openedUrls.push(url);
+            },
+          }),
+      },
+    });
+
+    await waitForPrompt(output, () => captured, 'Select action (0-6): ', 1);
+    input.write('3\n');
+    await waitForPrompt(output, () => captured, 'Select action (0-6): ', 2);
+    input.write('0\n');
+
+    await expect(menuPromise).resolves.toEqual({ exited: true });
+    expect(captured).not.toContain('[ERROR]');
+    expect(captured).toContain(`[OK] Opened Model Manager UI at http://127.0.0.1:${port}`);
+    expect(openedUrls).toHaveLength(1);
+    expect(openedUrls[0]).toMatch(new RegExp(`^http://127\\.0\\.0\\.1:${port}/_addon/#code=[a-f0-9]{64}$`));
+    expect(fs.existsSync(path.join(defaultDir, '.ide-proxy', 'state.json'))).toBe(true);
+  }, 20_000);
 });
