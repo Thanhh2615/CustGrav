@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Run full verification and npm publish --dry-run without publishing or creating a GitHub Release'
+        description: 'Run full verification and tarball smoke test without creating a GitHub Release'
         type: boolean
         default: true
       bump:
@@ -194,14 +194,13 @@ jobs:
           EOF
 
   release:
-    name: verify, publish GitHub release, and publish npm
+    name: verify and publish GitHub release
     needs: prepare
     if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
       contents: write
-      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -445,102 +444,4 @@ jobs:
               --title "CustGrav ${TAG_NAME}" \
               --notes-file "$notes_file" \
               --verify-tag
-          fi
-      - name: Publish to npm
-        env:
-          DRY_RUN: ${{ needs.prepare.outputs.is_dry_run }}
-          RELEASE_REF: ${{ needs.prepare.outputs.release_ref }}
-          TAG_NAME: ${{ steps.version.outputs.expected_tag }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          TGZ_PATH: ${{ steps.pack.outputs.tgz_path }}
-          VERSION: ${{ steps.version.outputs.pkg_version }}
-        run: |
-          if [ "$DRY_RUN" = "true" ]; then
-            npm publish "$TGZ_PATH" --dry-run --access public
-            exit 0
-          fi
-          expected_tag="v${VERSION}"
-          if [ "$TAG_NAME" != "$expected_tag" ] || [ "$RELEASE_REF" != "refs/tags/${expected_tag}" ]; then
-            echo "ERROR: Refusing non-dry-run npm publish outside matching tag ${expected_tag} (ref=${RELEASE_REF}, tag=${TAG_NAME})." >&2
-            exit 1
-          fi
-          publish_decision="$(node <<'EOF'
-          const crypto = require('node:crypto');
-          const fs = require('node:fs');
-          const { spawnSync } = require('node:child_process');
-
-          const version = (process.env.VERSION || '').trim();
-          const tgzPath = process.env.TGZ_PATH || '';
-          if (!version || !tgzPath || !fs.existsSync(tgzPath)) {
-            console.error('ERROR: Missing VERSION or built tarball path for integrity check.');
-            process.exit(1);
-          }
-          const localIntegrity = `sha512-${crypto.createHash('sha512').update(fs.readFileSync(tgzPath)).digest('base64')}`;
-          const spec = `custgrav@${version}`;
-          const res = spawnSync('npm', ['view', spec, 'dist.integrity', '--json', '--registry', 'https://registry.npmjs.org'], {
-            encoding: 'utf8',
-          });
-          if (res.error) {
-            console.error(`ERROR: Failed to invoke npm view for ${spec}: ${res.error.message}`);
-            process.exit(1);
-          }
-          const stdout = (res.stdout || '').trim();
-          const stderr = (res.stderr || '').trim();
-          if (res.status !== 0) {
-            let errCode = '';
-            try {
-              const parsedErr = JSON.parse(stdout);
-              errCode = parsedErr?.error?.code || '';
-            } catch {
-              /* fall back to stderr/stdout marker check */
-            }
-            if (errCode === 'E404' || /\bE404\b/.test(stderr) || /\bE404\b/.test(stdout)) {
-              process.stdout.write('publish');
-              process.exit(0);
-            }
-            console.error(`ERROR: npm view ${spec} dist.integrity failed (exit ${res.status}):\n${stderr || stdout}`);
-            process.exit(1);
-          }
-          if (!stdout) {
-            console.error(`ERROR: ${spec} returned status 0 from npm view without a dist.integrity digest.`);
-            process.exit(1);
-          }
-          let publishedIntegrity = '';
-          try {
-            const parsed = JSON.parse(stdout);
-            publishedIntegrity = typeof parsed === 'string' ? parsed.trim() : '';
-          } catch {
-            publishedIntegrity = stdout;
-          }
-          if (!publishedIntegrity) {
-            console.error(`ERROR: ${spec} exists on npm but returned an unexpected dist.integrity payload: ${stdout}`);
-            process.exit(1);
-          }
-          if (publishedIntegrity === localIntegrity) {
-            process.stdout.write('skip');
-            process.exit(0);
-          }
-          console.error(
-            `ERROR: ${spec} is already published on npm with a DIFFERENT SHA-512 integrity!\n  published: ${publishedIntegrity}\n  built tgz: ${localIntegrity}`,
-          );
-          process.exit(1);
-          EOF
-          )"
-          if [ "$publish_decision" = "skip" ]; then
-            echo "Already published with matching SHA-512; skipping npm publish"
-            exit 0
-          fi
-          if [ "$publish_decision" != "publish" ]; then
-            echo "ERROR: Unexpected publish decision: ${publish_decision}" >&2
-            exit 1
-          fi
-          if [ -n "$NPM_TOKEN" ]; then
-            npm_config_file="${RUNNER_TEMP}/.npmrc"
-            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$npm_config_file"
-            chmod 600 "$npm_config_file"
-            trap 'rm -f "$npm_config_file"' EXIT
-            NPM_CONFIG_USERCONFIG="$npm_config_file" npm publish "$TGZ_PATH" --provenance --access public
-          else
-            # Relies on npm OIDC Trusted Publishing configured for this repository/workflow (id-token: write).
-            npm publish "$TGZ_PATH" --provenance --access public
           fi
