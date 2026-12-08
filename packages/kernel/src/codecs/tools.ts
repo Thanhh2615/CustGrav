@@ -34,10 +34,7 @@ export function collectToolSchemas(body: unknown): ToolSchemas {
       if (!declaration || typeof declaration !== 'object') continue;
       const decl = declaration as { name?: unknown; parametersJsonSchema?: unknown; parameters?: unknown };
       if (typeof decl.name !== 'string') continue;
-      schemas.set(
-        decl.name,
-        schemas.has(decl.name) ? undefined : (decl.parametersJsonSchema ?? decl.parameters),
-      );
+      schemas.set(decl.name, schemas.has(decl.name) ? undefined : (decl.parametersJsonSchema ?? decl.parameters));
     }
   }
   return schemas;

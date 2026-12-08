@@ -25,8 +25,7 @@ export function cleanupSessionStore(): void {
 
   // Enforce max size (delete oldest)
   if (sessionStore.size > SESSION_MAX_SIZE) {
-    const entries = Array.from(sessionStore.entries())
-      .sort((a, b) => a[1].timestamp - b[1].timestamp);
+    const entries = Array.from(sessionStore.entries()).sort((a, b) => a[1].timestamp - b[1].timestamp);
     const toDelete = entries.slice(0, entries.length - SESSION_MAX_SIZE);
     for (const [key] of toDelete) {
       sessionStore.delete(key);

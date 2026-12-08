@@ -53,29 +53,59 @@ export function isGoChatCompatible(modelId: string): boolean {
 
 const ZEN_RESPONSES_MODELS = new Set([
   'gpt-6-astra',
-  'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna',
-  'gpt-5.5', 'gpt-5.5-pro',
-  'gpt-5.4', 'gpt-5.4-pro', 'gpt-5.4-mini', 'gpt-5.4-nano',
-  'gpt-5.3-codex', 'gpt-5.3-codex-spark',
-  'gpt-5.2', 'gpt-5.2-codex',
-  'gpt-5.1', 'gpt-5.1-codex', 'gpt-5.1-codex-max', 'gpt-5.1-codex-mini',
-  'gpt-5', 'gpt-5-codex', 'gpt-5-nano',
-  'grok-4.6', 'grok-4.5', 'grok-build-0.1',
-  'muse-spark-1.3', 'muse-spark-1.2',
+  'gpt-5.6-sol',
+  'gpt-5.6-terra',
+  'gpt-5.6-luna',
+  'gpt-5.5',
+  'gpt-5.5-pro',
+  'gpt-5.4',
+  'gpt-5.4-pro',
+  'gpt-5.4-mini',
+  'gpt-5.4-nano',
+  'gpt-5.3-codex',
+  'gpt-5.3-codex-spark',
+  'gpt-5.2',
+  'gpt-5.2-codex',
+  'gpt-5.1',
+  'gpt-5.1-codex',
+  'gpt-5.1-codex-max',
+  'gpt-5.1-codex-mini',
+  'gpt-5',
+  'gpt-5-codex',
+  'gpt-5-nano',
+  'grok-4.6',
+  'grok-4.5',
+  'grok-build-0.1',
+  'muse-spark-1.3',
+  'muse-spark-1.2',
 ]);
 
 const ZEN_MESSAGES_MODELS = new Set([
-  'claude-fable-5-1', 'claude-fable-5',
-  'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6', 'claude-opus-4-5',
-  'claude-sonnet-5', 'claude-sonnet-4-6', 'claude-sonnet-4-5',
+  'claude-fable-5-1',
+  'claude-fable-5',
+  'claude-opus-5',
+  'claude-opus-4-8',
+  'claude-opus-4-7',
+  'claude-opus-4-6',
+  'claude-opus-4-5',
+  'claude-sonnet-5',
+  'claude-sonnet-4-6',
+  'claude-sonnet-4-5',
   'claude-haiku-4-5',
-  'qwen3.7-max', 'qwen3.7-plus', 'qwen3.6-plus', 'qwen3.5-plus',
+  'qwen3.7-max',
+  'qwen3.7-plus',
+  'qwen3.6-plus',
+  'qwen3.5-plus',
 ]);
 
 const ZEN_GOOGLE_NATIVE_MODELS = new Set([
-  'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash',
-  'gemini-3.5-flash', 'gemini-3.5-flash-lite',
-  'gemini-3.1-pro', 'gemini-3-flash',
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-pro',
+  'gemini-3-flash',
 ]);
 
 export function getZenEndpoint(modelId: string): GatewayEndpoint {
@@ -94,8 +124,8 @@ export function getZenEndpoint(modelId: string): GatewayEndpoint {
 export function endpointError(gateway: 'opencode-go' | 'zen', model: string, endpoint: string): Error {
   return new Error(
     `[${gateway}] Model ${model} requires the ${gateway === 'zen' ? 'Zen' : 'Go'} /${endpoint} endpoint, ` +
-    `which this proxy does not support. ` +
-    `Remap it in models.json to a supported model.`,
+      `which this proxy does not support. ` +
+      `Remap it in models.json to a supported model.`,
   );
 }
 
@@ -105,9 +135,7 @@ export function endpointError(gateway: 'opencode-go' | 'zen', model: string, end
  * messages are all handled — only Zen Google-native models are flagged.
  * Returns human-readable warnings.
  */
-export function findEndpointMismatches(
-  providerMap: Record<string, Record<string, string | string[]>>,
-): string[] {
+export function findEndpointMismatches(providerMap: Record<string, Record<string, string | string[]>>): string[] {
   const warnings: string[] = [];
   const check = (alias: string, model: unknown, gateway: 'opencode-go' | 'zen') => {
     const models = Array.isArray(model) ? model : [model];
@@ -117,7 +145,7 @@ export function findEndpointMismatches(
       if (endpoint === 'google-native') {
         warnings.push(
           `${alias} → ${gateway}:${m} requires a Google-native endpoint, ` +
-          `which this proxy does not support. Remap to a chat/responses/messages model.`,
+            `which this proxy does not support. Remap to a chat/responses/messages model.`,
         );
       }
     }
@@ -134,8 +162,6 @@ export function findEndpointMismatches(
 }
 
 /** @deprecated Use findEndpointMismatches — responses/messages are now served. */
-export function findGoEndpointMismatches(
-  providerMap: Record<string, Record<string, string | string[]>>,
-): string[] {
+export function findGoEndpointMismatches(providerMap: Record<string, Record<string, string | string[]>>): string[] {
   return findEndpointMismatches(providerMap);
 }

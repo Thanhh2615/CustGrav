@@ -7,7 +7,7 @@
  * - Rate limit handling for Groq's 30 req/min free tier
  */
 
-import { OpenAICompatAdapter } from './openai.js';
+import { OpenAICompatAdapter, mapOpenAIToolChoice } from './openai.js';
 import type { OpenAIMessage } from '../mapper.js';
 
 export class GroqAdapter extends OpenAICompatAdapter {
@@ -28,10 +28,10 @@ export class GroqAdapter extends OpenAICompatAdapter {
     config?: Record<string, unknown>,
   ): Record<string, unknown> {
     // Strip images before serialization
-    const cleanedMessages = messages.map(m => {
+    const cleanedMessages = messages.map((m) => {
       if (Array.isArray(m.content)) {
         const textOnly = m.content.filter((part: any) => part.type !== 'image_url');
-        return { ...m, content: textOnly.length > 0 ? textOnly : (typeof m.content === 'string' ? m.content : '') };
+        return { ...m, content: textOnly.length > 0 ? textOnly : typeof m.content === 'string' ? m.content : '' };
       }
       return m;
     });
@@ -47,6 +47,8 @@ export class GroqAdapter extends OpenAICompatAdapter {
         type: 'function',
         function: { name, description: tool.description || '', parameters: tool.parameters || {} },
       }));
+      const toolChoice = mapOpenAIToolChoice(config);
+      if (toolChoice !== undefined) body.tool_choice = toolChoice;
     }
     if (config?.maxTokens) body.max_tokens = config.maxTokens;
     if (config?.temperature != null) body.temperature = config.temperature;

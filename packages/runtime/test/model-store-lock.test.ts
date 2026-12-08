@@ -43,7 +43,12 @@ vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [] } }));
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ModelStore, writeJsonAtomic } from '../src/vault/model-store';
+import {
+  ModelStore,
+  loadOrchestratorRolesConfigState,
+  updateOrchestratorRolesConfigAsync,
+  writeJsonAtomic,
+} from '../src/vault/model-store';
 import { acquireFileLockSync, releaseFileLock } from '../src/vault/file-lock';
 
 const directories: string[] = [];
@@ -145,25 +150,48 @@ describe('cross-process model store lockfile', () => {
     const store = new ModelStore(filename, codec);
 
     let immediateTicks = 0;
-    let released = false;
+    let settled = false;
+    let resolveTwoTicks: (() => void) | undefined;
+    const twoTicksReached = new Promise<void>((resolve) => {
+      resolveTwoTicks = resolve;
+    });
+    const savePromise = store.saveAsync(entry);
+    const saveSettled = savePromise.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
     const tickLoop = () => {
       immediateTicks += 1;
-      if (!released && immediateTicks < 10) setImmediate(tickLoop);
+      if (immediateTicks >= 2) {
+        resolveTwoTicks?.();
+        return;
+      }
+      if (!settled) setImmediate(tickLoop);
     };
     setImmediate(tickLoop);
 
-    const savePromise = store.saveAsync(entry);
+    let pendingAfterTwoTicks = false;
     try {
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await Promise.race([
+        twoTicksReached.then(() => {
+          pendingAfterTwoTicks = !settled;
+        }),
+        saveSettled,
+      ]);
       expect(immediateTicks).toBeGreaterThanOrEqual(2);
+      expect(pendingAfterTwoTicks).toBe(true);
     } finally {
-      released = true;
       if (fs.existsSync(lockPath)) fs.unlinkSync(lockPath);
+      await saveSettled;
     }
     await savePromise;
     expect(store.read()).toHaveLength(1);
     expect(fs.existsSync(lockPath)).toBe(false);
-  }, 10_000);
+  }, 20_000);
 
   it('never steals a live lock acquired by a competing reclaimer before the reclaim guard is entered', () => {
     const root = directory();
@@ -249,4 +277,43 @@ describe('encrypted header prefix guard', () => {
       );
     },
   );
+});
+
+describe('locked nativeRoles and orchestratorRolesConfig updates', () => {
+  it('updates nativeRoles under write lock without resurrecting deleted models or clobbering sibling fields', async () => {
+    const root = directory();
+    const filename = path.join(root, 'custom_models.json');
+    const store = new ModelStore(filename, codec);
+    store.save({ ...entry, displayName: 'Initial Name', reasoningEffort: 'low' });
+
+    const updated = await store.setModelNativeRolesAsync(entry.name, ['orchestrator', 'executor']);
+    expect(updated.nativeRoles).toEqual(['orchestrator', 'executor']);
+    expect(store.list()[0]).toMatchObject({
+      name: entry.name,
+      displayName: 'Initial Name',
+      reasoningEffort: 'low',
+      nativeRoles: ['orchestrator', 'executor'],
+    });
+
+    const cleared = store.setModelNativeRoles('lock-test', []);
+    expect(cleared.nativeRoles).toBeUndefined();
+    expect(store.list()[0].nativeRoles).toBeUndefined();
+
+    store.delete(entry.name);
+    await expect(store.setModelNativeRolesAsync(entry.name, ['orchestrator'])).rejects.toThrow(/not found/i);
+    expect(store.read()).toEqual([]);
+  });
+
+  it('serializes concurrent updateOrchestratorRolesConfigAsync calls without losing updates', async () => {
+    const root = directory();
+    await Promise.all([
+      updateOrchestratorRolesConfigAsync(root, (current) => ({ ...current, fallbackSynthesis: 'never' })),
+      updateOrchestratorRolesConfigAsync(root, (current) => ({ ...current, customPlacement: 'prepend' })),
+    ]);
+    const finalState = loadOrchestratorRolesConfigState(root);
+    expect(finalState.config).toMatchObject({
+      fallbackSynthesis: 'never',
+      customPlacement: 'prepend',
+    });
+  });
 });

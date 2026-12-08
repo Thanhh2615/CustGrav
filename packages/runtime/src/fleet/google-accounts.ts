@@ -120,8 +120,7 @@ const MAX_STICKY_LIMIT = 50;
 const DEFAULT_TOKEN_LEASE_TTL_MS = 2 * 60 * 60_000;
 const MAX_TOKEN_LEASES = 512;
 let persistAccount:
-  | ((modelName: string, account: GoogleAccount, previousAccount: GoogleAccount) => Promise<void> | void)
-  | undefined;
+  ((modelName: string, account: GoogleAccount, previousAccount: GoogleAccount) => Promise<void> | void) | undefined;
 
 function currentResetEpoch(accountId: string): number {
   return Math.max(globalResetEpoch, accountResetEpochs.get(accountId) ?? 0);
@@ -326,12 +325,25 @@ function validAccess(account: GoogleAccount): boolean {
     (!account.expiresAt || account.expiresAt > Date.now() + 60_000)
   );
 }
-function checkedEndpoint(value: string, hosts: string[]): URL {
+export interface GoogleEndpointOptions {
+  /** Explicitly opt into plaintext/loopback mock endpoints (test fixtures only; never enabled in production). */
+  allowLoopbackHttp?: boolean;
+}
+
+let allowLoopbackHttpForTests = false;
+
+/** Test-only injection hook for integration suites targeting local mock Cloud Code servers. */
+export function setGoogleLoopbackHttpForTests(enabled: boolean): void {
+  allowLoopbackHttpForTests = enabled === true;
+}
+
+function checkedEndpoint(value: string, hosts: string[], options?: GoogleEndpointOptions): URL {
   const url = new URL(value);
-  const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  const allowLoopback = options?.allowLoopbackHttp ?? allowLoopbackHttpForTests;
+  const local = allowLoopback && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
   if (
     !['http:', 'https:'].includes(url.protocol) ||
-    (!local && (url.protocol !== 'https:' || !hosts.includes(url.hostname))) ||
+    (!local && (url.protocol !== 'https:' || !hosts.includes(url.hostname) || (url.port && url.port !== '443'))) ||
     url.username ||
     url.password
   ) {
@@ -340,14 +352,19 @@ function checkedEndpoint(value: string, hosts: string[]): URL {
   return url;
 }
 
-/** Preserve local test/custom endpoints, and use the prepared tier for official Google requests. */
-export function googleAccountEndpoint(account: GoogleAccount, configured?: string): string {
+/** Use the prepared official tier origin; loopback HTTP requires explicit test opt-in. */
+export function googleAccountEndpoint(
+  account: GoogleAccount,
+  configured?: string,
+  options?: GoogleEndpointOptions,
+): string {
   const official = ['https://cloudcode-pa.googleapis.com', 'https://daily-cloudcode-pa.googleapis.com'];
   if (account.cloudCodeEndpoint !== undefined && !official.includes(account.cloudCodeEndpoint))
     throw new GoogleAccountError('Prepared Google endpoint must be an official Cloud Code origin.', 400);
   const selected = checkedEndpoint(
     configured || account.cloudCodeEndpoint || official[1],
     official.map((url) => new URL(url).hostname),
+    options,
   );
   return account.cloudCodeEndpoint && official.includes(selected.origin)
     ? account.cloudCodeEndpoint
@@ -413,10 +430,11 @@ async function postJson(
   });
 }
 
-/** Refresh requests are coalesced and cached. Endpoint override is restricted to localhost fixtures. */
+/** Refresh requests are coalesced and cached. Loopback endpoints require explicit test opt-in. */
 export async function refreshGoogleAccount(
   account: GoogleAccount,
   tokenEndpointOverride = 'https://oauth2.googleapis.com/token',
+  options?: GoogleEndpointOptions,
 ): Promise<GoogleAccount> {
   for (const [key, cached] of tokenCache) if (cached.expiresAt && cached.expiresAt < Date.now()) tokenCache.delete(key);
   const key = accountKey(account);
@@ -469,7 +487,7 @@ export async function refreshGoogleAccount(
     };
   }
   const refresh = (async () => {
-    const endpoint = checkedEndpoint(tokenEndpointOverride, ['oauth2.googleapis.com']);
+    const endpoint = checkedEndpoint(tokenEndpointOverride, ['oauth2.googleapis.com'], options);
     const body = new URLSearchParams({
       grant_type: 'refresh_token',
       refresh_token: account.refreshToken!,
@@ -510,9 +528,14 @@ export async function refreshGoogleAccount(
 export async function fetchGoogleQuota(
   account: GoogleAccount,
   baseURL?: string,
-  options: { includeIdentity?: boolean; signal?: AbortSignal; fetchUserInfo?: typeof fetchGoogleUserInfo } = {},
+  options: {
+    includeIdentity?: boolean;
+    signal?: AbortSignal;
+    fetchUserInfo?: typeof fetchGoogleUserInfo;
+    allowLoopbackHttp?: boolean;
+  } = {},
 ): Promise<GoogleQuotaSnapshot> {
-  const endpoint = new URL(googleAccountEndpoint(account, baseURL));
+  const endpoint = new URL(googleAccountEndpoint(account, baseURL, { allowLoopbackHttp: options.allowLoopbackHttp }));
   endpoint.pathname = '/v1internal:retrieveUserQuotaSummary';
   endpoint.search = '';
   const current = await refreshGoogleAccount(account);
@@ -771,8 +794,9 @@ export async function fetchGoogleQuota(
 export async function fetchGoogleModels(
   account: GoogleAccount,
   baseURL?: string,
+  options?: GoogleEndpointOptions,
 ): Promise<{ id: string; displayName: string }[]> {
-  const endpoint = new URL(googleAccountEndpoint(account, baseURL));
+  const endpoint = new URL(googleAccountEndpoint(account, baseURL, options));
   endpoint.pathname = '/v1internal:fetchAvailableModels';
   endpoint.search = '';
   const current = await refreshGoogleAccount(account);
@@ -847,9 +871,7 @@ export async function acquireGoogleAccount(
     const stick = identityKey ? sticky.get(identityKey) : undefined;
     const stickyExpiredByCount = stickyLimit !== undefined && stick !== undefined && stick.count >= stickyLimit;
     const stickyCandidate =
-      stick && !stickyExpiredByCount
-        ? candidates.find((account) => poolKey(account) === stick.accountKey)
-        : undefined;
+      stick && !stickyExpiredByCount ? candidates.find((account) => poolKey(account) === stick.accountKey) : undefined;
     const eligibleSticky =
       stickyCandidate && stateFor(stickyCandidate).consecutiveFailures === 0 && !stateFor(stickyCandidate).authState
         ? stickyCandidate

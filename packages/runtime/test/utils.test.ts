@@ -786,14 +786,14 @@ describe('resolveUndeclaredToolAlias & live Antigravity OpenCode schema normaliz
     const shellInput = {
       command: 'Get-ChildItem',
       description: 'List files',
-      workdir: "C:\\Users\\Vitech\\it's dir",
+      workdir: "C:\\Users\\example\\it's dir",
       timeout: 120000,
     };
     const shellSnap = structuredClone(shellInput);
     const expectedCmd =
       process.platform === 'win32'
-        ? "Set-Location -LiteralPath 'C:\\Users\\Vitech\\it''s dir' -ErrorAction Stop; Get-ChildItem"
-        : "cd 'C:\\Users\\Vitech\\it'\\''s dir' && Get-ChildItem";
+        ? "Set-Location -LiteralPath 'C:\\Users\\example\\it''s dir' -ErrorAction Stop; Get-ChildItem"
+        : "cd 'C:\\Users\\example\\it'\\''s dir' && Get-ChildItem";
     const shellOut = normalizeToolArgs('run_command', shellInput, schemas);
     expect(shellOut).toEqual({
       CommandLine: expectedCmd,
@@ -897,5 +897,179 @@ describe('resolveUndeclaredToolAlias & live Antigravity OpenCode schema normaliz
     );
     expect(editOut).toEqual({ Path: '/a/b.ts', Target: 'old', Replacement: 'new' });
     expect(normalizeToolArgs('edit_file', editOut, schemas)).toEqual(editOut);
+  });
+
+  it('resolves ask_question aliases (D3) and normalizes OpenCode/flat/stringified/boolean arg shapes (D2, D4, D5)', () => {
+    const askSchema: Record<string, unknown> = {
+      type: 'object',
+      properties: {
+        questions: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              question: { type: 'string' },
+              options: { type: 'array', items: { type: 'string' } },
+              is_multi_select: { type: 'boolean' },
+            },
+            required: ['question', 'options'],
+          },
+        },
+      },
+      required: ['questions'],
+    };
+    const schemas = new Map<string, Record<string, unknown>>([['ask_question', askSchema]]);
+
+    // D3: All non-canonical tool aliases resolve case-insensitively to ask_question
+    for (const alias of [
+      'question',
+      'AskUserQuestion',
+      'ask_user_question',
+      'askQuestion',
+      'ask-question',
+      'request_user_input',
+      'prompt_user',
+    ]) {
+      expect(resolveUndeclaredToolAlias(alias, schemas)).toBe('ask_question');
+    }
+
+    // D2 + D5: OpenCode object options [{label, description}], header, multiple/multiSelect, text/choices, stringified boolean
+    const openCodeInput = {
+      questions: [
+        {
+          header: 'Cache',
+          text: 'Which cache strategy?',
+          choices: [
+            { label: 'Redis', description: 'Shared cluster' },
+            { label: 'LRU' },
+          ],
+          multiple: 'true',
+        },
+        {
+          prompt: 'Deploy target?',
+          options: ['npm', 'github'],
+          multiSelect: 'false',
+        },
+      ],
+    };
+    const openCodeSnap = structuredClone(openCodeInput);
+    expect(normalizeToolArgs('ask_question', openCodeInput, schemas)).toEqual({
+      questions: [
+        {
+          question: 'Which cache strategy?',
+          options: ['Redis — Shared cluster', 'LRU'],
+          is_multi_select: true,
+        },
+        {
+          question: 'Deploy target?',
+          options: ['npm', 'github'],
+          is_multi_select: false,
+        },
+      ],
+    });
+    expect(openCodeInput).toEqual(openCodeSnap);
+
+    // D4: Flat { question, options, is_multi_select } wrapped into questions: [...]
+    expect(
+      normalizeToolArgs(
+        'ask_question',
+        { question: 'Which cache, Redis or LRU?', options: ['Redis', 'LRU'], is_multi_select: 'true' },
+        schemas,
+      ),
+    ).toEqual({
+      questions: [{ question: 'Which cache, Redis or LRU?', options: ['Redis', 'LRU'], is_multi_select: true }],
+    });
+
+    // JSON-array string questions & single-object questions
+    expect(
+      normalizeToolArgs(
+        'ask_question',
+        { questions: JSON.stringify([{ prompt: 'Pick one', choices: ['A', 'B'] }]) },
+        schemas,
+      ),
+    ).toEqual({
+      questions: [{ question: 'Pick one', options: ['A', 'B'] }],
+    });
+    expect(
+      normalizeToolArgs('ask_question', { questions: { question: 'Single', options: ['Yes', 'No'] } }, schemas),
+    ).toEqual({
+      questions: [{ question: 'Single', options: ['Yes', 'No'] }],
+    });
+  });
+
+  it('BUG-7: recursively coerces nested schema scalars without mutating input and maps PascalCase ToolSummary on run_command', () => {
+    const schemas = new Map<string, unknown>([
+      [
+        'write_file',
+        {
+          type: 'OBJECT',
+          properties: {
+            Path: { type: 'STRING' },
+            Content: { type: 'STRING' },
+            Overwrite: { type: 'BOOLEAN' },
+            ArtifactMetadata: {
+              type: 'OBJECT',
+              properties: {
+                Summary: { type: 'STRING' },
+                UserFacing: { type: 'BOOLEAN' },
+                RequestFeedback: { type: 'BOOLEAN' },
+              },
+            },
+          },
+          required: ['Path', 'Content'],
+        },
+      ],
+      [
+        'read_board',
+        {
+          type: 'OBJECT',
+          properties: {
+            seqs: { type: 'ARRAY', items: { type: 'INTEGER' } },
+            since: { type: 'INTEGER' },
+          },
+        },
+      ],
+      [
+        'run_command',
+        {
+          type: 'OBJECT',
+          properties: {
+            CommandLine: { type: 'STRING' },
+            WaitMsBeforeAsync: { type: 'INTEGER' },
+            toolSummary: { type: 'STRING' },
+          },
+          required: ['CommandLine', 'WaitMsBeforeAsync', 'toolSummary'],
+        },
+      ],
+    ]);
+
+    const wfInput = {
+      Path: '/brain/plan.md',
+      Content: '# Plan',
+      Overwrite: 'true',
+      ArtifactMetadata: { Summary: 'Plan', UserFacing: 'true', RequestFeedback: 'false' },
+    };
+    const wfSnap = structuredClone(wfInput);
+    const wfOut = normalizeToolArgs('write_file', wfInput, schemas);
+    expect(wfOut).toEqual({
+      Path: '/brain/plan.md',
+      Content: '# Plan',
+      Overwrite: true,
+      ArtifactMetadata: { Summary: 'Plan', UserFacing: true, RequestFeedback: false },
+    });
+    expect(wfInput).toEqual(wfSnap);
+
+    const boardInput = { seqs: ['1', '12', '42'], since: '10' };
+    const boardSnap = structuredClone(boardInput);
+    expect(normalizeToolArgs('read_board', boardInput, schemas)).toEqual({ seqs: [1, 12, 42], since: 10 });
+    expect(boardInput).toEqual(boardSnap);
+
+    const rcOut = normalizeToolArgs(
+      'run_command',
+      { CommandLine: 'ls', WaitMsBeforeAsync: '5000', ToolSummary: 'List files' },
+      schemas,
+    );
+    expect(rcOut).toEqual({ CommandLine: 'ls', WaitMsBeforeAsync: 5000, toolSummary: 'List files' });
+    expect('ToolSummary' in rcOut).toBe(false);
   });
 });

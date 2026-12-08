@@ -731,3 +731,173 @@ describe('compaction across real proxy transports', () => {
     expect(fallback.thinkingBudget).toBe(16000);
   });
 });
+
+describe('deriveEffectiveReasoningEfforts', () => {
+  it('returns empty array when model is disabled, supportsThinking is false, or no-think prefixed', () => {
+    const derive = (requestOptions as { deriveEffectiveReasoningEfforts?: (m: CustomModel) => string[] })
+      .deriveEffectiveReasoningEfforts;
+    expect(derive).toBeTypeOf('function');
+    expect(derive!(model({ enabled: false }))).toEqual([]);
+    expect(derive!(model({ supportsThinking: false }))).toEqual([]);
+    expect(derive!(model({ provider: 'anthropic', externalModelName: 'no-think/claude-sonnet-4-6' }))).toEqual([]);
+    expect(derive!(model({ name: 'models/nothink/gpt-5', externalModelName: 'gpt-5' }))).toEqual([]);
+  });
+
+  it('derives deduplicated efforts directly from wire behavior for Anthropic, Google, OpenAI, OpenRouter, and preserves out-of-band saved effort', () => {
+    const derive = (requestOptions as { deriveEffectiveReasoningEfforts?: (m: CustomModel) => string[] })
+      .deriveEffectiveReasoningEfforts!;
+
+    // Explicit declared list wins (normalized + retains saved effort if outside list)
+    expect(
+      derive(
+        model({
+          reasoningEffort: 'ultra',
+          supportedReasoningEfforts: ['low', 'extra_high' as string, 'low'],
+        }),
+      ),
+    ).toEqual(['low', 'xhigh', 'ultra']);
+
+    // Adaptive Anthropic collapses minimal->low and xhigh->max
+    expect(
+      derive(
+        model({
+          provider: 'anthropic',
+          apiFormat: 'anthropic',
+          externalModelName: 'claude-sonnet-4-6',
+          reasoningEffort: undefined,
+        }),
+      ),
+    ).toEqual(['none', 'low', 'medium', 'high', 'max']);
+
+    // Non-adaptive Anthropic deduplicates against actual wire RUNTIME_EFFORT_BUDGETS (minimal=low=1024 -> drops minimal), retaining out-of-band saved minimal
+    expect(
+      derive(
+        model({
+          provider: 'anthropic',
+          apiFormat: 'anthropic',
+          externalModelName: 'claude-opus-4-5',
+          reasoningEffort: undefined,
+        }),
+      ),
+    ).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+    expect(
+      derive(
+        model({
+          provider: 'anthropic',
+          apiFormat: 'anthropic',
+          externalModelName: 'claude-opus-4-5',
+          reasoningEffort: 'minimal',
+        }),
+      ),
+    ).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max', 'minimal']);
+
+    // Google Gemini 3 / 3.1 / 4 / 2.5 / gateway
+    expect(
+      derive(
+        model({
+          provider: 'google',
+          apiFormat: 'google',
+          externalModelName: 'gemini-3-pro-preview',
+          reasoningEffort: undefined,
+        }),
+      ),
+    ).toEqual(['low', 'high']);
+    expect(
+      derive(
+        model({
+          provider: 'google',
+          apiFormat: 'google',
+          externalModelName: 'gemini-3-flash-preview',
+          reasoningEffort: undefined,
+        }),
+      ),
+    ).toEqual(['minimal', 'low', 'medium', 'high']);
+    expect(
+      derive(
+        model({
+          provider: 'google',
+          apiFormat: 'google',
+          externalModelName: 'gemini-3.1-pro-preview',
+          reasoningEffort: undefined,
+        }),
+      ),
+    ).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(
+      derive(
+        model({
+          provider: 'google',
+          apiFormat: 'google',
+          externalModelName: 'gemini-4-pro',
+          reasoningEffort: undefined,
+        }),
+      ),
+    ).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+    expect(
+      derive(
+        model({
+          provider: 'google',
+          apiFormat: 'google',
+          externalModelName: 'gemini-2.5-pro',
+          reasoningEffort: undefined,
+        }),
+      ),
+    ).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+    expect(
+      derive(
+        model({
+          provider: 'google',
+          apiFormat: 'google',
+          gateway: true,
+          externalModelName: 'alias-one',
+          reasoningEffort: undefined,
+        }),
+      ),
+    ).toEqual(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']);
+
+    // Official OpenAI drops max, OpenRouter and custom non-OpenAI gateway preserve max
+    expect(
+      derive(
+        model({
+          provider: 'openai',
+          apiFormat: 'openai',
+          externalModelName: 'gpt-5',
+          reasoningEffort: undefined,
+        }),
+      ),
+    ).toEqual(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']);
+    expect(
+      derive(
+        model({
+          provider: 'openrouter',
+          apiFormat: 'openai',
+          apiUrl: 'https://openrouter.ai/api/v1/chat/completions',
+          externalModelName: 'deepseek/deepseek-r1',
+          reasoningEffort: undefined,
+        }),
+      ),
+    ).toEqual(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+    expect(
+      derive(
+        model({
+          provider: 'custom',
+          apiFormat: 'openai',
+          apiUrl: 'http://127.0.0.1:20130/v1/chat/completions',
+          externalModelName: 'o2a/deepseek-v4.1-flash-free',
+          reasoningEffort: undefined,
+        }),
+      ),
+    ).toEqual(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+
+    // Out-of-band saved reasoningEffort/defaultReasoningEffort is retained on derived list
+    expect(
+      derive(
+        model({
+          provider: 'google',
+          apiFormat: 'google',
+          externalModelName: 'gemini-3-pro-preview',
+          reasoningEffort: 'medium',
+        }),
+      ),
+    ).toEqual(['low', 'high', 'medium']);
+  });
+});

@@ -106,8 +106,12 @@ export function parseProviderModelDetails(provider: string, payload: unknown): P
       ? model.providers.filter((item: unknown) => object(item).status === 'live')
       : undefined;
     if (provider === 'huggingface' && live && live.length === 0) continue;
-    const rawId = provider === 'dashscope' ? model.model :
-      provider === 'workers-ai' && Array.isArray(object(payload).result) ? model.name : (model.id ?? model.name);
+    const rawId =
+      provider === 'dashscope'
+        ? model.model
+        : provider === 'workers-ai' && Array.isArray(object(payload).result)
+          ? model.name
+          : (model.id ?? model.name);
     if (typeof rawId !== 'string' || !rawId.trim() || /[\r\n\0]/.test(rawId)) continue;
     const id = provider === 'google' ? rawId.replace(/^models\//, '') : rawId;
     const result: ProviderModelDetails = { id };
@@ -143,7 +147,8 @@ export function parseProviderModelDetails(provider: string, payload: unknown): P
     else if (typeof model.capabilities?.function_calling === 'boolean')
       result.supportsTools = model.capabilities.function_calling;
     else if (Array.isArray(model.features)) result.supportsTools = model.features.includes('function-calling');
-    else if (Array.isArray(model.supported_parameters)) result.supportsTools = model.supported_parameters.includes('tools');
+    else if (Array.isArray(model.supported_parameters))
+      result.supportsTools = model.supported_parameters.includes('tools');
     if (provider === 'huggingface' && live?.length) {
       // Automatic routing may choose any live provider. Unknown limits stay unknown.
       const limits = live.map((item: unknown) => positiveInteger(object(item).context_length));
@@ -197,9 +202,15 @@ export async function fetchProviderModels(provider: string, apiKey?: string, for
   if (!definition) return { models: [], fetchedAt: Date.now(), error: 'Unknown provider' };
   const baseUrl = process.env[definition.baseUrlEnv] || definition.baseUrl;
   if (provider === 'workers-ai') {
-    try { workersAIBaseUrl(baseUrl); }
-    catch {
-      return { models: [], fetchedAt: Date.now(), error: 'Set WORKERS_AI_BASE_URL with your actual account ID: https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/v1' };
+    try {
+      workersAIBaseUrl(baseUrl);
+    } catch {
+      return {
+        models: [],
+        fetchedAt: Date.now(),
+        error:
+          'Set WORKERS_AI_BASE_URL with your actual account ID: https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/v1',
+      };
     }
   }
   const key = apiKey || getProviderApiKey(definition);
@@ -239,7 +250,9 @@ export async function fetchProviderModels(provider: string, apiKey?: string, for
       const payload = await readModelList(response);
       const count = modelItems(payload).length;
       if (provider === 'workers-ai' && count > 0) {
-        const signature = createHash('sha256').update(JSON.stringify(modelItems(payload))).digest('hex');
+        const signature = createHash('sha256')
+          .update(JSON.stringify(modelItems(payload)))
+          .digest('hex');
         if (pages.has(signature)) throw new Error('Provider returned a repeated model page');
         pages.add(signature);
       }
@@ -253,8 +266,10 @@ export async function fetchProviderModels(provider: string, apiKey?: string, for
         const knownTotal = Number.isSafeInteger(total) && total >= 0;
         const totalPages = positiveInteger(pagination.total_pages);
         if (knownTotal && total > MAX_MODEL_ENTRIES) throw new Error('Provider model list has too many entries');
-        if (pagination.page !== undefined && pagination.page !== page) throw new Error('Provider returned an unexpected page');
-        if (count === 0 && (knownTotal && seen < total || totalPages && page < totalPages)) throw new Error('Provider returned an incomplete model list');
+        if (pagination.page !== undefined && pagination.page !== page)
+          throw new Error('Provider returned an unexpected page');
+        if (count === 0 && ((knownTotal && seen < total) || (totalPages && page < totalPages)))
+          throw new Error('Provider returned an incomplete model list');
         if (knownTotal ? seen >= total : totalPages ? page >= totalPages : count < 100) break;
         url.searchParams.set('page', String(page + 1));
       } else if (provider === 'dashscope') {

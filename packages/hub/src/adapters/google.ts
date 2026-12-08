@@ -145,12 +145,30 @@ function extractGoogleUsage(raw: Record<string, any> | null | undefined): Stream
   if (!raw || typeof raw !== 'object') return undefined;
   const usage: StreamUsage = {};
   let hasAny = false;
-  if (typeof raw.promptTokenCount === 'number') { usage.inputTokens = raw.promptTokenCount; hasAny = true; }
-  if (typeof raw.candidatesTokenCount === 'number') { usage.outputTokens = raw.candidatesTokenCount; hasAny = true; }
-  if (typeof raw.cachedContentTokenCount === 'number') { usage.cachedTokens = raw.cachedContentTokenCount; hasAny = true; }
-  if (typeof raw.thoughtsTokenCount === 'number') { usage.thoughtTokens = raw.thoughtsTokenCount; hasAny = true; }
-  if (typeof raw.toolUsePromptTokenCount === 'number') { usage.toolUseTokens = raw.toolUsePromptTokenCount; hasAny = true; }
-  if (typeof raw.totalTokenCount === 'number') { usage.totalTokens = raw.totalTokenCount; hasAny = true; }
+  if (typeof raw.promptTokenCount === 'number') {
+    usage.inputTokens = raw.promptTokenCount;
+    hasAny = true;
+  }
+  if (typeof raw.candidatesTokenCount === 'number') {
+    usage.outputTokens = raw.candidatesTokenCount;
+    hasAny = true;
+  }
+  if (typeof raw.cachedContentTokenCount === 'number') {
+    usage.cachedTokens = raw.cachedContentTokenCount;
+    hasAny = true;
+  }
+  if (typeof raw.thoughtsTokenCount === 'number') {
+    usage.thoughtTokens = raw.thoughtsTokenCount;
+    hasAny = true;
+  }
+  if (typeof raw.toolUsePromptTokenCount === 'number') {
+    usage.toolUseTokens = raw.toolUsePromptTokenCount;
+    hasAny = true;
+  }
+  if (typeof raw.totalTokenCount === 'number') {
+    usage.totalTokens = raw.totalTokenCount;
+    hasAny = true;
+  }
   return hasAny ? usage : undefined;
 }
 
@@ -202,17 +220,18 @@ export class GoogleAdapter implements ModelAdapter {
     let lastUsage: StreamUsage | undefined;
     let lastFinishReason: string | undefined;
 
-    const handleLine = function* (
-      adapter: GoogleAdapter,
-      rawLine: string,
-    ): Generator<StreamChunk> {
+    const handleLine = function* (adapter: GoogleAdapter, rawLine: string): Generator<StreamChunk> {
       const trimmed = rawLine.trim();
       const match = /^data:\s*(.*)$/.exec(trimmed);
       if (!match) return;
       const data = match[1].trim();
       if (!data || data === '[DONE]') return;
       let chunk: any;
-      try { chunk = JSON.parse(data); } catch { return; }
+      try {
+        chunk = JSON.parse(data);
+      } catch {
+        return;
+      }
       const usage = extractGoogleUsage(chunk.usageMetadata);
       if (usage) lastUsage = usage;
       const candidate = chunk.candidates?.[0];
@@ -225,10 +244,12 @@ export class GoogleAdapter implements ModelAdapter {
           yield { type: 'text', content: part.text };
         }
         if (part.functionCall) {
-          const args = typeof part.functionCall.args === 'string'
-            ? adapter.parseToolArgs(part.functionCall.args)
-            : (part.functionCall.args || {});
-          const id = typeof part.functionCall.id === 'string' && part.functionCall.id ? part.functionCall.id : undefined;
+          const args =
+            typeof part.functionCall.args === 'string'
+              ? adapter.parseToolArgs(part.functionCall.args)
+              : part.functionCall.args || {};
+          const id =
+            typeof part.functionCall.id === 'string' && part.functionCall.id ? part.functionCall.id : undefined;
           yield { type: 'tool-call', ...(id ? { id } : {}), name: part.functionCall.name, args };
         }
       }
@@ -279,13 +300,18 @@ export class GoogleAdapter implements ModelAdapter {
       (body as any).system_instruction = { parts: [{ text: system }] };
     }
     if (tools && Object.keys(tools).length > 0) {
-      (body as any).tools = [{
-        functionDeclarations: Object.entries(tools).map(([name, tool]: [string, any]) => ({
-          name,
-          description: tool.description || '',
-          parameters: tool.parameters || { type: 'object', properties: {} },
-        })),
-      }];
+      (body as any).tools = [
+        {
+          functionDeclarations: Object.entries(tools).map(([name, tool]: [string, any]) => ({
+            name,
+            description: tool.description || '',
+            parameters: tool.parameters || { type: 'object', properties: {} },
+          })),
+        },
+      ];
+      if (isRecord(config?.toolConfig)) {
+        (body as any).toolConfig = config.toolConfig;
+      }
     }
     const gc = body.generationConfig as any;
     if (config?.maxTokens) gc.maxOutputTokens = config.maxTokens;
@@ -310,7 +336,9 @@ export class GoogleAdapter implements ModelAdapter {
         const name = callNameMap.get(m.tool_call_id || '') || 'unknown';
         result.push({
           role: 'function',
-          parts: [{ functionResponse: { name, response: { content: typeof m.content === 'string' ? m.content : '' } } }],
+          parts: [
+            { functionResponse: { name, response: { content: typeof m.content === 'string' ? m.content : '' } } },
+          ],
         });
         continue;
       }
@@ -354,7 +382,12 @@ export class GoogleAdapter implements ModelAdapter {
               ...(partSig ? { thoughtSignature: partSig } : {}),
             });
             if (partSig) sigAttached = true;
-          } else if (rawPart.type === 'image_url' && isRecord(rawPart.image_url) && typeof rawPart.image_url.url === 'string' && rawPart.image_url.url) {
+          } else if (
+            rawPart.type === 'image_url' &&
+            isRecord(rawPart.image_url) &&
+            typeof rawPart.image_url.url === 'string' &&
+            rawPart.image_url.url
+          ) {
             const url = rawPart.image_url.url;
             const m2 = /^data:([^;]+);base64,(.+)$/.exec(url);
             if (m2) {
@@ -402,7 +435,12 @@ export class GoogleAdapter implements ModelAdapter {
     return result;
   }
 
-  private async fetchResponse(url: string, body: Record<string, unknown>, headers: Record<string, string>, signal?: AbortSignal): Promise<Response> {
+  private async fetchResponse(
+    url: string,
+    body: Record<string, unknown>,
+    headers: Record<string, string>,
+    signal?: AbortSignal,
+  ): Promise<Response> {
     const response = await poolFetch(url, {
       method: 'POST',
       headers,

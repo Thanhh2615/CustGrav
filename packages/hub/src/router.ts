@@ -26,10 +26,7 @@ export interface ResolvedWebhookTarget {
 
 export interface PostWebhookOptions extends WebhookValidationOptions {
   timeoutMs?: number;
-  requestImpl?: (
-    options: https.RequestOptions,
-    callback: (res: http.IncomingMessage) => void,
-  ) => http.ClientRequest;
+  requestImpl?: (options: https.RequestOptions, callback: (res: http.IncomingMessage) => void) => http.ClientRequest;
 }
 
 const NON_EMPTY_TERMINAL_FINISH_REASONS = new Set([
@@ -45,13 +42,12 @@ const NON_EMPTY_TERMINAL_FINISH_REASONS = new Set([
 
 function isValidTerminalWithoutContent(doneChunk?: StreamChunk): boolean {
   return Boolean(
-    doneChunk?.finishReason &&
-      NON_EMPTY_TERMINAL_FINISH_REASONS.has(doneChunk.finishReason.toUpperCase()),
+    doneChunk?.finishReason && NON_EMPTY_TERMINAL_FINISH_REASONS.has(doneChunk.finishReason.toUpperCase()),
   );
 }
 
 function isBlockedIPv4Octets(a: number, b: number, c: number, d: number): boolean {
-  if ([a, b, c, d].some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  if ([a, b, c, d].some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
   if (a === 0) return true; // 0.0.0.0/8 unspecified
   if (a === 10) return true; // 10.0.0.0/8 RFC1918
   if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
@@ -72,8 +68,11 @@ function parseIPv6Words(raw: string): number[] | null {
   let addr = raw.toLowerCase();
   const lastColon = addr.lastIndexOf(':');
   if (lastColon >= 0 && addr.slice(lastColon + 1).includes('.')) {
-    const v4Parts = addr.slice(lastColon + 1).split('.').map(Number);
-    if (v4Parts.length !== 4 || v4Parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    const v4Parts = addr
+      .slice(lastColon + 1)
+      .split('.')
+      .map(Number);
+    if (v4Parts.length !== 4 || v4Parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
     const hi = ((v4Parts[0] << 8) | v4Parts[1]).toString(16);
     const lo = ((v4Parts[2] << 8) | v4Parts[3]).toString(16);
     addr = `${addr.slice(0, lastColon)}:${hi}:${lo}`;
@@ -109,15 +108,15 @@ function isBlockedIPAddress(address: string): boolean {
   if (version === 6) {
     const words = parseIPv6Words(ip);
     if (!words) return true;
-    const allZero = words.every(w => w === 0);
+    const allZero = words.every((w) => w === 0);
     if (allZero) return true; // ::
-    if (words.slice(0, 7).every(w => w === 0) && words[7] === 1) return true; // ::1
+    if (words.slice(0, 7).every((w) => w === 0) && words[7] === 1) return true; // ::1
     // IPv4-mapped (::ffff:0:0/96) or IPv4-compatible (::/96)
-    if (words.slice(0, 5).every(w => w === 0) && (words[5] === 0xffff || words[5] === 0)) {
+    if (words.slice(0, 5).every((w) => w === 0) && (words[5] === 0xffff || words[5] === 0)) {
       return isBlockedIPv4Octets(words[6] >> 8, words[6] & 0xff, words[7] >> 8, words[7] & 0xff);
     }
     // NAT64 well-known prefix 64:ff9b::/96
-    if (words[0] === 0x0064 && words[1] === 0xff9b && words.slice(2, 6).every(w => w === 0)) {
+    if (words[0] === 0x0064 && words[1] === 0xff9b && words.slice(2, 6).every((w) => w === 0)) {
       return isBlockedIPv4Octets(words[6] >> 8, words[6] & 0xff, words[7] >> 8, words[7] & 0xff);
     }
     // 6to4 prefix 2002::/16
@@ -150,7 +149,7 @@ export async function resolveValidatedWebhook(
   }
   const allowlist = (process.env.AG_GATEWAY_WEBHOOK_ALLOWLIST || '')
     .split(',')
-    .map(s => s.trim().toLowerCase())
+    .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
   const hostLower = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   const isAllowlistedHost = allowlist.includes(hostLower);
@@ -212,13 +211,13 @@ export async function postValidatedWebhook(
     }, timeoutMs);
     timer.unref?.();
     resolveValidatedWebhook(rawUrl, options).then(
-      value => {
+      (value) => {
         if (done) return;
         done = true;
         clearTimeout(timer);
         resolve(value);
       },
-      err => {
+      (err) => {
         if (done) return;
         done = true;
         clearTimeout(timer);
@@ -266,7 +265,7 @@ export async function postValidatedWebhook(
       if (totalTimer) clearTimeout(totalTimer);
       fn();
     };
-    const req = doRequest(requestOptions, res => {
+    const req = doRequest(requestOptions, (res) => {
       activeRes = res;
       const status = res.statusCode ?? 0;
       res.resume();
@@ -276,7 +275,7 @@ export async function postValidatedWebhook(
         return;
       }
       res.on('end', () => finish(() => resolve({ ok: status >= 200 && status < 300, status })));
-      res.on('error', err => finish(() => reject(err)));
+      res.on('error', (err) => finish(() => reject(err)));
     });
     const abortOnTimeout = () => {
       const timeoutErr = new Error('Webhook request timed out');
@@ -287,7 +286,7 @@ export async function postValidatedWebhook(
     totalTimer = setTimeout(abortOnTimeout, remainingMs);
     totalTimer.unref?.();
     req.setTimeout(remainingMs, abortOnTimeout);
-    req.on('error', err => finish(() => reject(err)));
+    req.on('error', (err) => finish(() => reject(err)));
     req.write(payload);
     req.end();
   });
@@ -296,7 +295,14 @@ export async function postValidatedWebhook(
 function fireFailoverWebhook(provider: string, model: string, error: string, status: string): void {
   const url = config.failoverWebhookUrl;
   if (!url) return;
-  const body = JSON.stringify({ event: 'failover', provider, model, error, status, timestamp: new Date().toISOString() });
+  const body = JSON.stringify({
+    event: 'failover',
+    provider,
+    model,
+    error,
+    status,
+    timestamp: new Date().toISOString(),
+  });
   void postValidatedWebhook(url, body).catch(() => {});
 }
 
@@ -345,11 +351,31 @@ export function classifyRateLimitScope(
 export type ProviderErrorClass = 'retry' | 'failover';
 
 // Matched first: these are always worth backing off and retrying.
-const RETRYABLE_PATTERNS = [/429/, /rate_limit/i, /413/, /Request too large/i, /API error 5\d\d/, /timeout/i, /timed out/i, /fetch failed/i, /ECONN/i, /socket hang up/i, /Too Many Requests/];
+const RETRYABLE_PATTERNS = [
+  /429/,
+  /rate_limit/i,
+  /413/,
+  /Request too large/i,
+  /API error 5\d\d/,
+  /timeout/i,
+  /timed out/i,
+  /fetch failed/i,
+  /ECONN/i,
+  /socket hang up/i,
+  /Too Many Requests/,
+];
 
 // Only reached when nothing retryable matched: the same request can never
 // succeed, so fail over immediately instead of burning latency/quota/money.
-const DETERMINISTIC_PATTERNS = [/API error 400/, /API error 401/, /API error 403/, /API error 404/, /API error 410/, /which this proxy does not support/, /FreeUsageLimitError/];
+const DETERMINISTIC_PATTERNS = [
+  /API error 400/,
+  /API error 401/,
+  /API error 403/,
+  /API error 404/,
+  /API error 410/,
+  /which this proxy does not support/,
+  /FreeUsageLimitError/,
+];
 
 /**
  * Classify a provider failure as retryable (429/5xx/network — back off and
@@ -407,226 +433,59 @@ export class Router {
     const timeoutId = setTimeout(() => timeoutController.abort(), timeoutMs);
 
     // Combine with client abort signal
-    const combinedSignal = signal
-      ? AbortSignal.any([signal, timeoutController.signal])
-      : timeoutController.signal;
+    const combinedSignal = signal ? AbortSignal.any([signal, timeoutController.signal]) : timeoutController.signal;
 
     try {
-    // Determine candidate providers based on routing mode
-    let candidates: ProviderId[];
-    const routingMode = this.modelResolver.routingMode;
+      // Determine candidate providers based on routing mode
+      let candidates: ProviderId[];
+      const routingMode = this.modelResolver.routingMode;
 
-    if (routingMode === 'per-model-per-provider') {
-      const modelProviders = this.modelResolver.getProvidersForModel(model);
-      if (modelProviders && modelProviders.length > 0) {
-        candidates = [modelProviders[0] as ProviderId];
-      } else {
-        // No per-model config — use default provider if available,
-        // otherwise fall through to the full priority chain
-        if (this.modelResolver.defaultProvider) {
-          candidates = [this.modelResolver.defaultProvider];
+      if (routingMode === 'per-model-per-provider') {
+        const modelProviders = this.modelResolver.getProvidersForModel(model);
+        if (modelProviders && modelProviders.length > 0) {
+          candidates = [modelProviders[0] as ProviderId];
         } else {
-          candidates = providerIds;
-        }
-      }
-    } else {
-      candidates = providerIds;
-    }
-
-    if (candidates.length === 0) {
-      logger.warn(`[router] No providers available for model: ${model}`);
-      yield { type: 'error', content: `No providers available for model: ${model}`, provider: '', resolvedModel: model };
-      return;
-    }
-
-    logger.info(`[router] Mode: ${routingMode} | Candidates: ${candidates.join(' → ')} → ${model}`);
-
-    // First pass: try the explicit/configured provider list.
-    // When multiple providers are candidates, cap per-provider retries low (2) so we
-    // don't burn 11 attempts × 50s backoff on a single broken provider when a
-    // working one is next in line.
-    const perProviderRetries = candidates.length > 1
-      ? Math.min(2, this.options.retries)
-      : this.options.retries;
-    const tried = new Set<string>();
-    let lastError: string | null = null;
-    for (const providerId of candidates) {
-      tried.add(providerId);
-      const adapter = this.adapters.get(providerId);
-      if (!adapter) {
-        logger.debug(`[router] Skipping disabled provider: ${providerId}`);
-        continue;
-      }
-
-      // Model fallback: try fallback models for this provider before moving to next
-      const fallbackModels = this.modelResolver.getFallbackModels(model, providerId);
-      let providerFullyFailed = false;
-
-      for (let modelIdx = 0; modelIdx < fallbackModels.length; modelIdx++) {
-        const candidateModel = fallbackModels[modelIdx];
-        let resolvedModel = candidateModel;
-
-        // Only run the complex resolution when using the primary (first) model.
-        // Fallback models are already provider-specific strings from the config.
-        if (modelIdx === 0) {
-          const primaryResolved = this.modelResolver.resolve(model, providerId);
-          if (primaryResolved && primaryResolved !== model) {
-            resolvedModel = primaryResolved;
+          // No per-model config — use default provider if available,
+          // otherwise fall through to the full priority chain
+          if (this.modelResolver.defaultProvider) {
+            candidates = [this.modelResolver.defaultProvider];
           } else {
-            const providerMap = this.modelResolver.getProviderMap();
-            const short = model.replace(/^models\//, '');
-            const explicitMapping = providerMap[model]?.[providerId]
-              || providerMap[short]?.[providerId];
-            if (explicitMapping) {
-              resolvedModel = Array.isArray(explicitMapping) ? explicitMapping[0] : explicitMapping;
-            } else {
-              let parentKey: string | null = null;
-              for (const key of Object.keys(providerMap)) {
-                if (key === 'default' || key === short) continue;
-                if (short.startsWith(key + '-') || key.startsWith(short + '-')) {
-                  parentKey = key;
-                  break;
-                }
-              }
-              const parentMapping = parentKey ? providerMap[parentKey]?.[providerId] : undefined;
-              if (parentMapping) {
-                resolvedModel = Array.isArray(parentMapping) ? parentMapping[0] : parentMapping;
-              } else {
-                const providerDefault = this.modelResolver.getDefaultModel(providerId);
-                if (providerDefault) {
-                  resolvedModel = providerDefault;
-                } else if (this.modelResolver.defaultModel) {
-                  resolvedModel = this.modelResolver.defaultModel;
-                }
-              }
-            }
+            candidates = providerIds;
           }
         }
-
-        const isFallbackModel = modelIdx > 0;
-        if (isFallbackModel) {
-          logger.info(`[router] ${providerId} trying fallback model ${modelIdx + 1}/${fallbackModels.length}: ${resolvedModel}`);
-        } else {
-          logger.info(`[router] Trying ${providerId} → ${resolvedModel} (from ${model})`);
-        }
-
-        let hasStreamedData = false;
-
-        for (let attempt = 0; attempt <= perProviderRetries; attempt++) {
-          yield { type: 'attempt', provider: providerId, resolvedModel, attempt: attempt + 1, status: attempt === 0 ? 'trying' : 'retrying', ...(isFallbackModel ? { modelFallback: true } : {}) };
-          try {
-            const content = JSON.stringify(messages);
-            const blocked = checkBlocked(providerId, resolvedModel, content);
-            if (blocked.blocked) {
-              if (classifyBlockScope(providerId, resolvedModel, content) === 'global') {
-                throw Object.assign(new Error(blocked.reason), { status: 403 });
-              }
-              const reason = blocked.reason || 'Provider blocked';
-              logger.warn(`[router] ${providerId} blocked by provider policy — failing over: ${reason}`);
-              fireFailoverWebhook(providerId, resolvedModel, reason, 'failover');
-              yield { type: 'attempt', provider: providerId, resolvedModel, attempt: attempt + 1, status: 'failover', ...(isFallbackModel ? { modelFallback: true } : {}) };
-              lastError = reason;
-              providerFullyFailed = true;
-              break;
-            }
-            const rateScope = classifyRateLimitScope(providerId);
-            if (rateScope === 'global') throw Object.assign(new Error('Gateway rate limit exceeded'), { status: 429 });
-            if (rateScope === 'provider') {
-              const reason = 'Gateway provider rate limit exceeded';
-              logger.warn(`[router] ${providerId} ${reason} — failing over`);
-              fireFailoverWebhook(providerId, resolvedModel, reason, 'failover');
-              yield { type: 'attempt', provider: providerId, resolvedModel, attempt: attempt + 1, status: 'failover', ...(isFallbackModel ? { modelFallback: true } : {}) };
-              lastError = reason;
-              providerFullyFailed = true;
-              break;
-            }
-            recordRequest(providerId);
-              const gen = adapter.stream(resolvedModel, messages, tools, config, combinedSignal, system);
-            let pendingDone: StreamChunk | undefined;
-            for await (const chunk of gen) {
-              if (chunk.type === 'error') throw new Error(chunk.content || 'provider error');
-              if (chunk.type === 'done') { pendingDone = chunk; continue; }
-              if ((chunk.type === 'text' && chunk.content) || (chunk.type === 'thought' && (chunk.content || chunk.thoughtSignature || chunk.redactedThinking)) || chunk.type === 'tool-call') hasStreamedData = true;
-              yield { ...chunk, provider: providerId, resolvedModel };
-            }
-            if (!hasStreamedData && !isValidTerminalWithoutContent(pendingDone)) throw new Error('Provider returned an empty completion');
-            if (pendingDone) yield { ...pendingDone, provider: providerId, resolvedModel };
-            logger.info(`[router] ${providerId} succeeded with ${resolvedModel}`);
-            return;
-          } catch (err: any) {
-            if (combinedSignal.aborted || err.status === 403 || err.status === 429) throw err;
-
-            // Mid-stream failure prevents retrying the same model (would duplicate content)
-            if (hasStreamedData) { throw err; }
-
-            // Deterministic failures (400/401/403/404/410 …) can never succeed
-            // on retry. Account-wide failures skip the provider's remaining
-            // models too; model-specific ones advance to the next fallback model.
-            if (classifyProviderError(err.message) === 'failover') {
-              if (isAccountFailure(err.message)) {
-                logger.error(`[router] ${providerId} account/billing failure (check console billing or usage limits) — failing over without retry: ${err.message}`);
-                providerFullyFailed = true;
-              } else {
-                logger.warn(`[router] ${providerId} model ${resolvedModel} deterministic failure — failing over without retry: ${err.message}`);
-              }
-              fireFailoverWebhook(providerId, resolvedModel, err.message, 'failover');
-              yield { type: 'attempt', provider: providerId, resolvedModel, attempt: attempt + 1, status: 'failover', ...(isFallbackModel ? { modelFallback: true } : {}) };
-              lastError = err.message;
-              break;
-            }
-
-            const isLastAttempt = attempt >= perProviderRetries;
-            const isLastFallbackModel = modelIdx === fallbackModels.length - 1;
-            const isLastProvider = candidates.indexOf(providerId) === candidates.length - 1;
-
-            if (isLastAttempt && isLastFallbackModel && isLastProvider) {
-              lastError = err.message;
-              providerFullyFailed = true;
-              break;
-            }
-
-            if (!isLastAttempt) {
-              const isRateLimit = err.message.includes('429') || err.message.includes('rate_limit') || err.message.includes('413') || err.message.includes('Request too large');
-              const waitMs = isRateLimit
-                ? Math.min(10000 * Math.pow(2, attempt), 60000)
-                : this.options.backoffMs * Math.pow(2, attempt);
-              logger.warn(`[router] ${providerId} ${resolvedModel} attempt ${attempt + 1}/${perProviderRetries + 1} failed, retry in ${waitMs}ms: ${err.message}`);
-              await wait(waitMs, undefined, { signal: combinedSignal });
-            } else {
-              logger.warn(`[router] ${providerId} model ${resolvedModel} exhausted: ${err.message}`);
-              fireFailoverWebhook(providerId, resolvedModel, err.message, 'failover');
-              yield { type: 'attempt', provider: providerId, resolvedModel, attempt: attempt + 1, status: 'failover', ...(isFallbackModel ? { modelFallback: true } : {}) };
-              lastError = err.message;
-            }
-          }
-        }
-
-        if (providerFullyFailed) break;
+      } else {
+        candidates = providerIds;
       }
-    }
 
-    // Second pass (A6): the first-pass candidate failed.
-    // Fall back to remaining providers in the priority chain (excluding ones we already tried).
-    //
-    // In per-model-per-provider mode with no per-model config, `tried` contains
-    // just the default provider, so `fallback` becomes the rest of the priority chain.
-    // If you want to disable the global fallback (strict whitelist), set
-    // DISABLE_GLOBAL_FALLBACK=1 in the environment.
-    const disableGlobalFallback =
-      process.env.DISABLE_GLOBAL_FALLBACK === '1' ||
-      process.env.DISABLE_GLOBAL_FALLBACK?.toLowerCase() === 'true';
-    const fallback = disableGlobalFallback
-      ? []
-      : providerIds.filter(id => !tried.has(id) && this.adapters.has(id));
-    if (fallback.length > 0) {
-      logger.warn(`[router] All explicit providers failed for ${model} — falling back to: ${fallback.join(' → ')} (last error: ${lastError})`);
-      const fallbackRetries = Math.min(2, this.options.retries);
-      for (const providerId of fallback) {
+      if (candidates.length === 0) {
+        logger.warn(`[router] No providers available for model: ${model}`);
+        yield {
+          type: 'error',
+          content: `No providers available for model: ${model}`,
+          provider: '',
+          resolvedModel: model,
+        };
+        return;
+      }
+
+      logger.info(`[router] Mode: ${routingMode} | Candidates: ${candidates.join(' → ')} → ${model}`);
+
+      // First pass: try the explicit/configured provider list.
+      // When multiple providers are candidates, cap per-provider retries low (2) so we
+      // don't burn 11 attempts × 50s backoff on a single broken provider when a
+      // working one is next in line.
+      const perProviderRetries = candidates.length > 1 ? Math.min(2, this.options.retries) : this.options.retries;
+      const tried = new Set<string>();
+      let lastError: string | null = null;
+      for (const providerId of candidates) {
         tried.add(providerId);
         const adapter = this.adapters.get(providerId);
-        if (!adapter) continue;
+        if (!adapter) {
+          logger.debug(`[router] Skipping disabled provider: ${providerId}`);
+          continue;
+        }
 
-        // Model fallback in the global fallback pass too
+        // Model fallback: try fallback models for this provider before moving to next
         const fallbackModels = this.modelResolver.getFallbackModels(model, providerId);
         let providerFullyFailed = false;
 
@@ -634,6 +493,8 @@ export class Router {
           const candidateModel = fallbackModels[modelIdx];
           let resolvedModel = candidateModel;
 
+          // Only run the complex resolution when using the primary (first) model.
+          // Fallback models are already provider-specific strings from the config.
           if (modelIdx === 0) {
             const primaryResolved = this.modelResolver.resolve(model, providerId);
             if (primaryResolved && primaryResolved !== model) {
@@ -641,26 +502,16 @@ export class Router {
             } else {
               const providerMap = this.modelResolver.getProviderMap();
               const short = model.replace(/^models\//, '');
-              const explicitMapping = providerMap[model]?.[providerId]
-                || providerMap[short]?.[providerId];
+              const explicitMapping = providerMap[model]?.[providerId] || providerMap[short]?.[providerId];
               if (explicitMapping) {
                 resolvedModel = Array.isArray(explicitMapping) ? explicitMapping[0] : explicitMapping;
               } else {
                 let parentKey: string | null = null;
                 for (const key of Object.keys(providerMap)) {
                   if (key === 'default' || key === short) continue;
-                  if (short.startsWith(key + '-') || short.startsWith(key)) {
+                  if (short.startsWith(key + '-') || key.startsWith(short + '-')) {
                     parentKey = key;
                     break;
-                  }
-                }
-                if (!parentKey) {
-                  for (const key of Object.keys(providerMap)) {
-                    if (key === 'default' || key === short) continue;
-                    if (key.startsWith(short + '-') || key.startsWith(short)) {
-                      parentKey = key;
-                      break;
-                    }
                   }
                 }
                 const parentMapping = parentKey ? providerMap[parentKey]?.[providerId] : undefined;
@@ -680,14 +531,24 @@ export class Router {
 
           const isFallbackModel = modelIdx > 0;
           if (isFallbackModel) {
-            logger.info(`[router] ${providerId} (fallback) trying model ${modelIdx + 1}/${fallbackModels.length}: ${resolvedModel}`);
+            logger.info(
+              `[router] ${providerId} trying fallback model ${modelIdx + 1}/${fallbackModels.length}: ${resolvedModel}`,
+            );
           } else {
-            logger.info(`[router] Fallback trying ${providerId} → ${resolvedModel} (from ${model})`);
+            logger.info(`[router] Trying ${providerId} → ${resolvedModel} (from ${model})`);
           }
 
-          for (let attempt = 0; attempt <= fallbackRetries; attempt++) {
-            yield { type: 'attempt', provider: providerId, resolvedModel, attempt: attempt + 1, status: attempt === 0 ? 'trying' : 'retrying', fallback: true, ...(isFallbackModel ? { modelFallback: true } : {}) };
-            let hasStreamedData = false;
+          let hasStreamedData = false;
+
+          for (let attempt = 0; attempt <= perProviderRetries; attempt++) {
+            yield {
+              type: 'attempt',
+              provider: providerId,
+              resolvedModel,
+              attempt: attempt + 1,
+              status: attempt === 0 ? 'trying' : 'retrying',
+              ...(isFallbackModel ? { modelFallback: true } : {}),
+            };
             try {
               const content = JSON.stringify(messages);
               const blocked = checkBlocked(providerId, resolvedModel, content);
@@ -698,18 +559,33 @@ export class Router {
                 const reason = blocked.reason || 'Provider blocked';
                 logger.warn(`[router] ${providerId} blocked by provider policy — failing over: ${reason}`);
                 fireFailoverWebhook(providerId, resolvedModel, reason, 'failover');
-                yield { type: 'attempt', provider: providerId, resolvedModel, attempt: attempt + 1, status: 'failover', fallback: true, ...(isFallbackModel ? { modelFallback: true } : {}) };
+                yield {
+                  type: 'attempt',
+                  provider: providerId,
+                  resolvedModel,
+                  attempt: attempt + 1,
+                  status: 'failover',
+                  ...(isFallbackModel ? { modelFallback: true } : {}),
+                };
                 lastError = reason;
                 providerFullyFailed = true;
                 break;
               }
               const rateScope = classifyRateLimitScope(providerId);
-              if (rateScope === 'global') throw Object.assign(new Error('Gateway rate limit exceeded'), { status: 429 });
+              if (rateScope === 'global')
+                throw Object.assign(new Error('Gateway rate limit exceeded'), { status: 429 });
               if (rateScope === 'provider') {
                 const reason = 'Gateway provider rate limit exceeded';
-                logger.warn(`[router] ${providerId} ${reason} (fallback) — failing over`);
+                logger.warn(`[router] ${providerId} ${reason} — failing over`);
                 fireFailoverWebhook(providerId, resolvedModel, reason, 'failover');
-                yield { type: 'attempt', provider: providerId, resolvedModel, attempt: attempt + 1, status: 'failover', fallback: true, ...(isFallbackModel ? { modelFallback: true } : {}) };
+                yield {
+                  type: 'attempt',
+                  provider: providerId,
+                  resolvedModel,
+                  attempt: attempt + 1,
+                  status: 'failover',
+                  ...(isFallbackModel ? { modelFallback: true } : {}),
+                };
                 lastError = reason;
                 providerFullyFailed = true;
                 break;
@@ -719,52 +595,92 @@ export class Router {
               let pendingDone: StreamChunk | undefined;
               for await (const chunk of gen) {
                 if (chunk.type === 'error') throw new Error(chunk.content || 'provider error');
-                if (chunk.type === 'done') { pendingDone = chunk; continue; }
-                if ((chunk.type === 'text' && chunk.content) || (chunk.type === 'thought' && (chunk.content || chunk.thoughtSignature || chunk.redactedThinking)) || chunk.type === 'tool-call') hasStreamedData = true;
+                if (chunk.type === 'done') {
+                  pendingDone = chunk;
+                  continue;
+                }
+                if (
+                  (chunk.type === 'text' && chunk.content) ||
+                  (chunk.type === 'thought' && (chunk.content || chunk.thoughtSignature || chunk.redactedThinking)) ||
+                  chunk.type === 'tool-call'
+                )
+                  hasStreamedData = true;
                 yield { ...chunk, provider: providerId, resolvedModel };
               }
-              if (!hasStreamedData && !isValidTerminalWithoutContent(pendingDone)) throw new Error('Provider returned an empty completion');
+              if (!hasStreamedData && !isValidTerminalWithoutContent(pendingDone))
+                throw new Error('Provider returned an empty completion');
               if (pendingDone) yield { ...pendingDone, provider: providerId, resolvedModel };
-              logger.info(`[router] ${providerId} succeeded with ${resolvedModel} (fallback)`);
+              logger.info(`[router] ${providerId} succeeded with ${resolvedModel}`);
               return;
             } catch (err: any) {
               if (combinedSignal.aborted || err.status === 403 || err.status === 429) throw err;
-              if (hasStreamedData) { throw err; }
-              // Deterministic failures never succeed on retry — advance to the
-              // next fallback model (or provider). Account-wide failures skip
-              // the provider's remaining models too.
+
+              // Mid-stream failure prevents retrying the same model (would duplicate content)
+              if (hasStreamedData) {
+                throw err;
+              }
+
+              // Deterministic failures (400/401/403/404/410 …) can never succeed
+              // on retry. Account-wide failures skip the provider's remaining
+              // models too; model-specific ones advance to the next fallback model.
               if (classifyProviderError(err.message) === 'failover') {
                 if (isAccountFailure(err.message)) {
-                  logger.error(`[router] ${providerId} (fallback) account/billing failure (check console billing or usage limits) — trying next without retry: ${err.message}`);
+                  logger.error(
+                    `[router] ${providerId} account/billing failure (check console billing or usage limits) — failing over without retry: ${err.message}`,
+                  );
                   providerFullyFailed = true;
                 } else {
-                  logger.warn(`[router] ${providerId} model ${resolvedModel} (fallback) deterministic failure — trying next without retry: ${err.message}`);
+                  logger.warn(
+                    `[router] ${providerId} model ${resolvedModel} deterministic failure — failing over without retry: ${err.message}`,
+                  );
                 }
                 fireFailoverWebhook(providerId, resolvedModel, err.message, 'failover');
-                yield { type: 'attempt', provider: providerId, resolvedModel, attempt: attempt + 1, status: 'failover', fallback: true, ...(isFallbackModel ? { modelFallback: true } : {}) };
+                yield {
+                  type: 'attempt',
+                  provider: providerId,
+                  resolvedModel,
+                  attempt: attempt + 1,
+                  status: 'failover',
+                  ...(isFallbackModel ? { modelFallback: true } : {}),
+                };
                 lastError = err.message;
                 break;
               }
-              const isLastAttempt = attempt >= fallbackRetries;
-              const isLastFallbackModel = modelIdx === fallbackModels.length - 1;
-              const isLastFallbackProvider = fallback.indexOf(providerId) === fallback.length - 1;
 
-              if (isLastAttempt && isLastFallbackModel && isLastFallbackProvider) {
-                logger.error(`[router] All providers (including fallback) exhausted for ${model}`);
-                fireFailoverWebhook(providerId, resolvedModel, err.message, 'failed');
-                yield { type: 'attempt', provider: providerId, resolvedModel, attempt: attempt + 1, status: 'failed', fallback: true };
-                yield { type: 'error', content: `All providers failed: ${err.message}`, provider: providerId, resolvedModel };
-                return;
+              const isLastAttempt = attempt >= perProviderRetries;
+              const isLastFallbackModel = modelIdx === fallbackModels.length - 1;
+              const isLastProvider = candidates.indexOf(providerId) === candidates.length - 1;
+
+              if (isLastAttempt && isLastFallbackModel && isLastProvider) {
+                lastError = err.message;
+                providerFullyFailed = true;
+                break;
               }
+
               if (!isLastAttempt) {
-                const isRateLimit = err.message.includes('429') || err.message.includes('rate_limit') || err.message.includes('413') || err.message.includes('Request too large');
-                const waitMs = isRateLimit ? Math.min(10000 * Math.pow(2, attempt), 60000) : this.options.backoffMs * Math.pow(2, attempt);
-                logger.warn(`[router] ${providerId} ${resolvedModel} (fallback) attempt ${attempt + 1}/${fallbackRetries + 1} failed, retry in ${waitMs}ms: ${err.message}`);
+                const isRateLimit =
+                  err.message.includes('429') ||
+                  err.message.includes('rate_limit') ||
+                  err.message.includes('413') ||
+                  err.message.includes('Request too large');
+                const waitMs = isRateLimit
+                  ? Math.min(10000 * Math.pow(2, attempt), 60000)
+                  : this.options.backoffMs * Math.pow(2, attempt);
+                logger.warn(
+                  `[router] ${providerId} ${resolvedModel} attempt ${attempt + 1}/${perProviderRetries + 1} failed, retry in ${waitMs}ms: ${err.message}`,
+                );
                 await wait(waitMs, undefined, { signal: combinedSignal });
               } else {
-                logger.warn(`[router] ${providerId} model ${resolvedModel} (fallback) exhausted: ${err.message}`);
+                logger.warn(`[router] ${providerId} model ${resolvedModel} exhausted: ${err.message}`);
                 fireFailoverWebhook(providerId, resolvedModel, err.message, 'failover');
-                yield { type: 'attempt', provider: providerId, resolvedModel, attempt: attempt + 1, status: 'failover', fallback: true };
+                yield {
+                  type: 'attempt',
+                  provider: providerId,
+                  resolvedModel,
+                  attempt: attempt + 1,
+                  status: 'failover',
+                  ...(isFallbackModel ? { modelFallback: true } : {}),
+                };
                 lastError = err.message;
               }
             }
@@ -773,9 +689,253 @@ export class Router {
           if (providerFullyFailed) break;
         }
       }
-    }
 
-    yield { type: 'error', content: `All providers failed: ${lastError || 'unknown'}` };
+      // Second pass (A6): the first-pass candidate failed.
+      // Fall back to remaining providers in the priority chain (excluding ones we already tried).
+      //
+      // In per-model-per-provider mode with no per-model config, `tried` contains
+      // just the default provider, so `fallback` becomes the rest of the priority chain.
+      // If you want to disable the global fallback (strict whitelist), set
+      // DISABLE_GLOBAL_FALLBACK=1 in the environment.
+      const disableGlobalFallback =
+        process.env.DISABLE_GLOBAL_FALLBACK === '1' || process.env.DISABLE_GLOBAL_FALLBACK?.toLowerCase() === 'true';
+      const fallback = disableGlobalFallback ? [] : providerIds.filter((id) => !tried.has(id) && this.adapters.has(id));
+      if (fallback.length > 0) {
+        logger.warn(
+          `[router] All explicit providers failed for ${model} — falling back to: ${fallback.join(' → ')} (last error: ${lastError})`,
+        );
+        const fallbackRetries = Math.min(2, this.options.retries);
+        for (const providerId of fallback) {
+          tried.add(providerId);
+          const adapter = this.adapters.get(providerId);
+          if (!adapter) continue;
+
+          // Model fallback in the global fallback pass too
+          const fallbackModels = this.modelResolver.getFallbackModels(model, providerId);
+          let providerFullyFailed = false;
+
+          for (let modelIdx = 0; modelIdx < fallbackModels.length; modelIdx++) {
+            const candidateModel = fallbackModels[modelIdx];
+            let resolvedModel = candidateModel;
+
+            if (modelIdx === 0) {
+              const primaryResolved = this.modelResolver.resolve(model, providerId);
+              if (primaryResolved && primaryResolved !== model) {
+                resolvedModel = primaryResolved;
+              } else {
+                const providerMap = this.modelResolver.getProviderMap();
+                const short = model.replace(/^models\//, '');
+                const explicitMapping = providerMap[model]?.[providerId] || providerMap[short]?.[providerId];
+                if (explicitMapping) {
+                  resolvedModel = Array.isArray(explicitMapping) ? explicitMapping[0] : explicitMapping;
+                } else {
+                  let parentKey: string | null = null;
+                  for (const key of Object.keys(providerMap)) {
+                    if (key === 'default' || key === short) continue;
+                    if (short.startsWith(key + '-') || short.startsWith(key)) {
+                      parentKey = key;
+                      break;
+                    }
+                  }
+                  if (!parentKey) {
+                    for (const key of Object.keys(providerMap)) {
+                      if (key === 'default' || key === short) continue;
+                      if (key.startsWith(short + '-') || key.startsWith(short)) {
+                        parentKey = key;
+                        break;
+                      }
+                    }
+                  }
+                  const parentMapping = parentKey ? providerMap[parentKey]?.[providerId] : undefined;
+                  if (parentMapping) {
+                    resolvedModel = Array.isArray(parentMapping) ? parentMapping[0] : parentMapping;
+                  } else {
+                    const providerDefault = this.modelResolver.getDefaultModel(providerId);
+                    if (providerDefault) {
+                      resolvedModel = providerDefault;
+                    } else if (this.modelResolver.defaultModel) {
+                      resolvedModel = this.modelResolver.defaultModel;
+                    }
+                  }
+                }
+              }
+            }
+
+            const isFallbackModel = modelIdx > 0;
+            if (isFallbackModel) {
+              logger.info(
+                `[router] ${providerId} (fallback) trying model ${modelIdx + 1}/${fallbackModels.length}: ${resolvedModel}`,
+              );
+            } else {
+              logger.info(`[router] Fallback trying ${providerId} → ${resolvedModel} (from ${model})`);
+            }
+
+            for (let attempt = 0; attempt <= fallbackRetries; attempt++) {
+              yield {
+                type: 'attempt',
+                provider: providerId,
+                resolvedModel,
+                attempt: attempt + 1,
+                status: attempt === 0 ? 'trying' : 'retrying',
+                fallback: true,
+                ...(isFallbackModel ? { modelFallback: true } : {}),
+              };
+              let hasStreamedData = false;
+              try {
+                const content = JSON.stringify(messages);
+                const blocked = checkBlocked(providerId, resolvedModel, content);
+                if (blocked.blocked) {
+                  if (classifyBlockScope(providerId, resolvedModel, content) === 'global') {
+                    throw Object.assign(new Error(blocked.reason), { status: 403 });
+                  }
+                  const reason = blocked.reason || 'Provider blocked';
+                  logger.warn(`[router] ${providerId} blocked by provider policy — failing over: ${reason}`);
+                  fireFailoverWebhook(providerId, resolvedModel, reason, 'failover');
+                  yield {
+                    type: 'attempt',
+                    provider: providerId,
+                    resolvedModel,
+                    attempt: attempt + 1,
+                    status: 'failover',
+                    fallback: true,
+                    ...(isFallbackModel ? { modelFallback: true } : {}),
+                  };
+                  lastError = reason;
+                  providerFullyFailed = true;
+                  break;
+                }
+                const rateScope = classifyRateLimitScope(providerId);
+                if (rateScope === 'global')
+                  throw Object.assign(new Error('Gateway rate limit exceeded'), { status: 429 });
+                if (rateScope === 'provider') {
+                  const reason = 'Gateway provider rate limit exceeded';
+                  logger.warn(`[router] ${providerId} ${reason} (fallback) — failing over`);
+                  fireFailoverWebhook(providerId, resolvedModel, reason, 'failover');
+                  yield {
+                    type: 'attempt',
+                    provider: providerId,
+                    resolvedModel,
+                    attempt: attempt + 1,
+                    status: 'failover',
+                    fallback: true,
+                    ...(isFallbackModel ? { modelFallback: true } : {}),
+                  };
+                  lastError = reason;
+                  providerFullyFailed = true;
+                  break;
+                }
+                recordRequest(providerId);
+                const gen = adapter.stream(resolvedModel, messages, tools, config, combinedSignal, system);
+                let pendingDone: StreamChunk | undefined;
+                for await (const chunk of gen) {
+                  if (chunk.type === 'error') throw new Error(chunk.content || 'provider error');
+                  if (chunk.type === 'done') {
+                    pendingDone = chunk;
+                    continue;
+                  }
+                  if (
+                    (chunk.type === 'text' && chunk.content) ||
+                    (chunk.type === 'thought' && (chunk.content || chunk.thoughtSignature || chunk.redactedThinking)) ||
+                    chunk.type === 'tool-call'
+                  )
+                    hasStreamedData = true;
+                  yield { ...chunk, provider: providerId, resolvedModel };
+                }
+                if (!hasStreamedData && !isValidTerminalWithoutContent(pendingDone))
+                  throw new Error('Provider returned an empty completion');
+                if (pendingDone) yield { ...pendingDone, provider: providerId, resolvedModel };
+                logger.info(`[router] ${providerId} succeeded with ${resolvedModel} (fallback)`);
+                return;
+              } catch (err: any) {
+                if (combinedSignal.aborted || err.status === 403 || err.status === 429) throw err;
+                if (hasStreamedData) {
+                  throw err;
+                }
+                // Deterministic failures never succeed on retry — advance to the
+                // next fallback model (or provider). Account-wide failures skip
+                // the provider's remaining models too.
+                if (classifyProviderError(err.message) === 'failover') {
+                  if (isAccountFailure(err.message)) {
+                    logger.error(
+                      `[router] ${providerId} (fallback) account/billing failure (check console billing or usage limits) — trying next without retry: ${err.message}`,
+                    );
+                    providerFullyFailed = true;
+                  } else {
+                    logger.warn(
+                      `[router] ${providerId} model ${resolvedModel} (fallback) deterministic failure — trying next without retry: ${err.message}`,
+                    );
+                  }
+                  fireFailoverWebhook(providerId, resolvedModel, err.message, 'failover');
+                  yield {
+                    type: 'attempt',
+                    provider: providerId,
+                    resolvedModel,
+                    attempt: attempt + 1,
+                    status: 'failover',
+                    fallback: true,
+                    ...(isFallbackModel ? { modelFallback: true } : {}),
+                  };
+                  lastError = err.message;
+                  break;
+                }
+                const isLastAttempt = attempt >= fallbackRetries;
+                const isLastFallbackModel = modelIdx === fallbackModels.length - 1;
+                const isLastFallbackProvider = fallback.indexOf(providerId) === fallback.length - 1;
+
+                if (isLastAttempt && isLastFallbackModel && isLastFallbackProvider) {
+                  logger.error(`[router] All providers (including fallback) exhausted for ${model}`);
+                  fireFailoverWebhook(providerId, resolvedModel, err.message, 'failed');
+                  yield {
+                    type: 'attempt',
+                    provider: providerId,
+                    resolvedModel,
+                    attempt: attempt + 1,
+                    status: 'failed',
+                    fallback: true,
+                  };
+                  yield {
+                    type: 'error',
+                    content: `All providers failed: ${err.message}`,
+                    provider: providerId,
+                    resolvedModel,
+                  };
+                  return;
+                }
+                if (!isLastAttempt) {
+                  const isRateLimit =
+                    err.message.includes('429') ||
+                    err.message.includes('rate_limit') ||
+                    err.message.includes('413') ||
+                    err.message.includes('Request too large');
+                  const waitMs = isRateLimit
+                    ? Math.min(10000 * Math.pow(2, attempt), 60000)
+                    : this.options.backoffMs * Math.pow(2, attempt);
+                  logger.warn(
+                    `[router] ${providerId} ${resolvedModel} (fallback) attempt ${attempt + 1}/${fallbackRetries + 1} failed, retry in ${waitMs}ms: ${err.message}`,
+                  );
+                  await wait(waitMs, undefined, { signal: combinedSignal });
+                } else {
+                  logger.warn(`[router] ${providerId} model ${resolvedModel} (fallback) exhausted: ${err.message}`);
+                  fireFailoverWebhook(providerId, resolvedModel, err.message, 'failover');
+                  yield {
+                    type: 'attempt',
+                    provider: providerId,
+                    resolvedModel,
+                    attempt: attempt + 1,
+                    status: 'failover',
+                    fallback: true,
+                  };
+                  lastError = err.message;
+                }
+              }
+            }
+
+            if (providerFullyFailed) break;
+          }
+        }
+      }
+
+      yield { type: 'error', content: `All providers failed: ${lastError || 'unknown'}` };
     } finally {
       clearTimeout(timeoutId);
     }

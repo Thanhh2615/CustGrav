@@ -9,7 +9,10 @@ import { ApiFormat, isOpencodeEndpoint, OPENCODE_USER_AGENT, resolveApiFormat } 
 import type { ToolSchemas } from './translators/utils';
 import { normalizeArtifactCandidate, normalizeArtifactResponse, type ArtifactContext } from './artifact-metadata';
 
-export type { AnthropicCacheTtl, TranslateRequestOptions } from './translators/anthropic';
+export type { AnthropicCacheTtl } from './translators/anthropic';
+export type { OpenAIResponsesTranslateOptions } from './translators/openai-responses';
+export type TranslateRequestOptions = anthropic.TranslateRequestOptions &
+  openaiResponses.OpenAIResponsesTranslateOptions;
 
 export const ANTHROPIC_EXTENDED_CACHE_TTL_BETA = 'extended-cache-ttl-2025-04-11';
 
@@ -43,12 +46,12 @@ export function translateRequest(
   modelName: string,
   apiFormat?: ApiFormat,
   stateKey?: string,
-  options?: anthropic.TranslateRequestOptions,
+  options?: TranslateRequestOptions,
 ): unknown {
   const format = resolveApiFormat(provider, apiFormat);
   if (format === 'google') return google.mapGeminiToGoogle(body as never, modelName);
   if (format === 'openai-responses')
-    return openaiResponses.mapGeminiToOpenAIResponses(body as never, modelName, stateKey);
+    return openaiResponses.mapGeminiToOpenAIResponses(body as never, modelName, stateKey, options);
   if (format === 'anthropic') return anthropic.mapGeminiToAnthropic(body as never, modelName, stateKey, options);
   return openai.mapGeminiToOpenAI(body as never, modelName, stateKey);
 }
@@ -110,7 +113,8 @@ function resolveAnthropicBetaHeader(options?: ProviderHeaderOptions): string | u
   const addToken = (raw: string) => {
     const token = raw.trim();
     if (!token || seen.has(token)) return;
-    if (options.skipAnthropicCacheTtl && token.toLowerCase() === ANTHROPIC_EXTENDED_CACHE_TTL_BETA.toLowerCase()) return;
+    if (options.skipAnthropicCacheTtl && token.toLowerCase() === ANTHROPIC_EXTENDED_CACHE_TTL_BETA.toLowerCase())
+      return;
     seen.add(token);
     tokens.push(token);
   };
@@ -178,8 +182,7 @@ export function getProviderUrl(
 ): string {
   if (typeof translator?.getGoogleApiUrl === 'function')
     return translator.getGoogleApiUrl(baseUrl, modelName, isStream);
-  if (typeof translator?.getOllamaApiUrl === 'function')
-    return translator.getOllamaApiUrl(baseUrl);
+  if (typeof translator?.getOllamaApiUrl === 'function') return translator.getOllamaApiUrl(baseUrl);
   if (typeof translator?.getOpenAIResponsesApiUrl === 'function')
     return translator.getOpenAIResponsesApiUrl(baseUrl, modelName, isStream);
   const url = new URL(baseUrl);

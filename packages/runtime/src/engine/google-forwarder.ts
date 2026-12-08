@@ -6,6 +6,7 @@ import type { CloudCodeRouting } from './cloud-code-routing';
 import { sanitizeOutgoingGoogleRequestBody } from './model-catalog';
 import { forwardNativeGeneration, type NativeSubagentRouting } from './native-subagent-response';
 import { attemptGooglePoolFailover, resolveGoogleFailoverPool } from './google-pool-failover';
+import { sanitizeUrlForLog } from './http-helpers';
 
 export const MAX_BUFFERED_GOOGLE_RESPONSE_BYTES = 16 * 1024 * 1024;
 export const LS_FORWARDED_HEADERS = [
@@ -37,12 +38,31 @@ export interface GoogleForwardDeps {
   aicodeOrigin: string;
 }
 
-export function isAICodePath(pathname: string): boolean {
+const AICODE_FETCH_CONFIG_PATH_REGEX = /^\/v1(?:alpha|beta|main)(?:\/[A-Za-z0-9._~-]+)*:fetchConfig$/;
+
+export function normalizeRequestPathname(rawUrl: string): string {
+  try {
+    return new URL(rawUrl, 'http://localhost').pathname;
+  } catch {
+    return rawUrl.split(/[?#]/, 1)[0] || '/';
+  }
+}
+
+export function isAICodeFetchConfigPath(pathname: string, rawUrl?: string): boolean {
+  const rawPath = (rawUrl ?? pathname).split(/[?#]/, 1)[0];
+  if (/%(?:2e|2f|5c)/i.test(rawPath)) return false;
+  if (/(?:^|\/)\.\.?(?:\/|:|$)/.test(rawPath) || pathname.includes('..')) return false;
+  if (/^\/v1beta\/models(?:\/|:|$)/.test(pathname)) return false;
+  return AICODE_FETCH_CONFIG_PATH_REGEX.test(pathname);
+}
+
+export function isAICodePath(pathname: string, rawUrl?: string): boolean {
   return (
     pathname.startsWith('/v1alpha:') ||
     pathname.startsWith('/v1alpha/') ||
     pathname.startsWith('/v1main:') ||
-    pathname.startsWith('/v1main/')
+    pathname.startsWith('/v1main/') ||
+    isAICodeFetchConfigPath(pathname, rawUrl)
   );
 }
 
@@ -74,14 +94,14 @@ export function proxyToGoogle(
   deps: GoogleForwardDeps,
   nativeSubagent?: NativeSubagentRouting,
 ): void {
-  const requestPathname = req.url!.split('?')[0];
-  if (isAICodePath(requestPathname)) {
+  const requestPathname = normalizeRequestPathname(req.url!);
+  if (isAICodePath(requestPathname, req.url!)) {
     forwardToGoogle(req, res, reqBody, deps, nativeSubagent, deps.aicodeOrigin);
     return;
   }
-  const generation = req.url!.includes('generateContent') || req.url!.includes('streamGenerateContent');
-  const quotaSummary = req.url!.includes('/v1internal:retrieveUserQuotaSummary');
-  const cloudCode = req.url!.includes('v1internal') || req.url!.includes('daily-cloudcode');
+  const generation = requestPathname.includes('generateContent') || requestPathname.includes('streamGenerateContent');
+  const quotaSummary = requestPathname === '/v1internal:retrieveUserQuotaSummary';
+  const cloudCode = requestPathname.includes('v1internal') || requestPathname.includes('daily-cloudcode');
   if (!deps.cloudCodeRouting || !cloudCode || (!generation && !quotaSummary)) {
     forwardToGoogle(req, res, reqBody, deps, nativeSubagent);
     return;
@@ -119,13 +139,14 @@ export function forwardToGoogle(
   nativeSubagent?: NativeSubagentRouting,
   cloudCodeOrigin?: string,
 ): void {
-  const requestPathname = req.url!.split('?')[0];
-  const isCloudCodeUrl = req.url!.includes('v1internal') || req.url!.includes('daily-cloudcode');
-  const isAICodeUrl = isAICodePath(requestPathname);
-  const targetUrl = isCloudCodeUrl
-    ? cloudCodeOrigin || deps.cloudCodeRouting?.resolve(req.headers) || 'https://daily-cloudcode-pa.googleapis.com'
-    : isAICodeUrl
-      ? cloudCodeOrigin || deps.aicodeOrigin
+  const requestPathname = normalizeRequestPathname(req.url!);
+  const isAICodeUrl = isAICodePath(requestPathname, req.url!);
+  const isCloudCodeUrl =
+    !isAICodeUrl && (requestPathname.includes('v1internal') || requestPathname.includes('daily-cloudcode'));
+  const targetUrl = isAICodeUrl
+    ? cloudCodeOrigin || deps.aicodeOrigin
+    : isCloudCodeUrl
+      ? cloudCodeOrigin || deps.cloudCodeRouting?.resolve(req.headers) || 'https://daily-cloudcode-pa.googleapis.com'
       : 'https://generativelanguage.googleapis.com';
   const parsedUrl = new URL(req.url!, targetUrl);
 
@@ -147,7 +168,7 @@ export function forwardToGoogle(
   headers['content-length'] = String(outboundBody.length);
   if (sanitized.modified) delete headers['content-encoding'];
 
-  const isGeneration = req.url!.includes('generateContent') || req.url!.includes('streamGenerateContent');
+  const isGeneration = requestPathname.includes('generateContent') || requestPathname.includes('streamGenerateContent');
   const shouldBufferAndModify = isCloudCodeUrl && !isGeneration;
   const failoverEnabled =
     isCloudCodeUrl && isGeneration && !!resolveGoogleFailoverPool(deps.loadCustomModels(), reqBody);
@@ -251,9 +272,10 @@ export function forwardToGoogle(
       return;
     }
 
+    const safeLogUrl = sanitizeUrlForLog(req.url);
     const handleProxyResFailure = (reason: string) => {
       if (settled) return;
-      deps.log.error(`[Proxy] Upstream Google response ${reason} (${req.method} ${req.url})`);
+      deps.log.error(`[Proxy] Upstream Google response ${reason} (${req.method} ${safeLogUrl})`);
       failForwarding(502, `Upstream response ${reason}.`);
       proxyRes.destroy();
     };
@@ -274,7 +296,7 @@ export function forwardToGoogle(
         totalBytes += buf.length;
         if (totalBytes > MAX_BUFFERED_GOOGLE_RESPONSE_BYTES) {
           deps.log.warn(
-            `[Proxy] Buffered upstream response for ${req.url} exceeded ${MAX_BUFFERED_GOOGLE_RESPONSE_BYTES} byte limit`,
+            `[Proxy] Buffered upstream response for ${safeLogUrl} exceeded ${MAX_BUFFERED_GOOGLE_RESPONSE_BYTES} byte limit`,
           );
           failForwarding(502, 'Upstream response exceeded buffer limit.');
           proxyRes.destroy();
@@ -292,7 +314,7 @@ export function forwardToGoogle(
           decompressed = deps.decompressBuffer(fullResBody, encoding, MAX_BUFFERED_GOOGLE_RESPONSE_BYTES);
         } catch (err) {
           deps.log.warn(
-            `[Proxy] Buffered upstream response for ${req.url} exceeded ${MAX_BUFFERED_GOOGLE_RESPONSE_BYTES} byte decompressed limit`,
+            `[Proxy] Buffered upstream response for ${safeLogUrl} exceeded ${MAX_BUFFERED_GOOGLE_RESPONSE_BYTES} byte decompressed limit`,
             err instanceof Error ? err.message : String(err),
           );
           failForwarding(502, 'Upstream response exceeded buffer limit.');
@@ -300,7 +322,7 @@ export function forwardToGoogle(
         }
         if (decompressed.length > MAX_BUFFERED_GOOGLE_RESPONSE_BYTES) {
           deps.log.warn(
-            `[Proxy] Buffered upstream response for ${req.url} exceeded ${MAX_BUFFERED_GOOGLE_RESPONSE_BYTES} byte decompressed limit`,
+            `[Proxy] Buffered upstream response for ${safeLogUrl} exceeded ${MAX_BUFFERED_GOOGLE_RESPONSE_BYTES} byte decompressed limit`,
           );
           failForwarding(502, 'Upstream response exceeded buffer limit.');
           return;
@@ -310,7 +332,7 @@ export function forwardToGoogle(
         let text = textInitial;
 
         deps.log.info(
-          `[Proxy] Response for ${req.url} (status: ${proxyRes.statusCode}, encoding: ${encoding}, length: ${text.length})`,
+          `[Proxy] Response for ${safeLogUrl} (status: ${proxyRes.statusCode}, encoding: ${encoding}, length: ${text.length})`,
         );
         // P0-3: Response body content is NOT logged to disk. Only metadata.
 

@@ -14,17 +14,40 @@ const ROOT = path.resolve(path.dirname(SELF), '..', '..', '..');
 const require = createRequire(import.meta.url);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+export const PROXY_HELP_TEXT = [
+  'custgrav proxy — Run, restart, stop, or inspect the standalone loopback proxy service',
+  '',
+  'Usage:',
+  '  custgrav proxy <start|stop|restart|status> [options]',
+  '',
+  'Options:',
+  '  --port <n>         Loopback proxy port (default: 50999)',
+  '  --data-dir <path>  CustGrav data/state directory',
+  '  --open             Open browser Model Manager UI with a single-use sign-in code',
+  '  --model-url        Advertise gemini-api:// model URLs in Cloud Code catalog',
+  '  --show-token       Include raw management bearer token URL in start/restart output',
+  '  -h, --help         Show this help message',
+].join('\n');
+
 export function parseServiceOptions(args) {
+  if (args.includes('--help') || args.includes('-h')) {
+    return { help: true };
+  }
   const options = {
     command: args[0] || 'status',
     port: 50999,
     dataDirectory: path.join(os.homedir(), '.gemini', 'antigravity'),
     open: false,
+    advertiseModelUrl: false,
+    showToken: false,
   };
-  if (!['start', 'stop', 'status', 'run'].includes(options.command)) throw new Error('Use start, stop, status or run');
+  if (!['start', 'stop', 'restart', 'status', 'run'].includes(options.command))
+    throw new Error('Use start, stop, restart, status or run');
   for (let i = 1; i < args.length; i++) {
     if (args[i] === '--open') options.open = true;
-    else if (['--port', '--data-dir'].includes(args[i]) && args[i + 1]) {
+    else if (args[i] === '--model-url') options.advertiseModelUrl = true;
+    else if (args[i] === '--show-token') options.showToken = true;
+    else if (['--port', '--data-dir'].includes(args[i]) && args[i + 1] && !args[i + 1].startsWith('--')) {
       const flag = args[i++];
       if (flag === '--port') options.port = Number(args[i]);
       else options.dataDirectory = path.resolve(args[i]);
@@ -104,15 +127,21 @@ function request(state, route, method = 'GET') {
     req.end();
   });
 }
-async function health(state) {
-  if (!state) return false;
+async function readHealth(state) {
+  if (!state) return null;
   const value = await request(state, 'health');
-  return (
+  if (
     value?.service === 'custgrav-proxy' &&
     value.instance === state.instance &&
     value.pid === state.pid &&
     value.port === state.port
-  );
+  ) {
+    return value;
+  }
+  return null;
+}
+async function health(state) {
+  return Boolean(await readHealth(state));
 }
 function processMayBeAlive(pid) {
   try {
@@ -144,10 +173,26 @@ function description(state, includeManagement = false) {
     endpoint,
     port: state.port,
     pid: state.pid,
+    ...(state.advertiseModelUrl ? { advertiseModelUrl: true } : {}),
     ...(includeManagement ? { managementUrl: `${endpoint}/_addon/#token=${state.token}` } : {}),
   };
 }
-function acquireLock(options, name = 'start.lock') {
+function reclaimLockFileAtomically(lockPath) {
+  const claimed = `${lockPath}.${randomUUID()}.reclaim`;
+  try {
+    fs.renameSync(lockPath, claimed);
+    try {
+      fs.unlinkSync(claimed);
+    } catch (unlinkError) {
+      if (unlinkError?.code !== 'ENOENT') throw unlinkError;
+    }
+    return true;
+  } catch (error) {
+    return error?.code === 'ENOENT';
+  }
+}
+
+export function acquireLock(options, name = 'start.lock') {
   const p = files(options);
   p.lock = path.join(p.directory, name);
   fs.mkdirSync(p.directory, { recursive: true, mode: 0o700 });
@@ -155,25 +200,66 @@ function acquireLock(options, name = 'start.lock') {
     fs.writeFileSync(p.lock, String(process.pid), { flag: 'wx', mode: 0o600 });
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
-    if (fs.lstatSync(p.lock).isSymbolicLink()) throw new Error('Refusing linked service lock');
-    const pid = Number(fs.readFileSync(p.lock, 'utf8'));
-    if (!Number.isInteger(pid) || pid < 1) throw new Error('Invalid service lock; inspect it before removal');
-    let alive = true;
+    let raw;
     try {
-      process.kill(pid, 0);
-    } catch (e) {
-      if (e.code === 'ESRCH') alive = false;
+      if (fs.lstatSync(p.lock).isSymbolicLink()) throw new Error('Refusing linked service lock');
+      raw = fs.readFileSync(p.lock, 'utf8');
+    } catch (readError) {
+      if (readError?.code !== 'ENOENT') throw readError;
+      raw = null;
     }
-    if (alive) throw new Error('Another service start is in progress');
-    fs.unlinkSync(p.lock);
-    fs.writeFileSync(p.lock, String(process.pid), { flag: 'wx', mode: 0o600 });
+    if (raw !== null) {
+      const pid = Number(raw);
+      if (!Number.isInteger(pid) || pid < 1) throw new Error('Invalid service lock; inspect it before removal');
+      if (processMayBeAlive(pid)) throw new Error('Another service start is in progress');
+      const guardPath = `${p.lock}.reclaiming`;
+      let guardAcquired = false;
+      try {
+        fs.writeFileSync(guardPath, String(process.pid), { flag: 'wx', mode: 0o600 });
+        guardAcquired = true;
+        const recheck = fs.readFileSync(p.lock, 'utf8');
+        if (recheck === raw && !processMayBeAlive(pid)) {
+          reclaimLockFileAtomically(p.lock);
+        }
+      } catch (reclaimError) {
+        if (reclaimError?.code !== 'ENOENT' && reclaimError?.code !== 'EEXIST') throw reclaimError;
+      } finally {
+        if (guardAcquired) {
+          try {
+            fs.unlinkSync(guardPath);
+          } catch {
+            /* Ignore concurrent cleanup. */
+          }
+        }
+      }
+    }
+    try {
+      fs.writeFileSync(p.lock, String(process.pid), { flag: 'wx', mode: 0o600 });
+    } catch (retryError) {
+      if (retryError?.code === 'EEXIST') throw new Error('Another service start is in progress');
+      throw retryError;
+    }
   }
+  let released = false;
   return () => {
-    if (fs.readFileSync(p.lock, 'utf8') === String(process.pid)) fs.unlinkSync(p.lock);
+    if (released) return;
+    released = true;
+    try {
+      if (fs.readFileSync(p.lock, 'utf8') === String(process.pid)) fs.unlinkSync(p.lock);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
   };
 }
 
 export async function serviceCommand(options, hooks = {}) {
+  if (options.command === 'restart') {
+    const before = await serviceCommand({ ...options, command: 'status' }, hooks);
+    const wasRunning = before.status === 'running';
+    await serviceCommand({ ...options, command: 'stop' }, hooks);
+    const started = await serviceCommand({ ...options, command: 'start' }, hooks);
+    return { ...started, restarted: wasRunning };
+  }
   const initial = readState(options);
   if (options.command === 'status') return (await health(initial)) ? description(initial) : { status: 'stopped' };
   if (options.command === 'stop') {
@@ -210,6 +296,7 @@ export async function serviceCommand(options, hooks = {}) {
         port: options.port,
         token: randomBytes(32).toString('hex'),
         instance: randomUUID(),
+        advertiseModelUrl: options.advertiseModelUrl === true,
       };
       const cleanup = () => {
         try {
@@ -223,17 +310,23 @@ export async function serviceCommand(options, hooks = {}) {
         ...options,
         token: state.token,
         instance: state.instance,
+        advertiseModelUrl: options.advertiseModelUrl === true,
         onStop: () => {
           cleanup();
           process.exit(0);
         },
       });
+      const temporary = `${p.state}.${state.instance}.tmp`;
       try {
         // Atomic publication prevents status/start from reading a partial identity.
-        const temporary = `${p.state}.${state.instance}.tmp`;
         fs.writeFileSync(temporary, JSON.stringify(state), { mode: 0o600, flag: 'wx' });
         fs.renameSync(temporary, p.state);
       } catch (error) {
+        try {
+          if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
+        } catch {
+          /* Preserve original publication error. */
+        }
         await running.stop();
         throw error;
       }
@@ -254,9 +347,14 @@ export async function serviceCommand(options, hooks = {}) {
   try {
     const current = readState(options);
     let ready;
-    if (await health(current)) {
+    const live = await readHealth(current);
+    if (live) {
       if (current.port !== options.port)
         throw new Error(`Owned service already uses port ${current.port}; stop it before changing ports`);
+      if (Boolean(live.advertiseModelUrl) !== Boolean(options.advertiseModelUrl))
+        throw new Error(
+          `Owned service already uses advertiseModelUrl=${Boolean(live.advertiseModelUrl)}; stop it before changing --model-url`,
+        );
       ready = current;
     } else {
       const runtime = path.join(ROOT, 'packages', 'runtime', 'dist', 'host', 'loopback-service.js');
@@ -266,16 +364,21 @@ export async function serviceCommand(options, hooks = {}) {
       const output = fs.openSync(p.log, 'a', 0o600);
       let child;
       try {
-        child = spawn(
-          process.execPath,
-          [SELF, 'run', '--port', String(options.port), '--data-dir', options.dataDirectory],
-          {
-            detached: true,
-            windowsHide: true,
-            stdio: ['ignore', output, output],
-            cwd: ROOT,
-          },
-        );
+        const childArgs = [
+          SELF,
+          'run',
+          '--port',
+          String(options.port),
+          '--data-dir',
+          options.dataDirectory,
+          ...(options.advertiseModelUrl ? ['--model-url'] : []),
+        ];
+        child = spawn(process.execPath, childArgs, {
+          detached: true,
+          windowsHide: true,
+          stdio: ['ignore', output, output],
+          cwd: ROOT,
+        });
       } finally {
         fs.closeSync(output);
       }
@@ -290,7 +393,9 @@ export async function serviceCommand(options, hooks = {}) {
       for (let i = 0; i < 100; i++) {
         if (failure) throw failure;
         const candidate = readState(options);
-        if (candidate?.pid === child.pid && candidate.port === options.port && (await health(candidate))) {
+        const candidateHealth =
+          candidate?.pid === child.pid && candidate.port === options.port ? await readHealth(candidate) : null;
+        if (candidateHealth && Boolean(candidateHealth.advertiseModelUrl) === Boolean(options.advertiseModelUrl)) {
           ready = candidate;
           break;
         }
@@ -298,7 +403,7 @@ export async function serviceCommand(options, hooks = {}) {
       }
       if (!ready) throw new Error(`Proxy did not become ready; inspect ${p.log}`);
     }
-    const result = description(ready, !options.open);
+    const result = description(ready, !options.open && options.showToken !== false);
     if (options.open) {
       // Other local accounts can read a browser's command line, so it carries a single-use
       // sign-in code instead of the management token.
@@ -328,7 +433,12 @@ export async function serviceCommand(options, hooks = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   try {
-    console.log(JSON.stringify(await serviceCommand(parseServiceOptions(process.argv.slice(2))), null, 2));
+    const options = parseServiceOptions(process.argv.slice(2));
+    if (options.help) {
+      console.log(PROXY_HELP_TEXT);
+    } else {
+      console.log(JSON.stringify(await serviceCommand(options), null, 2));
+    }
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

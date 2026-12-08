@@ -18,7 +18,7 @@ function createProviderSelect(selected, onChange) {
   const trigger = document.createElement('div');
   trigger.className = 'psel-trigger';
   trigger.style.cssText = 'display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:6px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:12px;cursor:pointer;outline:none;user-select:none';
-  trigger.innerHTML = (meta ? logoHtml(meta, 14) : '') + '<span style="flex:1">' + (meta?.label || selected) + '</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:10px;height:10px;color:var(--text3)"><polyline points="6 9 12 15 18 9"/></svg>';
+  trigger.innerHTML = (meta ? logoHtml(meta, 14) : '') + '<span style="flex:1">' + esc(meta?.label || selected) + '</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:10px;height:10px;color:var(--text3)"><polyline points="6 9 12 15 18 9"/></svg>';
   wrapper.appendChild(trigger);
   const menu = document.createElement('div');
   menu.className = 'psel-menu';
@@ -27,13 +27,13 @@ function createProviderSelect(selected, onChange) {
     const pm = PROVIDER_META[p] || { label: p, color: '#888' };
     const item = document.createElement('div');
     item.style.cssText = 'display:flex;align-items:center;gap:6px;padding:6px 8px;cursor:pointer;font-size:12px;color:var(--text);transition:background 0.12s';
-    item.innerHTML = (pm.logo ? logoHtml(pm, 14) : '<span style="width:14px;display:inline-block"></span>') + '<span>' + pm.label + '</span>';
+    item.innerHTML = (pm.logo ? logoHtml(pm, 14) : '<span style="width:14px;display:inline-block"></span>') + '<span>' + esc(pm.label) + '</span>';
     item.onmouseenter = () => item.style.background = 'var(--surface3)';
     item.onmouseleave = () => item.style.background = '';
     item.onclick = (e) => {
       e.stopPropagation();
       const nm = PROVIDER_META[p] || { label: p };
-      trigger.innerHTML = (nm.logo ? logoHtml(nm, 14) : '') + '<span style="flex:1">' + nm.label + '</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:10px;height:10px;color:var(--text3)"><polyline points="6 9 12 15 18 9"/></svg>';
+      trigger.innerHTML = (nm.logo ? logoHtml(nm, 14) : '') + '<span style="flex:1">' + esc(nm.label) + '</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:10px;height:10px;color:var(--text3)"><polyline points="6 9 12 15 18 9"/></svg>';
       menu.style.display = 'none'; sel.value = p;
       if (onChange) onChange(p);
     };
@@ -80,7 +80,7 @@ function renderReasoningEffort() {
           ${EFFORT_OPTIONS.map(e => `<option value="${e}" ${e === current ? 'selected' : ''}>${e}</option>`).join('')}
         </select>
         <span style="font-size:11px;padding:2px 8px;border-radius:4px;background:${current === 'default' ? 'var(--surface3)' : 'var(--accentDim)'};color:${current === 'default' ? 'var(--text3)' : 'var(--accent2)'}">
-          ${current === 'default' ? 'not set' : '✓ ' + current}
+          ${current === 'default' ? 'not set' : '✓ ' + esc(current)}
         </span>
       </div>`;
     }).join('');

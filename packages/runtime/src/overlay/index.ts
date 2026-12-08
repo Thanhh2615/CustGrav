@@ -21,6 +21,7 @@ window.addEventListener('DOMContentLoaded', () => {
   state.onDiscoverLocal = modelManager.discoverLocal;
   state.onOpenGateway = modelManager.openGateway;
   state.onOpenDiagnostics = modelManager.openDiagnostics;
+  state.onOpenOrchestratorRoles = modelManager.openOrchestratorRoles;
   state.onFindSettingsMount = pickerObserver.findSettingsMount;
   state.onSyncModelTriggerEffort = pickerObserver.syncModelTriggerEffort;
 

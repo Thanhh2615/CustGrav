@@ -57,7 +57,7 @@ export const ADAPTIVE_ANTHROPIC_PATTERN =
 export const DEEPSEEK_PATTERN = /deepseek/i;
 export const CLAUDE_PATTERN = /(?:claude|opus|sonnet|(?:^|[^a-z0-9])(?:haiku|fable)(?=$|[^a-z0-9]))/i;
 export const IMAGE_SUPPORT_PATTERN =
-  /gpt-4o|gpt-4-turbo|claude|gemini|vision|llava|qwenvl|pixtral|yi-vision|cogvlm|kimi|moonshot|(?:^|[^a-z0-9])(?:gpt-5|o3|o4)(?=$|[^a-z0-9])/i;
+  /gpt-4o|gpt-4-turbo|claude|gemini|vision|llava|pixtral|yi-vision|cogvlm|kimi|moonshot|(?:^|[^a-z0-9])(?:gpt-4\.[15]|gpt-[5-9]|qwen[\d.]*-?vl|glm-[4-9](?:\.\d+)?v|o3|o4)(?=$|[^a-z0-9])/i;
 export const TEXT_ONLY_IMAGE_PATTERN = /audio|embedding|embed-|(?:^|[^a-z0-9])o3-mini(?=$|[^a-z0-9])/i;
 export const DEEPSEEK_IMAGE_PATTERN =
   /(?:^|[\s/])(?:deepseek[-_ ]?vl2?|janus(?:[-_ ]?pro)?|deepseek-flash|deepseek-v4\.1-flash)(?=$|[-_:/\s])/i;

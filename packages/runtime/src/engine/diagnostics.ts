@@ -159,9 +159,7 @@ export function beginDiagnosticRequest(input: {
     },
     isCacheUnknown(): boolean {
       return (
-        usage.inputTokens !== undefined &&
-        usage.cachedTokens === undefined &&
-        usage.cacheCreateTokens === undefined
+        usage.inputTokens !== undefined && usage.cachedTokens === undefined && usage.cacheCreateTokens === undefined
       );
     },
     finish(result: {
@@ -182,7 +180,9 @@ export function beginDiagnosticRequest(input: {
       if (requestEpoch !== epoch) return;
       const status = count(result.status);
       const headerLatencyMs =
-        typeof result.headerLatencyMs === 'number' && Number.isFinite(result.headerLatencyMs) && result.headerLatencyMs >= 0
+        typeof result.headerLatencyMs === 'number' &&
+        Number.isFinite(result.headerLatencyMs) &&
+        result.headerLatencyMs >= 0
           ? Math.round(result.headerLatencyMs)
           : undefined;
       const ttftMs =
@@ -250,12 +250,12 @@ export function getDiagnostics() {
   const total = (key: 'inputTokens' | 'outputTokens' | 'cachedTokens' | 'cacheCreateTokens' | 'thoughtTokens') =>
     requests.reduce((sum, r) => sum + (r[key] ?? 0), 0);
   const avgLatencyMs =
-    requests.length > 0
-      ? Math.round(requests.reduce((sum, r) => sum + r.latencyMs, 0) / requests.length)
-      : undefined;
+    requests.length > 0 ? Math.round(requests.reduce((sum, r) => sum + r.latencyMs, 0) / requests.length) : undefined;
   const ttftValues = requests.filter((r) => typeof r.ttftMs === 'number').map((r) => r.ttftMs as number);
   const avgTtftMs =
-    ttftValues.length > 0 ? Math.round(ttftValues.reduce((sum, value) => sum + value, 0) / ttftValues.length) : undefined;
+    ttftValues.length > 0
+      ? Math.round(ttftValues.reduce((sum, value) => sum + value, 0) / ttftValues.length)
+      : undefined;
   const cacheMeasured = requests.filter((r) => (r.inputTokens ?? 0) > 0 && r.cachedTokens !== undefined);
   const cacheInputTokens = cacheMeasured.reduce((sum, r) => sum + (r.inputTokens ?? 0), 0);
   const cacheHitTokens = cacheMeasured.reduce((sum, r) => sum + (r.cachedTokens ?? 0), 0);
@@ -312,12 +312,7 @@ export function getDiagnostics() {
     }
   }
   const perModel = [...groups.values()]
-    .sort(
-      (a, b) =>
-        b.requests - a.requests ||
-        a.model.localeCompare(b.model) ||
-        a.provider.localeCompare(b.provider),
-    )
+    .sort((a, b) => b.requests - a.requests || a.model.localeCompare(b.model) || a.provider.localeCompare(b.provider))
     .slice(0, 30)
     .map((group) => ({
       model: group.model,
@@ -375,4 +370,42 @@ export function clearDiagnostics() {
   requests.length = 0;
   startedAt = Date.now();
   return { success: true };
+}
+
+export interface OrchestratorRolesDiagnosticsSnapshot {
+  aicodeMendelActive: boolean;
+  aicodeFetchConfigSeen: boolean;
+  seedDrift: boolean;
+  lastEvent?: string | null;
+  counters?: {
+    cloudCodeMerged: number;
+    aicodeMerged: number;
+    synthesized: number;
+    seedDrift: number;
+    parseWarnings: number;
+    unchanged: number;
+  };
+}
+
+let orchestratorRolesDiagnostics: OrchestratorRolesDiagnosticsSnapshot = {
+  aicodeMendelActive: false,
+  aicodeFetchConfigSeen: false,
+  seedDrift: false,
+};
+
+export function setOrchestratorRolesDiagnostics(snapshot: OrchestratorRolesDiagnosticsSnapshot): void {
+  orchestratorRolesDiagnostics = {
+    aicodeMendelActive: Boolean(snapshot.aicodeMendelActive),
+    aicodeFetchConfigSeen: Boolean(snapshot.aicodeFetchConfigSeen),
+    seedDrift: Boolean(snapshot.seedDrift),
+    ...(snapshot.lastEvent !== undefined ? { lastEvent: snapshot.lastEvent } : {}),
+    ...(snapshot.counters ? { counters: { ...snapshot.counters } } : {}),
+  };
+}
+
+export function getOrchestratorRolesDiagnostics(): OrchestratorRolesDiagnosticsSnapshot {
+  return {
+    ...orchestratorRolesDiagnostics,
+    ...(orchestratorRolesDiagnostics.counters ? { counters: { ...orchestratorRolesDiagnostics.counters } } : {}),
+  };
 }

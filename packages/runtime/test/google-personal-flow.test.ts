@@ -258,10 +258,17 @@ describe('personal Google account onboarding through real local protocol fixture
     expect(() => googleAccountEndpoint({ id: 'unsafe', cloudCodeEndpoint: 'https://attacker.example' })).toThrow(
       'official',
     );
+    expect(() =>
+      googleAccountEndpoint(
+        { id: 'a', cloudCodeEndpoint: 'https://cloudcode-pa.googleapis.com' },
+        'http://127.0.0.1:1234',
+      ),
+    ).toThrow('official service');
     expect(
       googleAccountEndpoint(
         { id: 'a', cloudCodeEndpoint: 'https://cloudcode-pa.googleapis.com' },
         'http://127.0.0.1:1234',
+        { allowLoopbackHttp: true },
       ),
     ).toBe('http://127.0.0.1:1234/');
     expect(

@@ -42,7 +42,9 @@ function sanitizeCircuitKey(key: string): string {
   try {
     const parts: unknown = JSON.parse(key);
     if (Array.isArray(parts)) {
-      return JSON.stringify(parts.map((part, index) => (index === 1 && typeof part === 'string' ? sanitizeCircuitUrl(part) : part)));
+      return JSON.stringify(
+        parts.map((part, index) => (index === 1 && typeof part === 'string' ? sanitizeCircuitUrl(part) : part)),
+      );
     }
   } catch {
     // Not a structured key; fall through to best-effort URL sanitization.
@@ -135,7 +137,8 @@ export class CircuitBreaker {
   fail(key: string, options: CircuitBreakerOptions = {}, token?: symbol): void {
     if (options.enabled === false) return;
     const state = this.states.get(key) || { failures: 0, probing: false };
-    const ownsProbe = state.probing && (token === state.probeOwner || (token === undefined && state.probeOwner === undefined));
+    const ownsProbe =
+      state.probing && (token === state.probeOwner || (token === undefined && state.probeOwner === undefined));
     state.failures += 1;
     if (ownsProbe || state.failures >= (options.failureThreshold ?? 3)) state.openedAt = this.now();
     if (ownsProbe) {

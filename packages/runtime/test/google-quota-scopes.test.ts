@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as http from 'node:http';
 import https from 'node:https';
 import { once } from 'node:events';
@@ -7,12 +7,15 @@ import {
   fetchGoogleQuota,
   recordGoogleAccountFailure,
   resetGoogleAccountState,
+  setGoogleLoopbackHttpForTests,
   type GoogleAccount,
 } from '../src/fleet/google-accounts';
 import { getOfficialQuota, recordOfficialQuota, type OfficialQuotaScope } from '../src/engine/shared';
 
 const servers: http.Server[] = [];
+beforeEach(() => setGoogleLoopbackHttpForTests(true));
 afterEach(async () => {
+  setGoogleLoopbackHttpForTests(false);
   vi.restoreAllMocks();
   resetGoogleAccountState();
   for (const server of servers) server.closeAllConnections();

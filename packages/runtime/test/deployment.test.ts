@@ -23,9 +23,10 @@ import {
   sharedLsServer,
 } from './fixtures/shared-ls-runtime';
 
-// Real ASAR packing can exceed the default 5 seconds on a busy Windows disk.
+// Real ASAR packing can exceed 20 seconds on a busy Windows disk under parallel Vitest load.
 // Allow it to finish before cleanup removes files still being packed.
-vi.setConfig({ testTimeout: 20000 });
+const HEAVY_ASAR_TIMEOUT = process.platform === 'win32' ? 60_000 : 45_000;
+vi.setConfig({ testTimeout: process.platform === 'win32' ? 60_000 : 30_000, hookTimeout: 30_000 });
 
 const roots: string[] = [];
 const installer = fileURLToPath(new URL('../../cli/commands/host.mjs', import.meta.url));
@@ -119,13 +120,30 @@ async function fixture(options: { binary?: string; main?: string } = {}) {
   return { root, resources, dist };
 }
 
+function removeTempRootWithRetry(resolved: string) {
+  try {
+    fs.rmSync(resolved, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (process.platform === 'win32' && (code === 'EPERM' || code === 'EBUSY' || code === 'ENOTEMPTY')) {
+      try {
+        fs.rmSync(resolved, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+      } catch {
+        // Ignore transient Windows handle-release lag during temp teardown so passing assertions stay green.
+      }
+      return;
+    }
+    throw error;
+  }
+}
+
 afterEach(() => {
   asar.uncacheAll();
   for (const root of roots.splice(0)) {
     const resolved = path.resolve(root);
     expect(path.dirname(resolved)).toBe(path.resolve(os.tmpdir()));
     expect(path.basename(resolved)).toMatch(/^custgrav-deployment-test-/);
-    fs.rmSync(resolved, { recursive: true, force: true });
+    removeTempRootWithRetry(resolved);
   }
 });
 
@@ -139,14 +157,18 @@ describe('standalone deployment with real ASAR fixtures', () => {
     await deploy(f, noRunningProcesses);
     expect(readArchive(f.resources, 'dist/lsDefaults.js')).toBe(sharedLsDefaults);
     expect(readArchive(f.resources, 'dist/languageServer.js')).toContain('args[args.indexOf(flag) + 1]');
+    expect(readArchive(f.resources, 'dist/languageServer.js')).toContain("env['AICODE_ENDPOINT_URL']");
     await deploy(f, noRunningProcesses);
     expect(readArchive(f.resources, 'dist/lsDefaults.js')).toBe(sharedLsDefaults);
     expect(readArchive(f.resources, 'dist/languageServer.js').match(/const __custgravProxyUrl/g)).toHaveLength(
       1,
     );
+    expect(
+      readArchive(f.resources, 'dist/languageServer.js').match(/env\['AICODE_ENDPOINT_URL'\] =/g),
+    ).toHaveLength(1);
     await deploy({ resources: f.resources, restore: true }, noRunningProcesses);
     expect(fingerprint(f.resources)).toEqual(original);
-  });
+  }, HEAVY_ASAR_TIMEOUT);
 
   it('checks, deploys and restores the 2.32/2.33 shared-defaults layout', async () => {
     const f = await fixture();
@@ -159,7 +181,7 @@ describe('standalone deployment with real ASAR fixtures', () => {
     expect(readArchive(f.resources, 'dist/languageServer.js')).toContain('args[args.indexOf(flag) + 1]');
     await deploy({ resources: f.resources, restore: true }, noRunningProcesses);
     expect(fingerprint(f.resources)).toEqual(original);
-  });
+  }, HEAVY_ASAR_TIMEOUT);
 
   it('includes every relative runtime dependency in the deployed addon', () => {
     expect(REQUIRED_BUILD_FILES.length).toBeGreaterThan(0);
@@ -233,7 +255,7 @@ describe('standalone deployment with real ASAR fixtures', () => {
       'unlisted 2.0.1',
     );
     expect(state(f.resources).original).toEqual(original);
-  });
+  }, HEAVY_ASAR_TIMEOUT);
 
   it('keeps new runtime files unpacked when their original ancestor directory was unpacked', async () => {
     const f = await fixture();
@@ -439,7 +461,7 @@ describe('standalone deployment with real ASAR fixtures', () => {
     expect(state(f.resources).backupId).toBe(manifest.backupId);
     await deploy({ resources: f.resources, restore: true }, noRunningProcesses);
     expect(fingerprint(f.resources)).toEqual(original);
-  });
+  }, HEAVY_ASAR_TIMEOUT);
 
   it('refuses an unfamiliar runtime during preflight without creating state or changing bytes', async () => {
     const f = await fixture();
@@ -574,7 +596,7 @@ describe('standalone deployment with real ASAR fixtures', () => {
     await installVendor(f.root, path.join(app, 'Contents/Resources'));
     const result = spawnSync(process.execPath, [installer, '--resources', app], { encoding: 'utf8' });
     expect(result.stderr).toContain('invalidates its code signature');
-    expect(result.stderr).toContain('npm run mac:clone');
+    expect(result.stderr).toContain('custgrav host clone-mac');
   });
 
   it('leaves an unpacked macOS IDE untouched and the real CLI reports a nonzero exit', async () => {
@@ -633,7 +655,7 @@ describe('optional fixed-port Windows language-server patch', () => {
     expect(JSON.parse(readArchive(f.resources, 'antigravity-proxy.json'))).toEqual({ requiredPort: 50999 });
     await deploy({ resources: f.resources, restore: true }, noRunningProcesses);
     expect(fingerprint(f.resources)).toEqual(original);
-  });
+  }, HEAVY_ASAR_TIMEOUT);
 
   it('honors an already-patched legacy endpoint without rewriting the binary', async () => {
     const f = await fixture({ binary: patchedEndpoint });
@@ -883,7 +905,7 @@ describe('preload bundle sandbox and orphan-file invariants', () => {
         ),
       ).toThrow(/UNSUPPORTED_RUNTIME/);
     }
-  });
+  }, HEAVY_ASAR_TIMEOUT);
 
   it('produces byte-identical LF output across LF and CRLF sources, clears failed loader cache entries, and refuses overwriting output before validation', async () => {
     const { buildPreloadSource, emitPreloadBundle, watchPreloadBundle } =

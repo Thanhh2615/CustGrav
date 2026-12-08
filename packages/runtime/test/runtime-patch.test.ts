@@ -69,7 +69,11 @@ function fixture(
   return { files, readVendor, readBuild, plan };
 }
 
-function serverFixture(source = vendorServer, defaults?: string) {
+function serverFixture(
+  source = vendorServer,
+  defaults?: string,
+  shellEnv: Record<string, string> = { VENDOR_ENV: 'preserved' },
+) {
   const patched = fixture({
     'dist/languageServer.js': source,
     ...(defaults === undefined ? {} : { 'dist/lsDefaults.js': defaults }),
@@ -93,6 +97,7 @@ function serverFixture(source = vendorServer, defaults?: string) {
   runInNewContext(patched, {
     exports,
     record,
+    shellEnv,
     require: (name: string) => {
       if (name === './lsDefaults') return sharedExports;
       expect(name).toBe('./custgrav/engine/server');
@@ -132,8 +137,52 @@ describe('vendor runtime adapter', () => {
     expect(result.args).not.toContain('--csrf_token');
     expect(result.args.join(' ')).not.toContain('fixture-csrf');
     expect(result.args.join(' ')).not.toContain('fixture-bridge-token');
-    expect(result.env).toEqual({ VENDOR_ENV: 'preserved', ANTIGRAVITY_SERVER_CSRF_TOKEN: 'fixture-csrf' });
+    expect(result.env).toEqual({
+      VENDOR_ENV: 'preserved',
+      ANTIGRAVITY_SERVER_CSRF_TOKEN: 'fixture-csrf',
+      AICODE_ENDPOINT_URL: 'http://127.0.0.1:61001',
+    });
     expect(result.stdin).toBe('fixture-bridge-token');
+  });
+
+  it('preserves explicit non-empty AICODE_ENDPOINT_URL, fills empty/blank values, and never mutates shellEnv or process.env', async () => {
+    const previousProcessAicode = process.env.AICODE_ENDPOINT_URL;
+    const dynamicShellServer = sharedLsServer.replace("{ VENDOR_ENV: 'preserved' }", 'shellEnv');
+    const explicitShell = {
+      VENDOR_ENV: 'preserved',
+      AICODE_ENDPOINT_URL: 'http://127.0.0.1:59999',
+    };
+    const explicitFixture = serverFixture(dynamicShellServer, sharedLsDefaults, explicitShell);
+    const explicitResult = await explicitFixture.exports.startLanguageServer(60123, 'csrf');
+    expect(explicitResult.env).toEqual({
+      VENDOR_ENV: 'preserved',
+      AICODE_ENDPOINT_URL: 'http://127.0.0.1:59999',
+      ANTIGRAVITY_SERVER_CSRF_TOKEN: 'csrf',
+    });
+
+    for (const emptyValue of ['', '   ']) {
+      const blankShell = { VENDOR_ENV: 'preserved', AICODE_ENDPOINT_URL: emptyValue };
+      const blankFixture = serverFixture(dynamicShellServer, sharedLsDefaults, blankShell);
+      const blankResult = await blankFixture.exports.startLanguageServer(60123, 'csrf');
+      expect(blankResult.env).toEqual({
+        VENDOR_ENV: 'preserved',
+        AICODE_ENDPOINT_URL: 'http://127.0.0.1:61001',
+        ANTIGRAVITY_SERVER_CSRF_TOKEN: 'csrf',
+      });
+      expect(blankShell).toEqual({ VENDOR_ENV: 'preserved', AICODE_ENDPOINT_URL: emptyValue });
+    }
+
+    const inheritedProtoServer = sharedLsServer.replace(
+      'const env = { ...loginShellEnv, ANTIGRAVITY_SERVER_CSRF_TOKEN: csrf };',
+      'const env = { __proto__: shellEnv, VENDOR_ENV: loginShellEnv.VENDOR_ENV, ANTIGRAVITY_SERVER_CSRF_TOKEN: csrf };',
+    );
+    const inheritedFixture = serverFixture(inheritedProtoServer, sharedLsDefaults, {
+      AICODE_ENDPOINT_URL: 'https://polluted.example',
+    });
+    const inheritedResult = await inheritedFixture.exports.startLanguageServer(60123, 'csrf');
+    expect(Object.hasOwn(inheritedResult.env!, 'AICODE_ENDPOINT_URL')).toBe(true);
+    expect(inheritedResult.env!.AICODE_ENDPOINT_URL).toBe('http://127.0.0.1:61001');
+    expect(process.env.AICODE_ENDPOINT_URL).toBe(previousProcessAicode);
   });
 
   it('leaves shared vendor endpoints intact for WSL, including after a local launch', async () => {
@@ -150,6 +199,7 @@ describe('vendor runtime adapter', () => {
     );
     expect(result.args).not.toContain('--inference_api_server_url');
     expect(result.args).toContain('--exit_on_stdin_close');
+    expect(result.env).toEqual({ VENDOR_ENV: 'preserved', ANTIGRAVITY_SERVER_CSRF_TOKEN: 'csrf' });
   });
 
   // 2.32 and 2.33 pass the CSRF token through baseLsArgs as two plain entries (#56, #57).
@@ -237,6 +287,110 @@ describe('vendor runtime adapter', () => {
       'unknown inference default',
       sharedLsServer,
       sharedLsDefaults.replace("'--standalone'", "'--inference_api_server_url', 'https://other.example'"),
+    ],
+    [
+      'nested env declaration',
+      sharedLsServer.replace(
+        'const env = { ...loginShellEnv, ANTIGRAVITY_SERVER_CSRF_TOKEN: csrf };',
+        'let outEnv; if (!wsl) { const env = { ...loginShellEnv }; outEnv = env; }',
+      ),
+      sharedLsDefaults,
+    ],
+    [
+      'duplicate env declaration',
+      sharedLsServer.replace(
+        'const env = { ...loginShellEnv, ANTIGRAVITY_SERVER_CSRF_TOKEN: csrf };',
+        'const env = { ...loginShellEnv }; { const env = {}; void env; }',
+      ),
+      sharedLsDefaults,
+    ],
+    [
+      'non-object-literal env declaration',
+      sharedLsServer.replace(
+        'const env = { ...loginShellEnv, ANTIGRAVITY_SERVER_CSRF_TOKEN: csrf };',
+        'const env = Object.assign({}, loginShellEnv);',
+      ),
+      sharedLsDefaults,
+    ],
+    [
+      'multi-declarator env statement',
+      sharedLsServer.replace(
+        'const env = { ...loginShellEnv, ANTIGRAVITY_SERVER_CSRF_TOKEN: csrf };',
+        'const extra = 1, env = { ...loginShellEnv };',
+      ),
+      sharedLsDefaults,
+    ],
+    [
+      'existing AICODE_ENDPOINT_URL string literal',
+      sharedLsServer.replace(
+        'resolve({ args, wsl, env, stdin: hostBridgeToken });',
+        "env['AICODE_ENDPOINT_URL'] = 'https://aicode.googleapis.com';\n    resolve({ args, wsl, env, stdin: hostBridgeToken });",
+      ),
+      sharedLsDefaults,
+    ],
+    [
+      'existing AICODE_ENDPOINT_URL template literal',
+      sharedLsServer.replace(
+        'resolve({ args, wsl, env, stdin: hostBridgeToken });',
+        "env[`AICODE_ENDPOINT_URL`] = 'https://aicode.googleapis.com';\n    resolve({ args, wsl, env, stdin: hostBridgeToken });",
+      ),
+      sharedLsDefaults,
+    ],
+    [
+      'existing AICODE_ENDPOINT_URL property identifier',
+      sharedLsServer.replace(
+        'resolve({ args, wsl, env, stdin: hostBridgeToken });',
+        "env.AICODE_ENDPOINT_URL = 'https://aicode.googleapis.com';\n    resolve({ args, wsl, env, stdin: hostBridgeToken });",
+      ),
+      sharedLsDefaults,
+    ],
+    [
+      'existing concatenated AICODE_ENDPOINT_URL literal',
+      sharedLsServer.replace(
+        'resolve({ args, wsl, env, stdin: hostBridgeToken });',
+        "env['AICODE_' + 'ENDPOINT_URL'] = 'https://aicode.googleapis.com';\n    resolve({ args, wsl, env, stdin: hostBridgeToken });",
+      ),
+      sharedLsDefaults,
+    ],
+    [
+      'mutable let env declaration',
+      sharedLsServer.replace(
+        'const env = { ...loginShellEnv, ANTIGRAVITY_SERVER_CSRF_TOKEN: csrf };',
+        'let env = { ...loginShellEnv, ANTIGRAVITY_SERVER_CSRF_TOKEN: csrf };',
+      ),
+      sharedLsDefaults,
+    ],
+    [
+      'mutable var env declaration',
+      sharedLsServer.replace(
+        'const env = { ...loginShellEnv, ANTIGRAVITY_SERVER_CSRF_TOKEN: csrf };',
+        'var env = { ...loginShellEnv, ANTIGRAVITY_SERVER_CSRF_TOKEN: csrf };',
+      ),
+      sharedLsDefaults,
+    ],
+    [
+      'destructured env object binding',
+      sharedLsServer.replace(
+        'const env = { ...loginShellEnv, ANTIGRAVITY_SERVER_CSRF_TOKEN: csrf };',
+        'const { env } = { env: { ...loginShellEnv } };',
+      ),
+      sharedLsDefaults,
+    ],
+    [
+      'destructured env array binding',
+      sharedLsServer.replace(
+        'const env = { ...loginShellEnv, ANTIGRAVITY_SERVER_CSRF_TOKEN: csrf };',
+        'const [env] = [{ ...loginShellEnv }];',
+      ),
+      sharedLsDefaults,
+    ],
+    [
+      'inline AICODE_ENDPOINT_URL without env variable',
+      legacySharedLsServer.replace(
+        'resolve({ args, wsl });',
+        "resolve({ args, wsl, env: { AICODE_ENDPOINT_URL: 'https://aicode.googleapis.com' } });",
+      ),
+      legacySharedLsDefaults,
     ],
   ])('rejects an unrecognized shared-defaults layout: %s', (_label, server, defaults) => {
     expect(() => fixture({ 'dist/languageServer.js': server, 'dist/lsDefaults.js': defaults }).plan()).toThrow(

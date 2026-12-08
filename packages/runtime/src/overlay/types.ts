@@ -11,33 +11,61 @@ export interface CustomModelEntry {
   apiUrl: string;
   externalModelName: string;
   apiFormat?: string;
+  authMode?: 'api-key' | 'codex-local';
   enabled?: boolean;
   supportsThinking?: boolean;
   thinkingBudget?: number;
   reasoningEffort?: string;
   defaultReasoningEffort?: string;
   supportedReasoningEfforts?: string[];
+  effectiveReasoningEfforts?: string[];
   nativeCatalogId?: string;
   nativeModelId?: string;
   nativePickerAvailable?: boolean;
   nativeRoles?: ('orchestrator' | 'executor')[];
+  backgroundGuard?: {
+    enabled: boolean;
+    effort?: 'minimal' | 'low' | 'medium';
+    maxApproxTokens?: number;
+  };
   allowUnauthorized?: boolean;
   encrypted?: boolean;
   [key: string]: unknown;
+}
+export interface UpstreamUpdateCommit {
+  sha: string;
+  message: string;
+  date?: string;
 }
 export interface UpstreamUpdateResult extends ActionResult {
   repo?: string;
   branch?: string;
   currentVersion?: string;
   currentCommit?: string;
+  currentBranch?: string;
   latestCommit?: string;
   latestCommitFull?: string;
   latestMessage?: string;
+  latestNotes?: string;
   latestDate?: string;
+  aheadBy?: number;
+  commits?: UpstreamUpdateCommit[];
   commitUrl?: string;
   compareUrl?: string;
   repoUrl?: string;
   upToDate?: boolean;
+  canAutoUpdate?: boolean;
+  autoUpdateMode?: 'desktop-staged' | 'standalone-reload' | 'manual';
+  autoUpdateReason?: string;
+  updateCommand?: string;
+}
+export interface ApplyUpdateResult extends ActionResult {
+  mode?: 'desktop-staged' | 'standalone-restart' | 'built' | 'up-to-date';
+  code?: string;
+  fromCommit?: string;
+  toCommit?: string;
+  logPath?: string;
+  updateCommand?: string;
 }
 export interface ProviderPreset {
   id: string;
@@ -60,6 +88,8 @@ export interface ModelChoice {
   maxOutputTokens?: number;
   supportsVision?: boolean;
   supportsThinking?: boolean;
+  supportedReasoningEfforts?: string[];
+  defaultReasoningEffort?: string;
   pricing?: ModelPricing;
 }
 export interface ActionResult {
@@ -75,6 +105,77 @@ export interface ToolProbeResult extends ActionResult {
   roundTripVerified?: boolean;
   latencyMs?: number;
 }
+export type OrchestratorRolesFallbackMode = 'auto' | 'never';
+export type OrchestratorRolesMergeMode = 'merge' | 'replace';
+export type OrchestratorRolesPlacement = 'append' | 'prepend';
+export type OrchestratorRoleIdMode = 'exact' | 'group' | 'both';
+
+export interface OrchestratorRoleListPair {
+  orchestrators?: string[];
+  executors?: string[];
+}
+
+export interface OrchestratorRolesConfigEntry {
+  schemaVersion: 1;
+  fallbackSynthesis: OrchestratorRolesFallbackMode;
+  mode: OrchestratorRolesMergeMode;
+  customPlacement: OrchestratorRolesPlacement;
+  filterByUpstreamCatalog: boolean;
+  roleIdMode: OrchestratorRoleIdMode;
+  nativeSeeds?: OrchestratorRoleListPair;
+  pinned?: OrchestratorRoleListPair;
+  exclude?: OrchestratorRoleListPair;
+  swarmDefaultWorkerModel?: string;
+  includeCustomInSwarmSuggestedModels?: boolean;
+}
+
+export interface OrchestratorRolesPayload {
+  success?: boolean;
+  config: OrchestratorRolesConfigEntry;
+  defaults: OrchestratorRolesConfigEntry;
+  effectiveRoles: { orchestrators: string[]; executors: string[] };
+  configSource: 'default' | 'file' | 'corrupt-fallback';
+}
+
+export interface ModelMetadataRefreshResult extends ActionResult {
+  found: boolean;
+  modelName?: string;
+  externalModelName?: string;
+  supportsThinking?: boolean;
+  supportedReasoningEfforts?: string[];
+  defaultReasoningEffort?: string;
+  supportsVision?: boolean;
+  supportsPdf?: boolean;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+}
+
+export interface RestartRuntimeResult extends ActionResult {
+  mode?: 'app-relaunch' | 'proxy-reload';
+  resetCircuits?: number;
+}
+
+export interface OrchestratorRolesDiagnostics {
+  aicodeMendelActive?: boolean;
+  aicodeFetchConfigSeen?: boolean;
+  seedDrift?: boolean;
+  lastEvent?: string | null;
+  configSource?: 'default' | 'file' | 'corrupt-fallback';
+  fallbackSynthesis?: OrchestratorRolesFallbackMode;
+  mode?: OrchestratorRolesMergeMode;
+  roleIdMode?: OrchestratorRoleIdMode;
+  orchestratorCount?: number;
+  executorCount?: number;
+  counters?: {
+    cloudCodeMerged: number;
+    aicodeMerged: number;
+    synthesized: number;
+    seedDrift: number;
+    parseWarnings: number;
+    unchanged: number;
+  };
+}
+
 export interface DiscoveryResult extends ActionResult {
   models?: ModelChoice[];
 }
@@ -101,6 +202,7 @@ export interface DiagnosticsSummary {
 export interface DiagnosticsSnapshot extends ActionResult {
   active: number;
   summary: DiagnosticsSummary;
+  orchestratorRoles?: OrchestratorRolesDiagnostics;
   recentModels: string[];
   requests: {
     model: string;
@@ -162,10 +264,15 @@ export interface CustomModelsUiPrefs {
   showConfig: boolean;
   showDisabled: boolean;
   collapsedGroups: string[];
+  autoCheckUpdates?: boolean;
+  skippedCommit?: string;
+  lastUpdateCheckAt?: number;
+  lastUpdateResult?: UpstreamUpdateResult;
 }
 export const PROVIDER_DISPLAY_LABELS: Record<string, string> = {
   openai: 'OpenAI',
   'openai-responses': 'OpenAI Responses',
+  'openai-codex': 'OpenAI Codex (ChatGPT OAuth)',
   anthropic: 'Anthropic',
   google: 'Google Gemini',
   'google-cloudcode': 'Google Cloud Code',
@@ -206,6 +313,9 @@ export const PROVIDER_DISPLAY_LABELS: Record<string, string> = {
 
 export const NORMAL_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
 export const STANDARD_DEFAULT_EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']);
+export const NO_THINK_PREFIX_PATTERN = /^no-?think\//i;
+export const ADAPTIVE_ANTHROPIC_PATTERN =
+  /(?:^|[/.])(?:(?:claude-)?(?:opus|sonnet|haiku|fable)-|claude-)(?:4[.-][6-9]|[5-9])(?=$|[^0-9])/i;
 export const LEGACY_ANTHROPIC_PROVIDERS = new Set(['deepseek', 'kimi', 'fireworks', 'lmstudio', 'llamacpp']);
 export const STATIC_ANTHROPIC_PROVIDERS = new Set([
   'anthropic',
@@ -272,10 +382,9 @@ export interface ModelManagerPanel {
   openModelModal: (existing?: CustomModelEntry, mode?: 'edit' | 'duplicate' | 'discover') => Promise<void>;
   openImportExport: (kind: 'import' | 'export') => Promise<void>;
   discoverLocal: () => Promise<void>;
-  openGenerationTest: (model: CustomModelEntry) => void;
-  openToolTest: (model: CustomModelEntry) => void;
   openDiagnostics: () => Promise<void>;
   openGateway: () => Promise<void>;
+  openOrchestratorRoles: () => Promise<void>;
 }
 
 export interface PickerObserver {
@@ -293,6 +402,7 @@ export interface PreloadState {
   fleetBusy: boolean;
   cancelModalOperation: (() => void) | undefined;
   customModelsCache: { models: CustomModelEntry[]; ts: number };
+  providersCache: ProviderPreset[];
   knownNativeLabels: Set<string>;
   customCatalogLabels: Map<string, string>;
   ambiguousCustomModels: Set<string>;
@@ -307,6 +417,7 @@ export interface PreloadState {
   onDiscoverLocal: () => Promise<void>;
   onOpenGateway: () => Promise<void>;
   onOpenDiagnostics: () => Promise<void>;
+  onOpenOrchestratorRoles: () => Promise<void>;
 }
 
 export function createPreloadState(): PreloadState {
@@ -316,6 +427,7 @@ export function createPreloadState(): PreloadState {
     fleetBusy: false,
     cancelModalOperation: undefined,
     customModelsCache: { models: [], ts: 0 },
+    providersCache: [],
     knownNativeLabels: new Set<string>(),
     customCatalogLabels: new Map<string, string>(),
     ambiguousCustomModels: new Set<string>(),
@@ -330,6 +442,7 @@ export function createPreloadState(): PreloadState {
     onDiscoverLocal: async () => {},
     onOpenGateway: async () => {},
     onOpenDiagnostics: async () => {},
+    onOpenOrchestratorRoles: async () => {},
   };
 }
 
@@ -356,8 +469,20 @@ export const storageAPI = {
   getPresets: (): Promise<ProviderPreset[]> => ipcRenderer.invoke('storage:get-provider-presets'),
   discoverModels: (params: Partial<CustomModelEntry>): Promise<DiscoveryResult> =>
     ipcRenderer.invoke('storage:discover-models', params),
+  refreshModelMetadata: (name: string, externalModelName?: string): Promise<ModelMetadataRefreshResult> =>
+    ipcRenderer.invoke('storage:refresh-model-metadata', name, externalModelName),
+  getOrchestratorRolesConfig: (): Promise<OrchestratorRolesPayload> =>
+    ipcRenderer.invoke('storage:get-orchestrator-roles-config'),
+  saveOrchestratorRolesConfig: (
+    config: OrchestratorRolesConfigEntry,
+  ): Promise<ActionResult & OrchestratorRolesPayload> =>
+    ipcRenderer.invoke('storage:save-orchestrator-roles-config', config),
+  resetOrchestratorRolesConfig: (): Promise<ActionResult & OrchestratorRolesPayload> =>
+    ipcRenderer.invoke('storage:reset-orchestrator-roles-config'),
   checkUpstreamUpdate: (): Promise<UpstreamUpdateResult> => ipcRenderer.invoke('storage:check-upstream-update'),
+  applyUpstreamUpdate: (): Promise<ApplyUpdateResult> => ipcRenderer.invoke('storage:apply-upstream-update'),
   openUpstreamUrl: (url: string): Promise<ActionResult> => ipcRenderer.invoke('storage:open-upstream-url', url),
+  restartRuntime: (): Promise<RestartRuntimeResult> => ipcRenderer.invoke('storage:restart-runtime'),
 };
 
 export const requireSuccess = (result: ActionResult): ActionResult => {

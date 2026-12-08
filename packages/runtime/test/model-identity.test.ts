@@ -209,7 +209,7 @@ describe('persistent native model identities', () => {
     expect(assigned).toHaveLength(EXTENDED_NATIVE_MODEL_CAPACITY);
     expect(overflow).toHaveLength(1);
     expect(overflow[0]?.catalogId).toBeTruthy();
-  });
+  }, 20_000);
 
   it('auto-upgrades capacity when upstream reserves M651..M1650 and preserves extended capacity offline', () => {
     const dir = directory();

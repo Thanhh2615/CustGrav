@@ -43,8 +43,7 @@ export function needsCompaction(
   const window = contextWindow || 128000;
   const maxTokens = Math.floor(window * threshold);
   const hasLeadingDuplicateSystem =
-    !!system &&
-    messages.some(m => m.role === 'system' && typeof m.content === 'string' && m.content === system);
+    !!system && messages.some((m) => m.role === 'system' && typeof m.content === 'string' && m.content === system);
   const systemTokens = hasLeadingDuplicateSystem ? 0 : estimateSystemTokens(system);
   const messageTokens = estimateMessageTokens(messages);
   const toolTokens = estimateToolTokens(tools);
@@ -76,18 +75,20 @@ export function selectMessagesToCompact(
 }
 
 export function buildSummarizationPrompt(messages: OpenAIMessage[]): string {
-  const serialized = messages.map(msg => {
-    const role =
-      msg.role === 'system'
-        ? '[System]'
-        : msg.role === 'user'
-          ? '[User]'
-          : msg.role === 'tool'
-            ? '[Tool]'
-            : '[Assistant]';
-    const content = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content);
-    return `${role}: ${content}${msg.tool_calls ? '\nTool calls: ' + JSON.stringify(msg.tool_calls) : ''}`;
-  }).join('\n\n');
+  const serialized = messages
+    .map((msg) => {
+      const role =
+        msg.role === 'system'
+          ? '[System]'
+          : msg.role === 'user'
+            ? '[User]'
+            : msg.role === 'tool'
+              ? '[Tool]'
+              : '[Assistant]';
+      const content = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content);
+      return `${role}: ${content}${msg.tool_calls ? '\nTool calls: ' + JSON.stringify(msg.tool_calls) : ''}`;
+    })
+    .join('\n\n');
   return SUMMARIZATION_TEMPLATE + serialized;
 }
 
@@ -139,10 +140,12 @@ export async function compactIfNeeded(
       undefined,
       {
         maxTokens: 2048,
-        ...(cfg.effort === 'inherit' ? { temperature: 0.3 } : {
-          providerOptions: { openai: { reasoningEffort: cfg.effort } },
-          compactionEffort: cfg.effort,
-        }),
+        ...(cfg.effort === 'inherit'
+          ? { temperature: 0.3 }
+          : {
+              providerOptions: { openai: { reasoningEffort: cfg.effort } },
+              compactionEffort: cfg.effort,
+            }),
       },
       signal,
     );
@@ -183,6 +186,8 @@ export function getCompactionConfig() {
     threshold: parseFloat(process.env.COMPACTION_THRESHOLD || String(modelResolver.compactionThreshold)),
     tailTurns: parseInt(process.env.COMPACTION_TAIL_TURNS || String(modelResolver.compactionTailTurns), 10),
     model: process.env.COMPACTION_MODEL || modelResolver.compactionModel,
-    effort: validateCompactionEffort(process.env.COMPACTION_REASONING_EFFORT || modelResolver.compactionReasoningEffort),
+    effort: validateCompactionEffort(
+      process.env.COMPACTION_REASONING_EFFORT || modelResolver.compactionReasoningEffort,
+    ),
   };
 }

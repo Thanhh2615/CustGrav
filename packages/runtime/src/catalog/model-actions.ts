@@ -1,17 +1,34 @@
 /** Transport-independent addon actions shared by Electron IPC and the local IDE manager. */
-import type { createModelManager } from './model-management';
-import { getDiagnostics, clearDiagnostics, getRecentModelNames } from '../engine/diagnostics';
+import type { ApplyUpstreamUpdateContext, ApplyUpstreamUpdateOutcome, createModelManager } from './model-management';
+import {
+  getDiagnostics,
+  clearDiagnostics,
+  getOrchestratorRolesDiagnostics,
+  getRecentModelNames,
+} from '../engine/diagnostics';
 import { getProxyMetrics, getProxyUptimeSec, resetCircuitBreakers } from '../engine/request-executor';
 import { resolveApiFormat } from './providers';
 import * as path from 'node:path';
 import {
   allocateModelIdentities,
   NATIVE_MODEL_CAPACITY,
+  readModelIdentitiesSnapshot,
   resolveNativeModelCapacity,
 } from './model-identity';
 import { writeCustomModelCatalog, type CatalogSourceModel } from './catalog-manifest';
 import { nativeCatalogCapabilities, nativeModelExperiments, type CustomModelConfig } from '@custgrav/kernel';
 import { getContextInformation } from '../engine/chat-context';
+import { deriveEffectiveReasoningEfforts } from '../engine/request-options';
+import type { CustomModel } from '../engine/server';
+import { collectOptedInOrchestratorRoleIds } from '../engine/catalog-injector';
+import { previewEffectiveOrchestratorRoles, type OrchestratorRolesPolicy } from '../engine/model-catalog';
+import {
+  getDefaultOrchestratorRolesConfig,
+  loadOrchestratorRolesConfigState,
+  resetOrchestratorRolesConfigAsync,
+  saveOrchestratorRolesConfigAsync,
+  type OrchestratorRolesConfig,
+} from '../vault/model-store';
 
 interface OverviewSourceModel {
   name?: unknown;
@@ -28,7 +45,9 @@ interface OverviewSourceModel {
 const stringValue = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim().length > 0 ? value : undefined;
 const stringList = (value: unknown): string[] =>
-  Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0) : [];
+  Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : [];
 
 /** Secret-free route metadata with fallback health warnings for the overview. */
 function toOverviewModels(models: OverviewSourceModel[]) {
@@ -69,9 +88,58 @@ function toOverviewModels(models: OverviewSourceModel[]) {
   return normalized;
 }
 
+function buildOrchestratorRolesPayload(
+  manager: ReturnType<typeof createModelManager>,
+  dataDir: string,
+  config: OrchestratorRolesConfig,
+  configSource: 'default' | 'file' | 'corrupt-fallback',
+  nativeModelCapacity?: number,
+) {
+  const models = manager.store.list();
+  const identityOptions = nativeModelCapacity !== undefined ? { capacity: nativeModelCapacity } : undefined;
+  const resolveIdentities = (targetModels: typeof models) => {
+    try {
+      const allocated = allocateModelIdentities(dataDir, targetModels, undefined, identityOptions);
+      return new Map(allocated.map((entry) => [entry.name, entry]));
+    } catch {
+      const snapshot = readModelIdentitiesSnapshot(dataDir, targetModels);
+      return new Map(snapshot.map((entry) => [entry.name, entry]));
+    }
+  };
+  const roleIds = collectOptedInOrchestratorRoleIds(
+    models as unknown as Parameters<typeof collectOptedInOrchestratorRoleIds>[0],
+    resolveIdentities as unknown as Parameters<typeof collectOptedInOrchestratorRoleIds>[1],
+    { roleIdMode: config.roleIdMode },
+  );
+  const policy: OrchestratorRolesPolicy = {
+    synthesizeWhenMissing: config.fallbackSynthesis === 'auto',
+    mode: config.mode,
+    customPlacement: config.customPlacement,
+    filterByUpstreamCatalog: config.filterByUpstreamCatalog,
+    nativeCatalogIds: null,
+    ...(config.nativeSeeds ? { nativeSeeds: config.nativeSeeds } : {}),
+    ...(config.pinned ? { pinned: config.pinned } : {}),
+    ...(config.exclude ? { exclude: config.exclude } : {}),
+  };
+  return {
+    config,
+    defaults: getDefaultOrchestratorRolesConfig(),
+    effectiveRoles: previewEffectiveOrchestratorRoles(roleIds, policy),
+    configSource,
+  };
+}
+
 export function createModelActions(
   manager: ReturnType<typeof createModelManager>,
-  options?: { nativeModelCapacity?: number },
+  options?: {
+    nativeModelCapacity?: number;
+    onRestartRuntime?: () =>
+      | Promise<{ mode: 'app-relaunch' | 'proxy-reload'; message?: string }>
+      | { mode: 'app-relaunch' | 'proxy-reload'; message?: string };
+    onApplyUpstreamUpdate?: (
+      context: ApplyUpstreamUpdateContext,
+    ) => Promise<ApplyUpstreamUpdateOutcome> | ApplyUpstreamUpdateOutcome;
+  },
 ): Record<string, (...args: unknown[]) => unknown> {
   return {
     'storage:get-custom-models': () => {
@@ -96,11 +164,7 @@ export function createModelActions(
         identities = allocateModelIdentities(identityDir, uniqueModels, undefined, identityOptions);
         activeCapacity = resolveNativeModelCapacity(identityDir, undefined, identityOptions);
         try {
-          writeCustomModelCatalog(
-            identityDir,
-            uniqueModels as CatalogSourceModel[],
-            identities,
-          );
+          writeCustomModelCatalog(identityDir, uniqueModels as CatalogSourceModel[], identities);
         } catch {
           // Best-effort catalog manifest sync.
         }
@@ -133,6 +197,7 @@ export function createModelActions(
             nativeContextWindow: capabilities.maxTokens,
             nativeMaxOutputTokens: capabilities.maxOutputTokens,
             nativeModelExperiments: nativeModelExperiments(model as CustomModelConfig),
+            effectiveReasoningEfforts: deriveEffectiveReasoningEfforts(model as CustomModel),
             nativePickerError: identity?.placeholderId
               ? undefined
               : !isFirstOccurrence
@@ -163,6 +228,7 @@ export function createModelActions(
       return { success: true };
     },
     'storage:check-upstream-update': manager.checkUpstreamUpdate,
+    'storage:apply-upstream-update': () => manager.applyUpstreamUpdate(options?.onApplyUpstreamUpdate),
     'storage:open-upstream-url': (url: unknown) => {
       if (typeof url !== 'string' || !url.trim()) throw new Error('Invalid upstream URL');
       return manager.openUpstreamUrl(url);
@@ -204,7 +270,31 @@ export function createModelActions(
     'storage:google-link-account': manager.googleLinkAccount,
     'storage:google-select-account': manager.googleSelectAccount,
     'storage:google-remove-account': manager.googleRemoveAccount,
-    'storage:get-diagnostics': getDiagnostics,
+    'storage:get-diagnostics': () => {
+      const diag = getDiagnostics();
+      const runtimeRoles = getOrchestratorRolesDiagnostics();
+      const dataDir = path.dirname(manager.store.filename);
+      const rolesConfigState = loadOrchestratorRolesConfigState(dataDir);
+      const rolesPayload = buildOrchestratorRolesPayload(
+        manager,
+        dataDir,
+        rolesConfigState.config,
+        rolesConfigState.source,
+        options?.nativeModelCapacity,
+      );
+      return {
+        ...diag,
+        orchestratorRoles: {
+          ...runtimeRoles,
+          configSource: rolesPayload.configSource,
+          fallbackSynthesis: rolesPayload.config.fallbackSynthesis,
+          mode: rolesPayload.config.mode,
+          roleIdMode: rolesPayload.config.roleIdMode,
+          orchestratorCount: rolesPayload.effectiveRoles.orchestrators.length,
+          executorCount: rolesPayload.effectiveRoles.executors.length,
+        },
+      };
+    },
     'storage:clear-diagnostics': clearDiagnostics,
     'storage:get-overview': () => {
       const credentialDiagnostics =
@@ -225,5 +315,52 @@ export function createModelActions(
     'storage:reset-circuits': () => ({ success: true, ...resetCircuitBreakers() }),
     'storage:get-chat-context-usage': (payload?: unknown) =>
       getContextInformation(payload, path.dirname(manager.store.filename), manager.store.list()),
+    'storage:get-orchestrator-roles-config': () => {
+      const dataDir = path.dirname(manager.store.filename);
+      const { config, source } = loadOrchestratorRolesConfigState(dataDir);
+      return buildOrchestratorRolesPayload(manager, dataDir, config, source, options?.nativeModelCapacity);
+    },
+    'storage:save-orchestrator-roles-config': async (payload: unknown) => {
+      const dataDir = path.dirname(manager.store.filename);
+      const config = await saveOrchestratorRolesConfigAsync(dataDir, payload);
+      return {
+        success: true,
+        ...buildOrchestratorRolesPayload(manager, dataDir, config, 'file', options?.nativeModelCapacity),
+      };
+    },
+    'storage:reset-orchestrator-roles-config': async () => {
+      const dataDir = path.dirname(manager.store.filename);
+      const config = await resetOrchestratorRolesConfigAsync(dataDir);
+      return {
+        success: true,
+        ...buildOrchestratorRolesPayload(manager, dataDir, config, 'default', options?.nativeModelCapacity),
+      };
+    },
+    'storage:refresh-model-metadata': (name: unknown, externalModelName?: unknown) => {
+      if (typeof name !== 'string' || !name.trim()) {
+        throw new Error('Invalid model name');
+      }
+      const overrideId =
+        typeof externalModelName === 'string' && externalModelName.trim() ? externalModelName : undefined;
+      return manager.refreshModelMetadata(name, overrideId);
+    },
+    'storage:restart-runtime': async () => {
+      const circuits = resetCircuitBreakers();
+      manager.syncCatalog?.();
+      const outcome = (await options?.onRestartRuntime?.()) ?? {
+        mode: 'proxy-reload' as const,
+        message: 'Reloaded custom model catalog and reset circuit breakers.',
+      };
+      return {
+        success: true,
+        mode: outcome.mode,
+        resetCircuits: circuits.reset,
+        message:
+          outcome.message ||
+          (outcome.mode === 'app-relaunch'
+            ? 'Restarting Antigravity…'
+            : 'Reloaded custom model catalog and reset circuit breakers.'),
+      };
+    },
   };
 }

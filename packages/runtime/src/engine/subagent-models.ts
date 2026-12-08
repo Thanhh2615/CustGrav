@@ -22,9 +22,7 @@ export function resolveConfiguredSubagentModel(models: CustomModel[], selector: 
       [model.displayName, model.externalModelName].some((name) => name === selector || name === alias),
     (model) =>
       aliasTail.length > 0 &&
-      [model.name, model.externalModelName].some(
-        (name) => typeof name === 'string' && lastSegment(name) === aliasTail,
-      ),
+      [model.name, model.externalModelName].some((name) => typeof name === 'string' && lastSegment(name) === aliasTail),
   ];
   for (const tier of tiers) {
     const matches = models.filter(tier);

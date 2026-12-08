@@ -12,8 +12,8 @@ async function loadCertInfo() {
     el.innerHTML = `<table style="width:100%;border-collapse:collapse;font-size:11px">
       <tr><td style="padding:4px 8px;color:var(--text3)">Subject</td><td style="padding:4px 8px;font-family:var(--mono)">${esc(c.subject||'—')}</td></tr>
       <tr><td style="padding:4px 8px;color:var(--text3)">Issuer</td><td style="padding:4px 8px;font-family:var(--mono)">${esc(c.issuer||'—')}</td></tr>
-      <tr><td style="padding:4px 8px;color:var(--text3)">Valid From</td><td style="padding:4px 8px">${c.validFrom||'—'}</td></tr>
-      <tr><td style="padding:4px 8px;color:var(--text3)">Valid To</td><td style="padding:4px 8px">${c.validTo||'—'} <span style="color:${expiring?'var(--red)':'var(--green)'};font-weight:600">(${c.daysRemaining} days${expiring?' — EXPIRING SOON':''})</span></td></tr>
+      <tr><td style="padding:4px 8px;color:var(--text3)">Valid From</td><td style="padding:4px 8px">${esc(c.validFrom||'—')}</td></tr>
+      <tr><td style="padding:4px 8px;color:var(--text3)">Valid To</td><td style="padding:4px 8px">${esc(c.validTo||'—')} <span style="color:${expiring?'var(--red)':'var(--green)'};font-weight:600">(${Number(c.daysRemaining)||0} days${expiring?' — EXPIRING SOON':''})</span></td></tr>
       <tr><td style="padding:4px 8px;color:var(--text3)">Fingerprint</td><td style="padding:4px 8px;font-family:var(--mono);font-size:10px">${esc(c.fingerprint||'—')}</td></tr>
     </table>`;
   } catch { el.innerHTML = '<p style="color:var(--text3)">Failed to load cert info</p>'; }
@@ -43,19 +43,24 @@ function updateAuthStatus(s) {
 
 async function saveAuth() {
   const uname = document.getElementById('authUsername');
+  const curPass = document.getElementById('authCurrentPassword');
   const pass = document.getElementById('authPassword');
   const btn = document.getElementById('authSaveBtn');
   const warn = document.getElementById('authWarning');
   if (!uname || !pass || !btn) return;
   const username = uname.value.trim();
+  const currentPassword = curPass ? curPass.value : undefined;
   const password = pass.value;
   if (!username || !password) { toast('Username and password are required', true); return; }
+  if (curPass && !currentPassword) { toast('Current password is required', true); return; }
   btn.disabled = true; btn.textContent = 'Saving...';
   try {
-    const r = await api('POST', '/api/auth/configure', { username, password });
+    const payload = currentPassword !== undefined ? { username, password, currentPassword } : { username, password };
+    const r = await api('POST', '/api/auth/configure', payload);
     if (r.ok) {
-      toast('Auth credentials saved. Re-authenticate on next page load.');
+      toast('Auth credentials saved. Other sessions were invalidated.');
       if (warn) warn.style.display = 'block';
+      if (curPass) curPass.value = '';
       pass.value = '';
       uname.value = '';
       reloadAll();
@@ -159,11 +164,11 @@ function renderPriorityChain() {
 }
 
 const MODEL_GROUPS = [
-  { alias: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash', category: 'Google Gemini', color: '#4285f4', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/googlegemini.svg', logoMask: true, variants: ['gemini-3.5-flash-extra-low', 'gemini-3.5-flash-low', 'gemini-3-flash-agent'], variantLabels: ['Low', 'Medium', 'High'] },
-  { alias: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro', category: 'Google Gemini', color: '#4285f4', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/googlegemini.svg', logoMask: true, variants: ['gemini-3.1-pro-low', 'gemini-3.1-pro-high'], variantLabels: ['Low', 'High'] },
-  { alias: 'claude-sonnet-4-6-thinking', label: 'Claude Sonnet 4.6', category: 'Anthropic', color: '#d97757', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/anthropic.svg', logoMask: true, variants: [], variantLabels: [] },
-  { alias: 'claude-opus-4-6-thinking', label: 'Claude Opus 4.6', category: 'Anthropic', color: '#d97757', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/anthropic.svg', logoMask: true, variants: [], variantLabels: [] },
-  { alias: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B', category: 'OpenAI', color: '#10a37f', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/openai.svg', logoMask: true, variants: [], variantLabels: [] },
+  { alias: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash', category: 'Google Gemini', color: '#4285f4', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/googlegemini.svg', logoMask: true, variants: ['gemini-3.5-flash-extra-low', 'gemini-3.5-flash-low', 'gemini-3-flash-agent'], variantLabels: ['Low', 'Medium', 'High'] },
+  { alias: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro', category: 'Google Gemini', color: '#4285f4', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/googlegemini.svg', logoMask: true, variants: ['gemini-3.1-pro-low', 'gemini-3.1-pro-high'], variantLabels: ['Low', 'High'] },
+  { alias: 'claude-sonnet-4-6-thinking', label: 'Claude Sonnet 4.6', category: 'Anthropic', color: '#d97757', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/anthropic.svg', logoMask: true, variants: [], variantLabels: [] },
+  { alias: 'claude-opus-4-6-thinking', label: 'Claude Opus 4.6', category: 'Anthropic', color: '#d97757', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/anthropic.svg', logoMask: true, variants: [], variantLabels: [] },
+  { alias: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B', category: 'OpenAI', color: '#10a37f', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/openai.svg', logoMask: true, variants: [], variantLabels: [] },
 ];
 
 function renderModelCards() {
@@ -208,9 +213,9 @@ function renderModelCards() {
 
     const logoHtml = group.logo
       ? (group.logoMask
-        ? `<span style="display:inline-block;width:28px;height:28px;mask-image:url(${group.logo});-webkit-mask-image:url(${group.logo});mask-size:contain;-webkit-mask-size:contain;background:${group.color};flex-shrink:0"></span>`
-        : `<img src="${group.logo}" style="width:28px;height:28px;border-radius:6px;flex-shrink:0" onerror="this.style.display='none'">`)
-      : `<div class="model-card-icon" style="background:${group.color}18;color:${group.color}">${group.icon || ''}</div>`;
+        ? `<span style="display:inline-block;width:28px;height:28px;mask-image:url(${esc(group.logo)});-webkit-mask-image:url(${esc(group.logo)});mask-size:contain;-webkit-mask-size:contain;background:${esc(group.color)};flex-shrink:0"></span>`
+        : `<img src="${esc(group.logo)}" referrerpolicy="no-referrer" style="width:28px;height:28px;border-radius:6px;flex-shrink:0" onerror="this.style.display='none'">`)
+      : `<div class="model-card-icon" style="background:${esc(group.color)}18;color:${esc(group.color)}">${esc(group.icon || '')}</div>`;
 
     const mainDisabled = hasVariants && variantsDisabled;
     const mainHint = hasVariants
@@ -309,7 +314,7 @@ function attachProviderField(containerId, alias, selected, onChange) {
   const trigger = document.createElement('div');
   trigger.className = 'psel-trigger';
   trigger.style.cssText = 'display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:6px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:12px;cursor:pointer;outline:none;user-select:none;min-height:34px';
-  trigger.innerHTML = (meta ? logoHtml(meta, 14) : '') + '<span style="flex:1">' + (meta?.label || selected) + '</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:10px;height:10px;color:var(--text3);flex-shrink:0"><polyline points="6 9 12 15 18 9"/></svg>';
+  trigger.innerHTML = (meta ? logoHtml(meta, 14) : '') + '<span style="flex:1">' + esc(meta?.label || selected) + '</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:10px;height:10px;color:var(--text3);flex-shrink:0"><polyline points="6 9 12 15 18 9"/></svg>';
   wrapper.appendChild(trigger);
   const menu = document.createElement('div');
   menu.className = 'psel-menu';
@@ -318,13 +323,13 @@ function attachProviderField(containerId, alias, selected, onChange) {
     const pm2 = PROVIDER_META[p] || { label: p, color: '#888' };
     const item = document.createElement('div');
     item.style.cssText = 'display:flex;align-items:center;gap:6px;padding:7px 10px;cursor:pointer;font-size:12px;color:var(--text);transition:background 0.1s';
-    item.innerHTML = (pm2.logo ? '<img src="' + pm2.logo + '" style="width:14px;height:14px;' + (pm2.logoMask ? 'filter:brightness(0) invert(1);opacity:0.6' : '') + '" onerror="this.style.display=\'none\'">' : '<span style="width:14px;height:14px;border-radius:50%;background:' + pm2.color + ';flex-shrink:0;display:inline-block"></span>') + '<span>' + pm2.label + '</span>';
+    item.innerHTML = (pm2.logo ? '<img src="' + esc(pm2.logo) + '" referrerpolicy="no-referrer" style="width:14px;height:14px;' + (pm2.logoMask ? 'filter:brightness(0) invert(1);opacity:0.6' : '') + '" onerror="this.style.display=\'none\'">' : '<span style="width:14px;height:14px;border-radius:50%;background:' + esc(pm2.color || '#888') + ';flex-shrink:0;display:inline-block"></span>') + '<span>' + esc(pm2.label) + '</span>';
     item.onmouseenter = () => item.style.background = 'var(--surface3)';
     item.onmouseleave = () => item.style.background = '';
     item.onclick = (e) => {
       e.stopPropagation();
       const nm = PROVIDER_META[p] || { label: p };
-      trigger.innerHTML = (nm.logo ? '<img src="' + nm.logo + '" style="width:14px;height:14px;' + (nm.logoMask ? 'filter:brightness(0) invert(1);opacity:0.6' : '') + '" onerror="this.style.display=\'none\'">' : '<span style="width:14px;height:14px;border-radius:50%;background:' + (nm.color||'#888') + ';flex-shrink:0;display:inline-block"></span>') + '<span style="flex:1">' + nm.label + '</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:10px;height:10px;color:var(--text3);flex-shrink:0"><polyline points="6 9 12 15 18 9"/></svg>';
+      trigger.innerHTML = (nm.logo ? '<img src="' + esc(nm.logo) + '" referrerpolicy="no-referrer" style="width:14px;height:14px;' + (nm.logoMask ? 'filter:brightness(0) invert(1);opacity:0.6' : '') + '" onerror="this.style.display=\'none\'">' : '<span style="width:14px;height:14px;border-radius:50%;background:' + esc(nm.color || '#888') + ';flex-shrink:0;display:inline-block"></span>') + '<span style="flex:1">' + esc(nm.label) + '</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:10px;height:10px;color:var(--text3);flex-shrink:0"><polyline points="6 9 12 15 18 9"/></svg>';
       menu.style.display = 'none'; sel.value = p;
       if (onChange) onChange(p);
     };
@@ -464,7 +469,7 @@ function attachModelField(containerId, alias, provider, modelName) {
 function createModelNameFieldHtml(alias, provider, modelName, context) {
   const display = modelName || 'Not configured';
   const color = modelName ? 'var(--text)' : 'var(--text3)';
-  return `<div class="model-name-field" data-alias="${esc(alias)}" data-context="${context}">
+  return `<div class="model-name-field" data-alias="${esc(alias)}" data-context="${esc(context)}">
     <div class="model-name-display" onclick="onModelNameClick(event, this)" ondblclick="onModelNameDblClick(event, this)">
       <span class="model-name-text" style="color:${color}">${esc(display)}</span>
       <span class="model-name-edit-icon">✎</span>
@@ -788,7 +793,7 @@ function renderContextWindowList() {
       <div style="display:flex;align-items:center;gap:8px">
         <span style="font-family:var(--mono);font-size:12px;color:var(--text)">${esc(model)}</span>
         <span style="color:var(--text3)">→</span>
-        <span style="font-family:var(--mono);font-size:12px;color:var(--accent2)">${tokens.toLocaleString()} tokens</span>
+        <span style="font-family:var(--mono);font-size:12px;color:var(--accent2)">${(Number(tokens)||0).toLocaleString()} tokens</span>
       </div>
       <button class="btn btn-sm btn-ghost" onclick="removeContextWindow(${attrArg(model)})" style="font-size:10px;padding:2px 6px;color:var(--text3)">✕</button>
     </div>`;

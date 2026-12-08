@@ -52,7 +52,12 @@ const LOCAL_PROVIDERS: ProviderDef[] = [
     baseUrl: 'http://localhost:11434',
     modelEndpoint: '/api/tags',
     parser: (data) => (data.models || []).map((m: any) => m.name),
-    capabilities: { supportsTools: true, supportsStreaming: true, supportsReasoning: false, supportsSystemMessages: true },
+    capabilities: {
+      supportsTools: true,
+      supportsStreaming: true,
+      supportsReasoning: false,
+      supportsSystemMessages: true,
+    },
   },
   // vLLM — OpenAI-compatible serving
   {
@@ -61,7 +66,12 @@ const LOCAL_PROVIDERS: ProviderDef[] = [
     baseUrl: 'http://localhost:8000',
     modelEndpoint: '/v1/models',
     parser: (data) => (data.data || []).map((m: any) => m.id),
-    capabilities: { supportsTools: true, supportsStreaming: true, supportsReasoning: false, supportsSystemMessages: true },
+    capabilities: {
+      supportsTools: true,
+      supportsStreaming: true,
+      supportsReasoning: false,
+      supportsSystemMessages: true,
+    },
   },
   // LM Studio — OpenAI-compatible local server
   {
@@ -70,7 +80,12 @@ const LOCAL_PROVIDERS: ProviderDef[] = [
     baseUrl: 'http://localhost:1234',
     modelEndpoint: '/v1/models',
     parser: (data) => (data.data || []).map((m: any) => m.id),
-    capabilities: { supportsTools: true, supportsStreaming: true, supportsReasoning: false, supportsSystemMessages: true },
+    capabilities: {
+      supportsTools: true,
+      supportsStreaming: true,
+      supportsReasoning: false,
+      supportsSystemMessages: true,
+    },
   },
   // llama.cpp / llama-server
   {
@@ -79,7 +94,12 @@ const LOCAL_PROVIDERS: ProviderDef[] = [
     baseUrl: 'http://localhost:8080',
     modelEndpoint: '/v1/models',
     parser: (data) => (data.data || []).map((m: any) => m.id || m.model || ''),
-    capabilities: { supportsTools: true, supportsStreaming: true, supportsReasoning: false, supportsSystemMessages: true },
+    capabilities: {
+      supportsTools: true,
+      supportsStreaming: true,
+      supportsReasoning: false,
+      supportsSystemMessages: true,
+    },
   },
   // text-generation-webui (oobabooga)
   {
@@ -88,7 +108,12 @@ const LOCAL_PROVIDERS: ProviderDef[] = [
     baseUrl: 'http://localhost:5000',
     modelEndpoint: '/v1/models',
     parser: (data) => (data.data || []).map((m: any) => m.id || m.model || ''),
-    capabilities: { supportsTools: false, supportsStreaming: true, supportsReasoning: false, supportsSystemMessages: true },
+    capabilities: {
+      supportsTools: false,
+      supportsStreaming: true,
+      supportsReasoning: false,
+      supportsSystemMessages: true,
+    },
   },
   // TabbyAPI — OpenAI-compatible for exllama
   {
@@ -97,7 +122,12 @@ const LOCAL_PROVIDERS: ProviderDef[] = [
     baseUrl: 'http://localhost:5000',
     modelEndpoint: '/v1/models',
     parser: (data) => (data.data || []).map((m: any) => m.id || ''),
-    capabilities: { supportsTools: false, supportsStreaming: true, supportsReasoning: false, supportsSystemMessages: true },
+    capabilities: {
+      supportsTools: false,
+      supportsStreaming: true,
+      supportsReasoning: false,
+      supportsSystemMessages: true,
+    },
   },
   // LocalAI — OpenAI-compatible
   {
@@ -106,7 +136,12 @@ const LOCAL_PROVIDERS: ProviderDef[] = [
     baseUrl: 'http://localhost:8080',
     modelEndpoint: '/v1/models',
     parser: (data) => (data.data || []).map((m: any) => m.id || ''),
-    capabilities: { supportsTools: true, supportsStreaming: true, supportsReasoning: false, supportsSystemMessages: true },
+    capabilities: {
+      supportsTools: true,
+      supportsStreaming: true,
+      supportsReasoning: false,
+      supportsSystemMessages: true,
+    },
   },
   // LiteLLM — OpenAI proxy
   {
@@ -115,7 +150,12 @@ const LOCAL_PROVIDERS: ProviderDef[] = [
     baseUrl: 'http://localhost:4000',
     modelEndpoint: '/v1/models',
     parser: (data) => (data.data || []).map((m: any) => m.id || ''),
-    capabilities: { supportsTools: true, supportsStreaming: true, supportsReasoning: false, supportsSystemMessages: true },
+    capabilities: {
+      supportsTools: true,
+      supportsStreaming: true,
+      supportsReasoning: false,
+      supportsSystemMessages: true,
+    },
   },
   // Aphrodite Engine — OpenAI-compatible
   {
@@ -124,7 +164,12 @@ const LOCAL_PROVIDERS: ProviderDef[] = [
     baseUrl: 'http://localhost:8000',
     modelEndpoint: '/v1/models',
     parser: (data) => (data.data || []).map((m: any) => m.id || ''),
-    capabilities: { supportsTools: true, supportsStreaming: true, supportsReasoning: false, supportsSystemMessages: true },
+    capabilities: {
+      supportsTools: true,
+      supportsStreaming: true,
+      supportsReasoning: false,
+      supportsSystemMessages: true,
+    },
   },
 ];
 
@@ -181,9 +226,7 @@ async function probeProvider(def: ProviderDef): Promise<LocalProviderInfo> {
  * Returns results for all probed providers — online and offline.
  */
 export async function scanLocalProviders(): Promise<LocalProviderInfo[]> {
-  const results = await Promise.all(
-    LOCAL_PROVIDERS.map(def => probeProvider(def)),
-  );
+  const results = await Promise.all(LOCAL_PROVIDERS.map((def) => probeProvider(def)));
 
   cachedResults = results;
   lastScan = Date.now();
@@ -201,14 +244,14 @@ export function getCachedLocalProviders(): LocalProviderInfo[] {
  * Get only providers that were online in the last scan.
  */
 export function getOnlineLocalProviders(): LocalProviderInfo[] {
-  return cachedResults.filter(p => p.online && p.models.length > 0);
+  return cachedResults.filter((p) => p.online && p.models.length > 0);
 }
 
 /**
  * Get a specific provider's info from the cache by id.
  */
 export function getCachedProvider(id: string): LocalProviderInfo | undefined {
-  return cachedResults.find(p => p.id === id);
+  return cachedResults.find((p) => p.id === id);
 }
 
 /**

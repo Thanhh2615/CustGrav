@@ -3,9 +3,9 @@ import path from 'path';
 import http from 'http';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
-import { config } from './config.js';
+import { config, validateLocalProviders } from './config.js';
 import { modelResolver, validateModels } from './models.js';
-import { clearContextWindows, loadContextWindowsFromModels } from './support.js';
+import { clearContextWindows, hasForbiddenKey, isPlainObject, loadContextWindowsFromModels } from './support.js';
 import { logger, logBus, getRecentLogs, clearLogBuffer, getLogStats } from './logger.js';
 import { poolFetch } from './http-pool.js';
 import { requestStore } from './storage/request-store.js';
@@ -13,21 +13,43 @@ import { reloadRouter, streamResponse } from './engine.js';
 import { postValidatedWebhook, validateWebhookUrl } from './router.js';
 export { validateWebhookUrl };
 import * as db from './storage/db.js';
-import { USER_ENV_PATH, USER_LOGS_DIR, dataFile } from './storage/data-paths.js';
-import { readSettings, writeSettings, SettingsValidationError } from './storage/settings.js';
+import { USER_ENV_PATH, USER_LOGS_DIR, dataFile, writeFileAtomic } from './storage/data-paths.js';
+import { readSettings, writeSettings, SettingsValidationError, type WriteSettingsResult } from './storage/settings.js';
 import { BUILTIN_PROVIDERS, getProviderApiKey } from './providers/provider-catalog.js';
 import { getAllPricing, savePricing, reload as reloadPricing } from './pricing.js';
 import { setRateLimitConfig, getRateLimitConfig, getRateLimitStats, resetRateLimits } from './rate-limiter.js';
 import { getBlocklist, saveBlocklist, reload as reloadBlocklist } from './blocklist.js';
 import { scanLocalProviders, getCachedLocalProviders } from './providers/local-discovery.js';
-import { fetchProviderModels, getCachedProviderModels, clearProviderCache, warmProviderCache, listKnownProviders } from './providers/provider-cache.js';
 import {
-  isAuthEnabled, verifyCredentials, createSession, getSession, destroySession,
-  getCookie, buildSessionCookie, buildClearSessionCookie, getSessionTtlMs,
+  fetchProviderModels,
+  getCachedProviderModels,
+  clearProviderCache,
+  warmProviderCache,
+  listKnownProviders,
+} from './providers/provider-cache.js';
+import {
+  isAuthEnabled,
+  verifyCredentials,
+  createSession,
+  getSession,
+  destroySession,
+  getCookie,
+  buildSessionCookie,
+  buildClearSessionCookie,
+  getSessionTtlMs,
+  getClientIp,
+  checkAuthRateLimit,
+  recordAuthFailure,
+  clearAuthFailures,
+  revokeOtherSessions,
 } from './auth.js';
 import {
-  getReasoningEffortConfig, setModelReasoningEffort, supportsReasoningEffort,
-  getReasoningLabel, REASONING_EFFORT_PATTERNS, VALID_REASONING_EFFORTS,
+  getReasoningEffortConfig,
+  setModelReasoningEffort,
+  supportsReasoningEffort,
+  getReasoningLabel,
+  REASONING_EFFORT_PATTERNS,
+  VALID_REASONING_EFFORTS,
   reload as reloadReasoningEffort,
   type ReasoningEffort,
 } from './reasoning-effort.js';
@@ -51,22 +73,72 @@ const dashboardHtml = path.join(dashboardDir, 'index.html');
 const loginHtml = path.join(dashboardDir, 'login.html');
 const logDir = USER_LOGS_DIR;
 const MAX_BODY_SIZE = 1024 * 1024; // 1MB limit for dashboard POST bodies
+const BODY_TIMEOUT_MS = 10_000;
 
-function collectBody(req: http.IncomingMessage, maxSize = MAX_BODY_SIZE): Promise<string> {
+export function collectBody(
+  req: http.IncomingMessage,
+  maxSize = MAX_BODY_SIZE,
+  timeoutMs = BODY_TIMEOUT_MS,
+): Promise<string> {
   return new Promise((resolve, reject) => {
-    let body = '';
+    const chunks: Buffer[] = [];
     let totalBytes = 0;
-    req.on('data', (chunk: Buffer) => {
-      totalBytes += chunk.length;
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onError);
+      req.off('aborted', onAborted);
+      req.off('close', onClose);
+    };
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const onData = (chunk: Buffer | string) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+      totalBytes += buf.length;
       if (totalBytes > maxSize) {
         req.destroy();
-        reject(new Error('Request body too large'));
+        fail(new Error('Request body too large'));
         return;
       }
-      body += chunk.toString();
-    });
-    req.on('end', () => resolve(body));
-    req.on('error', reject);
+      chunks.push(buf);
+    };
+
+    const onEnd = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(Buffer.concat(chunks, totalBytes).toString('utf8'));
+    };
+
+    const onError = (err: Error) => fail(err);
+    const onAborted = () => fail(new Error('Request aborted'));
+    const onClose = () => {
+      if (!settled && !req.complete) {
+        fail(new Error('Request closed before completion'));
+      }
+    };
+
+    const timer = setTimeout(() => {
+      req.destroy();
+      fail(new Error('Request body timeout'));
+    }, timeoutMs);
+    timer.unref();
+
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.on('aborted', onAborted);
+    req.on('close', onClose);
   });
 }
 
@@ -109,8 +181,12 @@ function refreshSessionListCache(): SessionCacheEntry[] {
     return sessionListCache;
   }
   try {
-    if (!fs.existsSync(logDir)) { sessionListCache = []; sessionListCacheTime = now; return []; }
-    const files = fs.readdirSync(logDir).filter(f => f.startsWith('proxy_') && f.endsWith('.log'));
+    if (!fs.existsSync(logDir)) {
+      sessionListCache = [];
+      sessionListCacheTime = now;
+      return [];
+    }
+    const files = fs.readdirSync(logDir).filter((f) => f.startsWith('proxy_') && f.endsWith('.log'));
     const byDate = new Map<string, SessionSummary[]>();
     for (const f of files) {
       try {
@@ -120,7 +196,9 @@ function refreshSessionListCache(): SessionCacheEntry[] {
         const list = byDate.get(summary.date) || [];
         list.push(summary);
         byDate.set(summary.date, list);
-      } catch { /* ignore */ }
+      } catch {
+        /* ignore */
+      }
     }
     const entries: SessionCacheEntry[] = [];
     for (const [date, sessions] of byDate) {
@@ -132,15 +210,22 @@ function refreshSessionListCache(): SessionCacheEntry[] {
         s.requestCount = reqs.length;
         if (reqs.length > 0) {
           const models = new Set<string>();
-          for (const r of reqs) { if (r.model) models.add(r.model); }
+          for (const r of reqs) {
+            if (r.model) models.add(r.model);
+          }
           s.models = Array.from(models);
           const firstTs = reqs[0].timestamp;
           const lastTs = reqs[reqs.length - 1].timestamp;
           s.endTime = lastTs;
           const durMs = new Date(lastTs).getTime() - new Date(firstTs).getTime();
-          s.duration = durMs > 0
-            ? (durMs >= 3600000 ? `${(durMs / 3600000).toFixed(1)}h` : durMs >= 60000 ? `${Math.floor(durMs / 60000)}m ${Math.floor((durMs % 60000) / 1000)}s` : `${Math.floor(durMs / 1000)}s`)
-            : '—';
+          s.duration =
+            durMs > 0
+              ? durMs >= 3600000
+                ? `${(durMs / 3600000).toFixed(1)}h`
+                : durMs >= 60000
+                  ? `${Math.floor(durMs / 60000)}m ${Math.floor((durMs % 60000) / 1000)}s`
+                  : `${Math.floor(durMs / 1000)}s`
+              : '—';
         }
       }
       entries.push({ date, count: sessions.length, sessions, cachedAt: now });
@@ -160,7 +245,7 @@ function invalidateSessionListCache(): void {
 }
 
 function getSessionDates(): { date: string; count: number; totalSizeBytes: number }[] {
-  return refreshSessionListCache().map(e => ({
+  return refreshSessionListCache().map((e) => ({
     date: e.date,
     count: e.count,
     totalSizeBytes: e.sessions.reduce((s, x) => s + x.sizeBytes, 0),
@@ -168,11 +253,14 @@ function getSessionDates(): { date: string; count: number; totalSizeBytes: numbe
 }
 
 function getSessionsForDate(date: string): SessionSummary[] {
-  const entry = refreshSessionListCache().find(e => e.date === date);
+  const entry = refreshSessionListCache().find((e) => e.date === date);
   return entry ? entry.sessions : [];
 }
 
-function getSessionContent(filename: string, maxBytes = 2_000_000): { content: string; truncated: boolean; sizeBytes: number } | null {
+function getSessionContent(
+  filename: string,
+  maxBytes = 2_000_000,
+): { content: string; truncated: boolean; sizeBytes: number } | null {
   try {
     const filepath = path.join(logDir, path.basename(filename));
     if (!filepath.startsWith(logDir + path.sep)) return null;
@@ -183,12 +271,14 @@ function getSessionContent(filename: string, maxBytes = 2_000_000): { content: s
       const readSize = Math.min(size, maxBytes);
       const buf = Buffer.alloc(readSize);
       fs.readSync(fd, buf, 0, readSize, size - readSize);
-      const text = (size >= 2 && buf[0] === 0xFF && buf[1] === 0xFE) ? buf.toString('utf16le') : buf.toString('utf-8');
+      const text = size >= 2 && buf[0] === 0xff && buf[1] === 0xfe ? buf.toString('utf16le') : buf.toString('utf-8');
       return { content: text, truncated: size > readSize, sizeBytes: size };
     } finally {
       fs.closeSync(fd);
     }
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
 function deleteSessionFile(filename: string): boolean {
@@ -198,11 +288,68 @@ function deleteSessionFile(filename: string): boolean {
     fs.unlinkSync(filepath);
     invalidateSessionListCache();
     return true;
-  } catch { return false; }
+  } catch {
+    return false;
+  }
 }
 
-function jsonResp(res: http.ServerResponse, data: any, status = 200) {
-  res.writeHead(status, { 'content-type': 'application/json' });
+const BASE_SECURITY_HEADERS: Record<string, string> = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+  'x-frame-options': 'DENY',
+};
+
+const API_SECURITY_HEADERS: Record<string, string> = {
+  'cache-control': 'no-store',
+  ...BASE_SECURITY_HEADERS,
+};
+
+const DASHBOARD_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
+  "script-src-elem 'self'",
+  "script-src-attr 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: https://cdn.jsdelivr.net https://www.groq.com https://opencode.ai",
+  "connect-src 'self'",
+  "font-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+function buildLoginCsp(htmlContent: string): string {
+  const hashes: string[] = [];
+  const scriptRe = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = scriptRe.exec(htmlContent)) !== null) {
+    if (match[1]) {
+      hashes.push(`'sha256-${crypto.createHash('sha256').update(match[1], 'utf8').digest('base64')}'`);
+    }
+  }
+  const scriptSrc = hashes.length > 0 ? `'self' ${hashes.join(' ')}` : "'self'";
+  return [
+    "default-src 'self'",
+    `script-src ${scriptSrc}`,
+    "script-src-attr 'none'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "connect-src 'self'",
+    "font-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+}
+
+function jsonResp(res: http.ServerResponse, data: any, status = 200, extraHeaders?: Record<string, string>) {
+  res.writeHead(status, {
+    'content-type': 'application/json',
+    ...API_SECURITY_HEADERS,
+    ...extraHeaders,
+  });
   res.end(JSON.stringify(data));
 }
 
@@ -211,22 +358,44 @@ function maskKey(key: string): string {
   return key.length > 8 ? key.slice(0, 4) + '••••' + key.slice(-4) : '••••••••';
 }
 
-function readEnv(): Record<string, string> { return readSettings(); }
+function readEnv(): Record<string, string> {
+  return readSettings();
+}
 
 const DASHBOARD_CONFIG_KEYS = new Set([
-  'PROVIDER', 'PROVIDER_PRIORITY', 'LOG_LEVEL', 'PROXY_PORT', 'API_PORT',
-  'PROXY_RETRIES', 'PROXY_BACKOFF_MS', 'REQUEST_TIMEOUT_MS',
-  'RATE_LIMIT_GLOBAL', 'RATE_LIMIT_PROVIDER', 'RATE_LIMIT_WINDOW_MS',
-  'CONTEXT_STRIP_MODE', 'COMPACTION_ENABLED', 'COMPACTION_THRESHOLD',
-  'COMPACTION_MODEL', 'COMPACTION_TAIL_TURNS', 'COMPACTION_REASONING_EFFORT', 'FAILOVER_WEBHOOK_URL',
-  'DASHBOARD_USER', 'DASHBOARD_PASSWORD', 'AG_GATEWAY_TOKEN',
-  'AG_GATEWAY_HOST', 'AG_GATEWAY_REMOTE',
-  ...BUILTIN_PROVIDERS.flatMap(provider => [provider.envKey, provider.baseUrlEnv, ...(provider.apiKeyAliases || [])]).filter(Boolean),
+  'PROVIDER',
+  'PROVIDER_PRIORITY',
+  'LOG_LEVEL',
+  'PROXY_PORT',
+  'API_PORT',
+  'PROXY_RETRIES',
+  'PROXY_BACKOFF_MS',
+  'REQUEST_TIMEOUT_MS',
+  'RATE_LIMIT_GLOBAL',
+  'RATE_LIMIT_PROVIDER',
+  'RATE_LIMIT_WINDOW_MS',
+  'CONTEXT_STRIP_MODE',
+  'COMPACTION_ENABLED',
+  'COMPACTION_THRESHOLD',
+  'COMPACTION_MODEL',
+  'COMPACTION_TAIL_TURNS',
+  'COMPACTION_REASONING_EFFORT',
+  'FAILOVER_WEBHOOK_URL',
+  'DASHBOARD_USER',
+  'DASHBOARD_PASSWORD',
+  'AG_GATEWAY_TOKEN',
+  'AG_GATEWAY_HOST',
+  'AG_GATEWAY_REMOTE',
+  ...BUILTIN_PROVIDERS.flatMap((provider) => [
+    provider.envKey,
+    provider.baseUrlEnv,
+    ...(provider.apiKeyAliases || []),
+  ]).filter(Boolean),
 ]);
 
 function providerStatus() {
-  return BUILTIN_PROVIDERS.map(provider => {
-    const configured = config.providers.find(item => item.id === provider.id);
+  return BUILTIN_PROVIDERS.map((provider) => {
+    const configured = config.providers.find((item) => item.id === provider.id);
     const hasKey = !!configured?.apiKey || !!getProviderApiKey(provider);
     return {
       id: provider.id,
@@ -247,35 +416,77 @@ function providerSettings(): Record<string, string> {
   return result;
 }
 
-function writeEnv(updates: Record<string, string>): boolean {
-  try { writeSettings(updates); return true; }
-  catch (error) {
+function writeEnv(updates: Record<string, string>): WriteSettingsResult | null {
+  try {
+    return writeSettings(updates);
+  } catch (error) {
     if (error instanceof SettingsValidationError) throw error;
+    return null;
+  }
+}
+
+function verifyCurrentPasswordForRotation(
+  res: http.ServerResponse,
+  clientIp: string,
+  hasCookieSession: boolean,
+  currentPassword: unknown,
+): boolean {
+  if (config.dashboardPassword.length < 16) return true;
+  if (currentPassword !== undefined) {
+    const rateCheck = checkAuthRateLimit(clientIp);
+    if (rateCheck.limited) {
+      jsonResp(res, { ok: false, error: 'too many authentication attempts' }, 429, {
+        'retry-after': String(rateCheck.retryAfterSeconds),
+      });
+      return false;
+    }
+    if (typeof currentPassword !== 'string' || !verifyCredentials(config.dashboardUser, currentPassword)) {
+      recordAuthFailure(clientIp);
+      jsonResp(res, { ok: false, error: 'Current password is incorrect' }, 401);
+      return false;
+    }
+    clearAuthFailures(clientIp);
+    return true;
+  }
+  if (hasCookieSession) {
+    // Cookie sessions must re-verify the existing password; Basic Auth already verified it on this request.
+    jsonResp(res, { ok: false, error: 'currentPassword is required to change existing credentials' }, 400);
     return false;
   }
+  return true;
 }
 
 function readModels(): Record<string, string> {
   try {
     const modelsPath = dataFile('models.json');
     return JSON.parse(fs.readFileSync(modelsPath, 'utf-8'));
-  } catch { return {}; }
+  } catch {
+    return {};
+  }
 }
 
 function writeModels(models: Record<string, string>): boolean {
   validateModels(models);
   try {
     const modelsPath = dataFile('models.json');
-    fs.writeFileSync(modelsPath, JSON.stringify(models, null, 2), 'utf-8');
+    writeFileAtomic(modelsPath, JSON.stringify(models, null, 2), 0o600);
     return true;
-  } catch { return false; }
+  } catch {
+    return false;
+  }
 }
 
-export function createDashboardHandler(options: { replay?: (input: Record<string, unknown>, model: string, signal: AbortSignal) => Promise<any> } = {}): (req: http.IncomingMessage, res: http.ServerResponse) => void {
+export function createDashboardHandler(
+  options: { replay?: (input: Record<string, unknown>, model: string, signal: AbortSignal) => Promise<any> } = {},
+): (req: http.IncomingMessage, res: http.ServerResponse) => void {
   const handler = (req: http.IncomingMessage, res: http.ServerResponse) => {
     let url: URL;
-    try { url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`); }
-    catch { jsonResp(res, { error: 'Invalid request URL' }, 400); return; }
+    try {
+      url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    } catch {
+      jsonResp(res, { error: 'Invalid request URL' }, 400);
+      return;
+    }
     const method = req.method || 'GET';
 
     // ---- Auth gate ----
@@ -295,7 +506,12 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
       '.ico': 'image/x-icon',
     };
     const ext = path.extname(url.pathname).toLowerCase();
-    if ((method === 'GET' || method === 'HEAD') && ext && Object.hasOwn(staticExts, ext) && !url.pathname.startsWith('/api/')) {
+    if (
+      (method === 'GET' || method === 'HEAD') &&
+      ext &&
+      Object.hasOwn(staticExts, ext) &&
+      !url.pathname.startsWith('/api/')
+    ) {
       const filePath = path.resolve(dashboardDir, '.' + url.pathname);
       if (filePath.startsWith(dashboardDir + path.sep)) {
         try {
@@ -307,9 +523,12 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
               res.writeHead(200, {
                 'content-type': staticExts[ext],
                 'cache-control': 'public, max-age=3600',
-                'x-content-type-options': 'nosniff',
+                ...BASE_SECURITY_HEADERS,
               });
-              if (method === 'HEAD') { res.end(); return; }
+              if (method === 'HEAD') {
+                res.end();
+                return;
+              }
               fs.createReadStream(realFile).pipe(res);
               return;
             }
@@ -320,19 +539,33 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
       }
     }
 
-    const isApiAuthEndpoint = url.pathname === '/api/auth/login' || url.pathname === '/api/auth/logout' || url.pathname === '/api/auth/me';
-    const isPublic = publicApi.has(url.pathname) || isApiAuthEndpoint || publicPaths.has(url.pathname) || url.pathname === '/favicon.ico';
+    const isApiAuthEndpoint =
+      url.pathname === '/api/auth/login' || url.pathname === '/api/auth/logout' || url.pathname === '/api/auth/me';
+    const isPublic =
+      publicApi.has(url.pathname) ||
+      isApiAuthEndpoint ||
+      publicPaths.has(url.pathname) ||
+      url.pathname === '/favicon.ico';
+
+    const clientIp = getClientIp(req);
+    const callerToken = getCookie(req, 'ag_session');
+    const callerSess = getSession(callerToken);
 
     if (isAuthEnabled() && !isPublic) {
       // 1. Try session cookie
-      const token = getCookie(req, 'ag_session');
-      const sess = getSession(token);
-      let authed = !!sess;
+      let authed = !!callerSess;
 
       // 2. Fallback: Basic auth (for API clients)
       if (!authed) {
         const auth = req.headers.authorization || '';
         if (auth.startsWith('Basic ')) {
+          const rateCheck = checkAuthRateLimit(clientIp);
+          if (rateCheck.limited) {
+            jsonResp(res, { error: 'too many authentication attempts' }, 429, {
+              'retry-after': String(rateCheck.retryAfterSeconds),
+            });
+            return;
+          }
           try {
             const decoded = Buffer.from(auth.slice(6), 'base64').toString();
             const idx = decoded.indexOf(':');
@@ -340,6 +573,8 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
             const pass = idx >= 0 ? decoded.slice(idx + 1) : '';
             authed = verifyCredentials(user, pass);
           } catch {}
+          if (authed) clearAuthFailures(clientIp);
+          else recordAuthFailure(clientIp);
         }
       }
 
@@ -349,7 +584,10 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
           jsonResp(res, { error: 'unauthorized' }, 401);
         } else {
           // For HTML routes, redirect to /login
-          res.writeHead(302, { 'location': '/login.html?next=' + encodeURIComponent(url.pathname + url.search) });
+          res.writeHead(302, {
+            location: '/login.html?next=' + encodeURIComponent(url.pathname + url.search),
+            ...API_SECURITY_HEADERS,
+          });
           res.end();
         }
         return;
@@ -358,45 +596,58 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
 
     // ---- Auth API endpoints ----
     if (url.pathname === '/api/auth/login' && method === 'POST') {
-      collectBody(req).then(body => {
-        try {
-          const { username, password } = JSON.parse(body || '{}');
-          if (!verifyCredentials(username || '', password || '')) {
-            jsonResp(res, { error: 'invalid credentials' }, 401);
-            return;
+      const rateCheck = checkAuthRateLimit(clientIp);
+      if (rateCheck.limited) {
+        jsonResp(res, { error: 'too many authentication attempts' }, 429, {
+          'retry-after': String(rateCheck.retryAfterSeconds),
+        });
+        return;
+      }
+      collectBody(req)
+        .then((body) => {
+          try {
+            const parsed: unknown = JSON.parse(body || '{}');
+            if (!isPlainObject(parsed)) {
+              jsonResp(res, { error: 'bad request: expected JSON object' }, 400);
+              return;
+            }
+            const username = typeof parsed.username === 'string' ? parsed.username : '';
+            const password = typeof parsed.password === 'string' ? parsed.password : '';
+            if (!verifyCredentials(username, password)) {
+              recordAuthFailure(clientIp);
+              jsonResp(res, { error: 'invalid credentials' }, 401);
+              return;
+            }
+            if (!isAuthEnabled()) {
+              jsonResp(res, { error: 'auth not configured — set DASHBOARD_USER and DASHBOARD_PASSWORD in .env' }, 400);
+              return;
+            }
+            clearAuthFailures(clientIp);
+            const sess = createSession(username);
+            const secure = !!(req as any).encrypted || req.headers['x-forwarded-proto'] === 'https';
+            jsonResp(
+              res,
+              {
+                ok: true,
+                username: sess.username,
+                expiresAt: sess.expiresAt,
+                ttlSeconds: Math.floor(getSessionTtlMs() / 1000),
+              },
+              200,
+              { 'set-cookie': buildSessionCookie(sess.token, secure) },
+            );
+          } catch (e: any) {
+            jsonResp(res, { error: 'bad request: ' + e.message }, 400);
           }
-          if (!isAuthEnabled()) {
-            jsonResp(res, { error: 'auth not configured — set DASHBOARD_USER and DASHBOARD_PASSWORD in .env' }, 400);
-            return;
-          }
-          const sess = createSession(username);
-          const secure = !!(req as any).encrypted || (req.headers['x-forwarded-proto'] === 'https');
-          res.writeHead(200, {
-            'content-type': 'application/json',
-            'set-cookie': buildSessionCookie(sess.token, secure),
-          });
-          res.end(JSON.stringify({
-            ok: true,
-            username: sess.username,
-            expiresAt: sess.expiresAt,
-            ttlSeconds: Math.floor(getSessionTtlMs() / 1000),
-          }));
-        } catch (e: any) {
-          jsonResp(res, { error: 'bad request: ' + e.message }, 400);
-        }
-      }).catch(e => jsonResp(res, { error: e.message }, 400));
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
       return;
     }
 
     if (url.pathname === '/api/auth/logout' && method === 'POST') {
-      const token = getCookie(req, 'ag_session');
-      destroySession(token);
-      const secure = !!(req as any).encrypted || (req.headers['x-forwarded-proto'] === 'https');
-      res.writeHead(200, {
-        'content-type': 'application/json',
-        'set-cookie': buildClearSessionCookie(secure),
-      });
-      res.end(JSON.stringify({ ok: true }));
+      destroySession(callerToken);
+      const secure = !!(req as any).encrypted || req.headers['x-forwarded-proto'] === 'https';
+      jsonResp(res, { ok: true }, 200, { 'set-cookie': buildClearSessionCookie(secure) });
       return;
     }
 
@@ -423,23 +674,52 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
 
     // Normal gateway mode uses HTTP behind a tunnel/reverse proxy for remote use.
     if (url.pathname === '/api/cert' && method === 'GET') {
-      jsonResp(res, { status: 'not-required', transport: 'http', message: 'Local HTTP gateway. For remote access, use an SSH tunnel or an HTTPS reverse proxy.' });
+      jsonResp(res, {
+        status: 'not-required',
+        transport: 'http',
+        message: 'Local HTTP gateway. For remote access, use an SSH tunnel or an HTTPS reverse proxy.',
+      });
       return;
     }
 
     // Auth configure endpoint
     if (url.pathname === '/api/auth/configure' && method === 'POST') {
-      collectBody(req).then(body => {
-        try {
-          const { username, password } = JSON.parse(body);
-          if (!username || !password) { jsonResp(res, { ok: false, error: 'Username and password are required' }, 400); return; }
-          if (writeEnv({ DASHBOARD_USER: username, DASHBOARD_PASSWORD: password })) {
-            config.reload();
-            logger.info('[dashboard] Auth credentials updated via dashboard');
-            jsonResp(res, { ok: true });
-          } else { jsonResp(res, { ok: false, error: 'Failed to write .env' }, 500); }
-        } catch (e: any) { jsonResp(res, { ok: false, error: e.message }, 400); }
-      }).catch(e => jsonResp(res, { error: e.message }, 400));
+      collectBody(req)
+        .then((body) => {
+          try {
+            const parsed: unknown = JSON.parse(body);
+            if (!isPlainObject(parsed) || hasForbiddenKey(parsed)) {
+              jsonResp(res, { ok: false, error: 'Invalid auth configuration payload' }, 400);
+              return;
+            }
+            const username = typeof parsed.username === 'string' ? parsed.username.trim() : '';
+            const password = typeof parsed.password === 'string' ? parsed.password : '';
+            if (!username || !password) {
+              jsonResp(res, { ok: false, error: 'Username and password are required' }, 400);
+              return;
+            }
+            if (password.length < 16) {
+              jsonResp(res, { ok: false, error: 'DASHBOARD_PASSWORD must contain at least 16 characters' }, 400);
+              return;
+            }
+
+            if (!verifyCurrentPasswordForRotation(res, clientIp, Boolean(callerSess), parsed.currentPassword)) {
+              return;
+            }
+
+            if (writeEnv({ DASHBOARD_USER: username, DASHBOARD_PASSWORD: password })) {
+              config.reload();
+              const revoked = revokeOtherSessions(callerSess ? callerToken : null);
+              logger.info('[dashboard] Auth credentials updated via dashboard', { revokedSessions: revoked });
+              jsonResp(res, { ok: true, revokedSessions: revoked });
+            } else {
+              jsonResp(res, { ok: false, error: 'Failed to write .env' }, 500);
+            }
+          } catch (e: any) {
+            jsonResp(res, { ok: false, error: e.message }, 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
       return;
     }
 
@@ -451,30 +731,43 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
 
     // Webhook configure endpoint
     if (url.pathname === '/api/webhook/configure' && method === 'POST') {
-      collectBody(req).then(async body => {
-        try {
-          const { url: webhookUrl } = JSON.parse(body);
-          const trimmed = typeof webhookUrl === 'string' ? webhookUrl.trim() : '';
-          if (trimmed) {
-            await validateWebhookUrl(trimmed);
+      collectBody(req)
+        .then(async (body) => {
+          try {
+            const { url: webhookUrl } = JSON.parse(body);
+            const trimmed = typeof webhookUrl === 'string' ? webhookUrl.trim() : '';
+            if (trimmed) {
+              await validateWebhookUrl(trimmed);
+            }
+            if (writeEnv({ FAILOVER_WEBHOOK_URL: trimmed })) {
+              config.reload();
+              logger.info('[dashboard] Webhook URL updated via dashboard');
+              jsonResp(res, { ok: true });
+            } else {
+              jsonResp(res, { ok: false, error: 'Failed to write .env' }, 500);
+            }
+          } catch (e: any) {
+            jsonResp(res, { ok: false, error: e.message }, 400);
           }
-          if (writeEnv({ FAILOVER_WEBHOOK_URL: trimmed })) {
-            config.reload();
-            logger.info('[dashboard] Webhook URL updated via dashboard');
-            jsonResp(res, { ok: true });
-          } else { jsonResp(res, { ok: false, error: 'Failed to write .env' }, 500); }
-        } catch (e: any) { jsonResp(res, { ok: false, error: e.message }, 400); }
-      }).catch(e => jsonResp(res, { error: e.message }, 400));
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
       return;
     }
 
     // Webhook test endpoint
     if (url.pathname === '/api/webhook-test' && method === 'POST') {
       const webhookUrl = config.failoverWebhookUrl;
-      if (!webhookUrl) { jsonResp(res, { ok: false, error: 'No FAILOVER_WEBHOOK_URL configured' }, 400); return; }
-      const body = JSON.stringify({ event: 'test', timestamp: new Date().toISOString(), message: 'Antigravity webhook test' });
+      if (!webhookUrl) {
+        jsonResp(res, { ok: false, error: 'No FAILOVER_WEBHOOK_URL configured' }, 400);
+        return;
+      }
+      const body = JSON.stringify({
+        event: 'test',
+        timestamp: new Date().toISOString(),
+        message: 'Antigravity webhook test',
+      });
       postValidatedWebhook(webhookUrl, body)
-        .then(result => jsonResp(res, { ok: result.ok, status: result.status }))
+        .then((result) => jsonResp(res, { ok: result.ok, status: result.status }))
         .catch((e: any) => jsonResp(res, { ok: false, error: e.message }, 400));
       return;
     }
@@ -482,22 +775,41 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
     // Serve login page
     if ((url.pathname === '/login' || url.pathname === '/login.html') && method === 'GET') {
       if (fs.existsSync(loginHtml)) {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' });
-        fs.createReadStream(loginHtml).pipe(res);
+        const content = fs.readFileSync(loginHtml, 'utf8');
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-cache',
+          'content-security-policy': buildLoginCsp(content),
+          ...BASE_SECURITY_HEADERS,
+        });
+        res.end(content);
       } else {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-        res.end('<!doctype html><meta charset="utf-8"><title>Login</title><body style="font-family:system-ui;background:#0a0a0f;color:#eee;display:grid;place-items:center;height:100vh;margin:0"><form method="post" action="/api/auth/login" style="background:#15151c;padding:32px;border-radius:12px;min-width:320px"><h2>Antigravity Proxy</h2><p style="color:#999">login.html not built yet</p></form>');
+        const fallback =
+          '<!doctype html><meta charset="utf-8"><title>Login</title><body style="font-family:system-ui;background:#0a0a0f;color:#eee;display:grid;place-items:center;height:100vh;margin:0"><form method="post" action="/api/auth/login" style="background:#15151c;padding:32px;border-radius:12px;min-width:320px"><h2>CustGrav Hub</h2><p style="color:#999">login.html not built yet</p></form>';
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-cache',
+          'content-security-policy': buildLoginCsp(fallback),
+          ...BASE_SECURITY_HEADERS,
+        });
+        res.end(fallback);
       }
       return;
     }
 
     // Serve dashboard SPA shell at /
     if (url.pathname === '/' && method === 'GET') {
+      const htmlHeaders = {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-cache',
+        'content-security-policy': DASHBOARD_CSP,
+        ...BASE_SECURITY_HEADERS,
+      };
       if (fs.existsSync(dashboardHtml)) {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.writeHead(200, htmlHeaders);
         fs.createReadStream(dashboardHtml).pipe(res);
       } else {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.writeHead(200, htmlHeaders);
         res.end('<h1>Dashboard</h1><p>Build dashboard/index.html</p>');
       }
       return;
@@ -505,7 +817,15 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
 
     // API routes
     if (url.pathname === '/api/providers' && method === 'GET') {
-      jsonResp(res, { providers: BUILTIN_PROVIDERS.map(({ id, name, envKey, baseUrlEnv, baseUrl }) => ({ id, name, envKey, baseUrlEnv, baseUrl })) });
+      jsonResp(res, {
+        providers: BUILTIN_PROVIDERS.map(({ id, name, envKey, baseUrlEnv, baseUrl }) => ({
+          id,
+          name,
+          envKey,
+          baseUrlEnv,
+          baseUrl,
+        })),
+      });
       return;
     }
 
@@ -534,46 +854,105 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
         compactionReasoningEffort: process.env.COMPACTION_REASONING_EFFORT || modelResolver.compactionReasoningEffort,
         providerPriority: config.providerPriority,
         providers: providerStatus(),
-        env: { PROVIDER: env.PROVIDER, LOG_LEVEL: env.LOG_LEVEL, PROXY_PORT: env.PROXY_PORT, API_PORT: env.API_PORT, PROVIDER_PRIORITY: env.PROVIDER_PRIORITY, PROXY_RETRIES: env.PROXY_RETRIES, PROXY_BACKOFF_MS: env.PROXY_BACKOFF_MS, ...providerSettings(), CONTEXT_STRIP_MODE: env.CONTEXT_STRIP_MODE || 'passthrough' },
+        env: {
+          PROVIDER: env.PROVIDER,
+          LOG_LEVEL: env.LOG_LEVEL,
+          PROXY_PORT: env.PROXY_PORT,
+          API_PORT: env.API_PORT,
+          PROVIDER_PRIORITY: env.PROVIDER_PRIORITY,
+          PROXY_RETRIES: env.PROXY_RETRIES,
+          PROXY_BACKOFF_MS: env.PROXY_BACKOFF_MS,
+          ...providerSettings(),
+          CONTEXT_STRIP_MODE: env.CONTEXT_STRIP_MODE || 'passthrough',
+        },
         stats,
       });
       return;
     }
 
     if (url.pathname === '/api/config' && method === 'GET') {
-      jsonResp(res, Object.fromEntries(Object.entries(readEnv()).map(([key, value]) => [key, /KEY|TOKEN|PASSWORD|SECRET/i.test(key) && value ? '********' : value])));
+      jsonResp(
+        res,
+        Object.fromEntries(
+          Object.entries(readEnv()).map(([key, value]) => [
+            key,
+            /KEY|TOKEN|PASSWORD|SECRET/i.test(key) && value ? '********' : value,
+          ]),
+        ),
+      );
       return;
     }
 
     if (url.pathname === '/api/config' && method === 'POST') {
-      collectBody(req).then(async body => {
-        try {
-          const updates = JSON.parse(body);
-          if (!updates || typeof updates !== 'object' || Array.isArray(updates) || Object.keys(updates).some(key => !DASHBOARD_CONFIG_KEYS.has(key))) {
-            jsonResp(res, { ok: false, error: 'Unsupported dashboard setting' }, 400);
-            return;
-          }
-          if (typeof updates.FAILOVER_WEBHOOK_URL === 'string' && updates.FAILOVER_WEBHOOK_URL.trim()) {
-            await validateWebhookUrl(updates.FAILOVER_WEBHOOK_URL);
-          }
-          if (writeEnv(updates)) {
-            if (updates.COMPACTION_ENABLED !== undefined) {
-              const models = readModels() as any;
-              models._compaction_enabled = updates.COMPACTION_ENABLED === 'true';
-              writeModels(models);
+      collectBody(req)
+        .then(async (body) => {
+          try {
+            const updates = JSON.parse(body);
+            if (!isPlainObject(updates) || hasForbiddenKey(updates)) {
+              jsonResp(res, { ok: false, error: 'Unsupported dashboard setting' }, 400);
+              return;
             }
-            if (updates.PROVIDER_PRIORITY) {
-              const models = readModels();
-              models._global_provider_priority = updates.PROVIDER_PRIORITY.split(',').map((s: string) => s.trim());
-              writeModels(models);
+            const modifyingCredentials =
+              Object.hasOwn(updates, 'DASHBOARD_USER') || Object.hasOwn(updates, 'DASHBOARD_PASSWORD');
+            const currentPassword =
+              modifyingCredentials && Object.hasOwn(updates, 'currentPassword') ? updates.currentPassword : undefined;
+            const nextUpdates: Record<string, unknown> = { ...updates };
+            if (modifyingCredentials) delete nextUpdates.currentPassword;
+            if (Object.getOwnPropertyNames(nextUpdates).some((key) => !DASHBOARD_CONFIG_KEYS.has(key))) {
+              jsonResp(res, { ok: false, error: 'Unsupported dashboard setting' }, 400);
+              return;
             }
-            config.reload();
-            reloadRouter();
-            setRateLimitConfig({ globalMax: config.rateLimitGlobal, providerMax: config.rateLimitProvider, windowMs: config.rateLimitWindow });
-            jsonResp(res, { ok: true });
-          } else jsonResp(res, { ok: false, error: 'write failed' }, 500);
-        } catch (e: any) { jsonResp(res, { ok: false, error: e.message }, 400); }
-      }).catch(e => jsonResp(res, { error: e.message }, 400));
+            if (
+              modifyingCredentials &&
+              !verifyCurrentPasswordForRotation(res, clientIp, Boolean(callerSess), currentPassword)
+            ) {
+              return;
+            }
+            if (typeof nextUpdates.FAILOVER_WEBHOOK_URL === 'string' && nextUpdates.FAILOVER_WEBHOOK_URL.trim()) {
+              await validateWebhookUrl(nextUpdates.FAILOVER_WEBHOOK_URL);
+            }
+            const credentialsChanged =
+              (typeof nextUpdates.DASHBOARD_PASSWORD === 'string' &&
+                nextUpdates.DASHBOARD_PASSWORD !== config.dashboardPassword) ||
+              (typeof nextUpdates.DASHBOARD_USER === 'string' && nextUpdates.DASHBOARD_USER !== config.dashboardUser);
+            const writeResult = writeEnv(nextUpdates as Record<string, string>);
+            if (writeResult) {
+              const { clearedApiKeys } = writeResult;
+              if (nextUpdates.COMPACTION_ENABLED !== undefined) {
+                const models = readModels() as any;
+                models._compaction_enabled = nextUpdates.COMPACTION_ENABLED === 'true';
+                writeModels(models);
+              }
+              if (typeof nextUpdates.PROVIDER_PRIORITY === 'string' && nextUpdates.PROVIDER_PRIORITY) {
+                const models = readModels();
+                models._global_provider_priority = nextUpdates.PROVIDER_PRIORITY.split(',').map((s: string) =>
+                  s.trim(),
+                ) as any;
+                writeModels(models);
+              }
+              config.reload();
+              if (credentialsChanged) {
+                const revoked = revokeOtherSessions(callerSess ? callerToken : null);
+                logger.info('[dashboard] Auth credentials rotated via /api/config', { revokedSessions: revoked });
+              }
+              if (clearedApiKeys.length > 0) {
+                logger.info('[dashboard] Cleared stored API keys after base URL origin change', {
+                  providers: clearedApiKeys,
+                });
+              }
+              reloadRouter();
+              setRateLimitConfig({
+                globalMax: config.rateLimitGlobal,
+                providerMax: config.rateLimitProvider,
+                windowMs: config.rateLimitWindow,
+              });
+              jsonResp(res, clearedApiKeys.length > 0 ? { ok: true, clearedApiKeys } : { ok: true });
+            } else jsonResp(res, { ok: false, error: 'write failed' }, 500);
+          } catch (e: any) {
+            jsonResp(res, { ok: false, error: e.message }, 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
       return;
     }
 
@@ -583,17 +962,21 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
     }
 
     if (url.pathname === '/api/models' && method === 'POST') {
-      collectBody(req).then(body => {
-        try {
-          const models = JSON.parse(body);
-          if (writeModels(models)) {
-            reloadRouter();
-            clearContextWindows();
-            loadContextWindowsFromModels(models._context_windows || {});
-            jsonResp(res, { ok: true });
-          } else jsonResp(res, { ok: false, error: 'write failed' }, 500);
-        } catch (e: any) { jsonResp(res, { ok: false, error: e.message }, 400); }
-      }).catch(e => jsonResp(res, { error: e.message }, 400));
+      collectBody(req)
+        .then((body) => {
+          try {
+            const models = JSON.parse(body);
+            if (writeModels(models)) {
+              reloadRouter();
+              clearContextWindows();
+              loadContextWindowsFromModels(models._context_windows || {});
+              jsonResp(res, { ok: true });
+            } else jsonResp(res, { ok: false, error: 'write failed' }, 500);
+          } catch (e: any) {
+            jsonResp(res, { ok: false, error: e.message }, 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
       return;
     }
 
@@ -603,7 +986,9 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
         reloadRouter();
         logger.info('[dashboard] Hot-reload complete');
         jsonResp(res, { ok: true });
-      } catch (e: any) { jsonResp(res, { ok: false, error: e.message }, 500); }
+      } catch (e: any) {
+        jsonResp(res, { ok: false, error: e.message }, 500);
+      }
       return;
     }
 
@@ -611,8 +996,10 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
     if (url.pathname === '/api/provider-models' && method === 'GET') {
       const provider = (url.searchParams.get('provider') || '').trim();
       if (!provider) {
-        const all = listKnownProviders()
-          .map(p => ({ provider: p, ...(getCachedProviderModels(p) || { models: [], fetchedAt: 0, error: 'not fetched' }) }));
+        const all = listKnownProviders().map((p) => ({
+          provider: p,
+          ...(getCachedProviderModels(p) || { models: [], fetchedAt: 0, error: 'not fetched' }),
+        }));
         jsonResp(res, { providers: all });
         return;
       }
@@ -622,14 +1009,21 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
     }
 
     if (url.pathname === '/api/provider-models' && method === 'POST') {
-      collectBody(req).then(async body => {
-        try {
-          const { provider, apiKey, force } = JSON.parse(body);
-          if (!provider) { jsonResp(res, { error: 'provider required' }, 400); return; }
-          const result = await fetchProviderModels(provider, apiKey, !!force);
-          jsonResp(res, result);
-        } catch (e: any) { jsonResp(res, { error: e.message }, 500); }
-      }).catch(e => jsonResp(res, { error: e.message }, 400));
+      collectBody(req)
+        .then(async (body) => {
+          try {
+            const { provider, apiKey, force } = JSON.parse(body);
+            if (!provider) {
+              jsonResp(res, { error: 'provider required' }, 400);
+              return;
+            }
+            const result = await fetchProviderModels(provider, apiKey, !!force);
+            jsonResp(res, result);
+          } catch (e: any) {
+            jsonResp(res, { error: e.message }, 500);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
       return;
     }
 
@@ -663,16 +1057,21 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
 
     if (url.pathname === '/api/requests/by-date' && method === 'GET') {
       const date = (url.searchParams.get('date') || '').trim();
-      if (!date) { jsonResp(res, { error: 'date param required' }, 400); return; }
+      if (!date) {
+        jsonResp(res, { error: 'date param required' }, 400);
+        return;
+      }
       jsonResp(res, requestStore.getByDate(date));
       return;
     }
 
     if (url.pathname === '/api/requests/search' && method === 'GET') {
       const q = (url.searchParams.get('q') || '').trim();
-      if (!q) { jsonResp(res, { rows: [], total: 0 }); return; }
-      const page = parseInt(url.searchParams.get('page') || '1', 10);
-      const perPage = parseInt(url.searchParams.get('per_page') || '50', 10);
+      if (!q) {
+        jsonResp(res, { rows: [], total: 0 });
+        return;
+      }
+      const { page, perPage } = db.parsePagination(url.searchParams.get('page'), url.searchParams.get('per_page'));
       jsonResp(res, requestStore.search(q, page, perPage));
       return;
     }
@@ -681,7 +1080,21 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
     if (url.pathname === '/api/sessions' && method === 'GET') {
       const date = (url.searchParams.get('date') || '').trim();
       if (date) {
-        jsonResp(res, db.getSessionsForDate(date).map((s: any) => ({ file: s.id, date, startTime: s.started_at, endTime: s.ended_at, requestCount: s.request_count, duration: s.ended_at ? `${Math.max(0, Math.round((Date.parse(s.ended_at) - Date.parse(s.started_at)) / 1000))}s` : null, models: [...new Set(db.getSessionContent(s.id).map((r: any) => r.model))], sizeBytes: 0 })));
+        jsonResp(
+          res,
+          db.getSessionsForDate(date).map((s: any) => ({
+            file: s.id,
+            date,
+            startTime: s.started_at,
+            endTime: s.ended_at,
+            requestCount: s.request_count,
+            duration: s.ended_at
+              ? `${Math.max(0, Math.round((Date.parse(s.ended_at) - Date.parse(s.started_at)) / 1000))}s`
+              : null,
+            models: [...new Set(db.getSessionContent(s.id).map((r: any) => r.model))],
+            sizeBytes: 0,
+          })),
+        );
       } else {
         jsonResp(res, db.getSessionDates());
       }
@@ -696,7 +1109,10 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
 
     if (url.pathname === '/api/sessions/content' && method === 'GET') {
       const file = (url.searchParams.get('file') || '').trim();
-      if (!file) { jsonResp(res, { error: 'file param required' }, 400); return; }
+      if (!file) {
+        jsonResp(res, { error: 'file param required' }, 400);
+        return;
+      }
       const content = JSON.stringify(db.getSessionContent(file), null, 2);
       jsonResp(res, { file, content, truncated: false, sizeBytes: Buffer.byteLength(content) });
       return;
@@ -704,7 +1120,10 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
 
     if (url.pathname === '/api/sessions/requests' && method === 'GET') {
       const file = (url.searchParams.get('file') || '').trim();
-      if (!file) { jsonResp(res, { error: 'file param required' }, 400); return; }
+      if (!file) {
+        jsonResp(res, { error: 'file param required' }, 400);
+        return;
+      }
       const requests = db.getSessionContent(file);
       jsonResp(res, requests);
       return;
@@ -712,7 +1131,10 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
 
     if (url.pathname === '/api/sessions' && method === 'DELETE') {
       const file = (url.searchParams.get('file') || '').trim();
-      if (!file) { jsonResp(res, { error: 'file param required' }, 400); return; }
+      if (!file) {
+        jsonResp(res, { error: 'file param required' }, 400);
+        return;
+      }
       db.deleteSession(file);
       jsonResp(res, { ok: true });
       return;
@@ -750,7 +1172,15 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
           scope: 'day',
           date,
           total,
-          byDay: [{ key: date, requests: total.requests, prompt_tokens: total.prompt_tokens, output_tokens: total.output_tokens, total_cost: total.total_cost }],
+          byDay: [
+            {
+              key: date,
+              requests: total.requests,
+              prompt_tokens: total.prompt_tokens,
+              output_tokens: total.output_tokens,
+              total_cost: total.total_cost,
+            },
+          ],
           byModel: db.getCostByModelForDate(date),
           byProvider: db.getCostByProviderForDate(date),
         });
@@ -773,14 +1203,21 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
     }
 
     if (url.pathname === '/api/models/flags' && method === 'POST') {
-      collectBody(req).then(body => {
-        try {
-          const { model, pinned, note } = JSON.parse(body || '{}');
-          if (!model) { jsonResp(res, { error: 'model required' }, 400); return; }
-          db.setModelFlag(model, !!pinned, note || '');
-          jsonResp(res, { ok: true });
-        } catch (e: any) { jsonResp(res, { error: e.message }, 400); }
-      }).catch(e => jsonResp(res, { error: e.message }, 400));
+      collectBody(req)
+        .then((body) => {
+          try {
+            const { model, pinned, note } = JSON.parse(body || '{}');
+            if (!model) {
+              jsonResp(res, { error: 'model required' }, 400);
+              return;
+            }
+            db.setModelFlag(model, !!pinned, note || '');
+            jsonResp(res, { ok: true });
+          } catch (e: any) {
+            jsonResp(res, { error: e.message }, 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
       return;
     }
 
@@ -790,13 +1227,19 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
     }
 
     if (url.pathname === '/api/pricing' && method === 'POST') {
-      collectBody(req).then(body => {
-        try {
-          const data = JSON.parse(body);
-          if (savePricing(data)) { reloadPricing(); jsonResp(res, { ok: true }); }
-          else jsonResp(res, { ok: false, error: 'write failed' }, 500);
-        } catch (e: any) { jsonResp(res, { ok: false, error: e.message }, 400); }
-      }).catch(e => jsonResp(res, { error: e.message }, 400));
+      collectBody(req)
+        .then((body) => {
+          try {
+            const data = JSON.parse(body);
+            if (savePricing(data)) {
+              reloadPricing();
+              jsonResp(res, { ok: true });
+            } else jsonResp(res, { ok: false, error: 'write failed' }, 500);
+          } catch (e: any) {
+            jsonResp(res, { ok: false, error: e.message }, 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
       return;
     }
 
@@ -827,7 +1270,7 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
 
       // Scan _provider_models: both alias keys and resolved values
       const pm = (models as any)._provider_models || {};
-      for (const [alias, providers] of Object.entries(pm) as [string, Record<string,string>][]) {
+      for (const [alias, providers] of Object.entries(pm) as [string, Record<string, string>][]) {
         const aliasLabel = getReasoningLabel(alias);
         if (aliasLabel) candidates.set(alias, aliasLabel);
         for (const v of Object.values(providers)) {
@@ -847,7 +1290,7 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
       jsonResp(res, {
         config: cfg,
         autoDetected,
-        patterns: REASONING_EFFORT_PATTERNS.map(p => ({
+        patterns: REASONING_EFFORT_PATTERNS.map((p) => ({
           pattern: p.pattern.source,
           provider: p.provider,
           label: p.label,
@@ -857,24 +1300,31 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
     }
 
     if (url.pathname === '/api/reasoning-effort' && method === 'POST') {
-      collectBody(req).then(body => {
-        try {
-          const { model, effort } = JSON.parse(body);
-          if (!model) { jsonResp(res, { ok: false, error: 'model required' }, 400); return; }
-          if (
-            effort !== undefined &&
-            effort !== null &&
-            effort !== '' &&
-            (typeof effort !== 'string' || !VALID_REASONING_EFFORTS.includes(effort as ReasoningEffort))
-          ) {
-            jsonResp(res, { ok: false, error: `effort must be one of: ${VALID_REASONING_EFFORTS.join(', ')}` }, 400);
-            return;
+      collectBody(req)
+        .then((body) => {
+          try {
+            const { model, effort } = JSON.parse(body);
+            if (!model) {
+              jsonResp(res, { ok: false, error: 'model required' }, 400);
+              return;
+            }
+            if (
+              effort !== undefined &&
+              effort !== null &&
+              effort !== '' &&
+              (typeof effort !== 'string' || !VALID_REASONING_EFFORTS.includes(effort as ReasoningEffort))
+            ) {
+              jsonResp(res, { ok: false, error: `effort must be one of: ${VALID_REASONING_EFFORTS.join(', ')}` }, 400);
+              return;
+            }
+            const ok = setModelReasoningEffort(model, effort || 'default');
+            if (ok) jsonResp(res, { ok: true });
+            else jsonResp(res, { ok: false, error: 'write failed' }, 500);
+          } catch (e: any) {
+            jsonResp(res, { ok: false, error: e.message }, 400);
           }
-          const ok = setModelReasoningEffort(model, effort || 'default');
-          if (ok) jsonResp(res, { ok: true });
-          else jsonResp(res, { ok: false, error: 'write failed' }, 500);
-        } catch (e: any) { jsonResp(res, { ok: false, error: e.message }, 400); }
-      }).catch(e => jsonResp(res, { error: e.message }, 400));
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
       return;
     }
 
@@ -887,8 +1337,9 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
     if (url.pathname === '/api/events' && method === 'GET') {
       res.writeHead(200, {
         'content-type': 'text/event-stream',
-        'cache-control': 'no-cache',
-        'connection': 'keep-alive',
+        'cache-control': 'no-store, no-cache',
+        connection: 'keep-alive',
+        ...BASE_SECURITY_HEADERS,
       });
       res.write('event: connected\ndata: {}\n\n');
 
@@ -932,15 +1383,29 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
       return;
     }
     if (url.pathname === '/api/rate-limit' && method === 'POST') {
-      collectBody(req).then(body => {
-        try {
-          const data = JSON.parse(body);
-          const updates = { globalMax: data.globalMax, providerMax: data.providerMax, windowMs: data.windowMs };
-          setRateLimitConfig(updates);
-          writeSettings(Object.fromEntries(Object.entries({ RATE_LIMIT_GLOBAL: data.globalMax, RATE_LIMIT_PROVIDER: data.providerMax, RATE_LIMIT_WINDOW_MS: data.windowMs }).filter(([,v]) => v !== undefined).map(([k,v]) => [k, String(v)])));
-          jsonResp(res, { ok: true });
-        } catch (e: any) { jsonResp(res, { ok: false, error: e.message }, 400); }
-      }).catch(e => jsonResp(res, { error: e.message }, 400));
+      collectBody(req)
+        .then((body) => {
+          try {
+            const data = JSON.parse(body);
+            const updates = { globalMax: data.globalMax, providerMax: data.providerMax, windowMs: data.windowMs };
+            setRateLimitConfig(updates);
+            writeSettings(
+              Object.fromEntries(
+                Object.entries({
+                  RATE_LIMIT_GLOBAL: data.globalMax,
+                  RATE_LIMIT_PROVIDER: data.providerMax,
+                  RATE_LIMIT_WINDOW_MS: data.windowMs,
+                })
+                  .filter(([, v]) => v !== undefined)
+                  .map(([k, v]) => [k, String(v)]),
+              ),
+            );
+            jsonResp(res, { ok: true });
+          } catch (e: any) {
+            jsonResp(res, { ok: false, error: e.message }, 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
       return;
     }
     if (url.pathname === '/api/rate-limit/reset' && method === 'POST') {
@@ -955,21 +1420,36 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
       return;
     }
     if (url.pathname === '/api/blocklist' && method === 'POST') {
-      collectBody(req).then(body => {
-        try {
-          const data = JSON.parse(body);
-          if (saveBlocklist(data)) { reloadBlocklist(); jsonResp(res, { ok: true }); }
-          else jsonResp(res, { ok: false, error: 'write failed' }, 500);
-        } catch (e: any) { jsonResp(res, { ok: false, error: e.message }, 400); }
-      }).catch(e => jsonResp(res, { error: e.message }, 400));
+      collectBody(req)
+        .then((body) => {
+          try {
+            const data = JSON.parse(body);
+            if (saveBlocklist(data)) {
+              reloadBlocklist();
+              jsonResp(res, { ok: true });
+            } else jsonResp(res, { ok: false, error: 'write failed' }, 500);
+          } catch (e: any) {
+            jsonResp(res, { ok: false, error: e.message }, 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
       return;
     }
 
     // Local provider discovery
     if (url.pathname === '/api/local/discover' && method === 'POST') {
-      scanLocalProviders().then(results => {
-        jsonResp(res, { providers: results });
-      });
+      scanLocalProviders()
+        .then((results) => {
+          if (!res.writableEnded) jsonResp(res, { providers: results });
+        })
+        .catch((err: unknown) => {
+          logger.error('[dashboard] Local provider discovery failed', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          if (!res.writableEnded) {
+            jsonResp(res, { ok: false, error: 'Local provider discovery failed' }, 500);
+          }
+        });
       return;
     }
     if (url.pathname === '/api/local/discover' && method === 'GET') {
@@ -977,23 +1457,53 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
       return;
     }
     if (url.pathname === '/api/local/apply' && method === 'POST') {
-      collectBody(req).then(body => {
-        try {
-          const data = JSON.parse(body || '{}');
-          config.setLocalProviders(data.providers || getCachedLocalProviders());
-          reloadRouter();
-          jsonResp(res, { ok: true, providers: config.providers.map(p => ({ id: p.id, priority: p.priority, hasKey: !!p.apiKey, enabled: p.enabled })) });
-        } catch (e: any) { jsonResp(res, { ok: false, error: e.message }, 400); }
-      }).catch(e => jsonResp(res, { error: e.message }, 400));
+      collectBody(req)
+        .then((body) => {
+          try {
+            const data: unknown = JSON.parse(body || '{}');
+            if (!isPlainObject(data) || hasForbiddenKey(data)) {
+              jsonResp(res, { ok: false, error: 'Payload must be a plain JSON object' }, 400);
+              return;
+            }
+            for (const key of Object.keys(data)) {
+              if (key !== 'providers') {
+                jsonResp(res, { ok: false, error: `Unsupported field: ${key}` }, 400);
+                return;
+              }
+            }
+            const rawProviders = Object.hasOwn(data, 'providers') ? data.providers : getCachedLocalProviders();
+            const validatedProviders = validateLocalProviders(rawProviders);
+            config.setLocalProviders(validatedProviders);
+            reloadRouter();
+            jsonResp(res, {
+              ok: true,
+              providers: config.providers.map((p) => ({
+                id: p.id,
+                priority: p.priority,
+                hasKey: !!p.apiKey,
+                enabled: p.enabled,
+              })),
+            });
+          } catch (e: any) {
+            jsonResp(res, { ok: false, error: e.message }, 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
       return;
     }
 
     // Unified search across requests, sessions, logs
     if (url.pathname === '/api/search' && method === 'GET') {
       const q = (url.searchParams.get('q') || '').trim();
-      if (!q) { jsonResp(res, { requests: { rows: [], total: 0 }, sessions: { rows: [], total: 0 }, logs: { rows: [], total: 0 } }); return; }
-      const page = parseInt(url.searchParams.get('page') || '1', 10);
-      const perPage = parseInt(url.searchParams.get('per_page') || '20', 10);
+      if (!q) {
+        jsonResp(res, {
+          requests: { rows: [], total: 0 },
+          sessions: { rows: [], total: 0 },
+          logs: { rows: [], total: 0 },
+        });
+        return;
+      }
+      const { page, perPage } = db.parsePagination(url.searchParams.get('page'), url.searchParams.get('per_page'));
       jsonResp(res, requestStore.searchAll(q, page, perPage));
       return;
     }
@@ -1002,22 +1512,47 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
     if (url.pathname === '/api/replay' && method === 'POST') {
       const controller = new AbortController();
       req.once('aborted', () => controller.abort());
-      res.once('close', () => { if (!res.writableEnded) controller.abort(); });
-      collectBody(req).then(async body => {
-        try {
-          const data = JSON.parse(body);
-          if (typeof data.requestId !== 'string' || !data.requestId) { jsonResp(res, { ok: false, error: 'A saved requestId is required' }, 400); return; }
-          const saved = db.getReplayRequest(data.requestId);
-          if (!saved) { jsonResp(res, { ok: false, error: 'Original request snapshot is unavailable for this history entry' }, 404); return; }
-          const model = data.model === undefined ? saved.model : data.model;
-          const aliases = new Set([...Object.keys(modelResolver.getFlatMap()), ...Object.keys(modelResolver.getProviderMap())]);
-          if (typeof model !== 'string' || !model.trim() || !aliases.has(model)) { jsonResp(res, { ok: false, error: 'Select a configured model alias' }, 400); return; }
-          if (!options.replay) throw new Error('Replay transport is unavailable');
-          const response = await options.replay(saved.input, model, controller.signal);
-          const text = (response.candidates?.[0]?.content?.parts || []).filter((part: any) => !part.thought).map((part: any) => part.text || '').join('');
-          jsonResp(res, { ok: true, text, response });
-        } catch (e: any) { if (!res.destroyed) jsonResp(res, { ok: false, error: e.message }, e.status || 400); }
-      }).catch(e => jsonResp(res, { error: e.message }, 400));
+      res.once('close', () => {
+        if (!res.writableEnded) controller.abort();
+      });
+      collectBody(req)
+        .then(async (body) => {
+          try {
+            const data = JSON.parse(body);
+            if (typeof data.requestId !== 'string' || !data.requestId) {
+              jsonResp(res, { ok: false, error: 'A saved requestId is required' }, 400);
+              return;
+            }
+            const saved = db.getReplayRequest(data.requestId);
+            if (!saved) {
+              jsonResp(
+                res,
+                { ok: false, error: 'Original request snapshot is unavailable for this history entry' },
+                404,
+              );
+              return;
+            }
+            const model = data.model === undefined ? saved.model : data.model;
+            const aliases = new Set([
+              ...Object.keys(modelResolver.getFlatMap()),
+              ...Object.keys(modelResolver.getProviderMap()),
+            ]);
+            if (typeof model !== 'string' || !model.trim() || !aliases.has(model)) {
+              jsonResp(res, { ok: false, error: 'Select a configured model alias' }, 400);
+              return;
+            }
+            if (!options.replay) throw new Error('Replay transport is unavailable');
+            const response = await options.replay(saved.input, model, controller.signal);
+            const text = (response.candidates?.[0]?.content?.parts || [])
+              .filter((part: any) => !part.thought)
+              .map((part: any) => part.text || '')
+              .join('');
+            jsonResp(res, { ok: true, text, response });
+          } catch (e: any) {
+            if (!res.destroyed) jsonResp(res, { ok: false, error: e.message }, e.status || 400);
+          }
+        })
+        .catch((e) => jsonResp(res, { error: e.message }, 400));
       return;
     }
 

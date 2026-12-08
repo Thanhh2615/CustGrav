@@ -5,12 +5,15 @@
 import log from 'electron-log';
 import {
   assertUserImageParts,
+  extractActiveWorkspaceDirsFromSystemInstruction,
   getImageSource,
   ImageSource,
+  isBinaryAttachment,
   localFilePath,
   nestedFunctionResponseParts,
   normalizeBase64Payload,
   readBoundedLocalFile,
+  type LocalFileAccessOptions,
 } from './images';
 import {
   createToolCallTracker,
@@ -135,9 +138,7 @@ interface GeminiRequestBody {
   };
 }
 
-type DocumentSource =
-  | { type: 'base64'; media_type: 'application/pdf'; data: string }
-  | { type: 'url'; url: string };
+type DocumentSource = { type: 'base64'; media_type: 'application/pdf'; data: string } | { type: 'url'; url: string };
 
 export interface AnthropicContentBlock {
   type: 'text' | 'tool_use' | 'tool_result' | 'thinking' | 'redacted_thinking' | 'image' | 'document';
@@ -168,11 +169,7 @@ export interface AnthropicMessage {
   content: string | AnthropicContentBlock[];
 }
 
-type AnthropicToolChoice =
-  | { type: 'auto' }
-  | { type: 'any' }
-  | { type: 'none' }
-  | { type: 'tool'; name: string };
+type AnthropicToolChoice = { type: 'auto' } | { type: 'any' } | { type: 'none' } | { type: 'tool'; name: string };
 
 interface AnthropicRequestBody {
   model: string;
@@ -298,11 +295,11 @@ function mapAnthropicStopReason(stopReason: string | undefined, fallback = 'OTHE
 
 // ─── REQUEST: Gemini → Anthropic ──────────────────────────────────────────
 
-function mapUserContentParts(parts: GeminiPart[]): AnthropicContentBlock[] {
+function mapUserContentParts(parts: GeminiPart[], fileOptions?: LocalFileAccessOptions): AnthropicContentBlock[] {
   const content: AnthropicContentBlock[] = [];
   for (const part of parts) {
     if (part.thought) continue;
-    const image = getImageSource(part);
+    const image = getImageSource(part, fileOptions);
     if (image) {
       content.push({ type: 'image', source: image });
     } else if (typeof part.text === 'string') {
@@ -320,7 +317,10 @@ function mapUserContentParts(parts: GeminiPart[]): AnthropicContentBlock[] {
         const localPath = localFilePath(url);
         if (mime === 'application/pdf') {
           try {
-            const data = readBoundedLocalFile(localPath).toString('base64');
+            const data = readBoundedLocalFile(localPath, undefined, {
+              ...fileOptions,
+              mimeType: 'application/pdf',
+            }).toString('base64');
             if (data) {
               content.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data } });
               continue;
@@ -328,9 +328,12 @@ function mapUserContentParts(parts: GeminiPart[]): AnthropicContentBlock[] {
           } catch {
             // Fall through to metadata reference when unreadable.
           }
-        } else {
+        } else if (!isBinaryAttachment(localPath, file.mimeType)) {
           try {
-            const fileText = readBoundedLocalFile(localPath).toString('utf-8');
+            const fileText = readBoundedLocalFile(localPath, undefined, {
+              ...fileOptions,
+              mimeType: file.mimeType,
+            }).toString('utf-8');
             content.push({ type: 'text', text: `[File:\n${fileText}\n]` });
             continue;
           } catch {
@@ -456,7 +459,8 @@ function mapAssistantParts(
       let originalName = part.functionCall.name;
       let originalArgs: unknown = part.functionCall.args;
       const translatedInfo =
-        translatedToolCalls.get(callId) || (part.functionCall.id ? translatedToolCalls.get(part.functionCall.id) : undefined);
+        translatedToolCalls.get(callId) ||
+        (part.functionCall.id ? translatedToolCalls.get(part.functionCall.id) : undefined);
       if (translatedInfo) {
         originalName = translatedInfo.originalName;
         originalArgs = { CommandLine: translatedInfo.cmd, Cwd: translatedInfo.cwd };
@@ -501,6 +505,33 @@ function buildAnthropicSystemBlocks(
   return blocks;
 }
 
+function collectZeroRequiredToolNames(geminiTools?: GeminiTool[]): ReadonlySet<string> | undefined {
+  if (!Array.isArray(geminiTools) || geminiTools.length === 0) return undefined;
+  const names = new Set<string>();
+  for (const group of geminiTools) {
+    if (!Array.isArray(group?.functionDeclarations)) continue;
+    for (const func of group.functionDeclarations) {
+      if (!func?.name) continue;
+      const decl = (func.parametersJsonSchema ?? func.parameters) as Record<string, unknown> | undefined;
+      if (!decl || typeof decl !== 'object' || Array.isArray(decl)) {
+        names.add(func.name);
+        continue;
+      }
+      if ('$ref' in decl || 'allOf' in decl || 'anyOf' in decl || 'oneOf' in decl) continue;
+      const required = decl.required;
+      if (!Array.isArray(required) || required.length === 0) {
+        names.add(func.name);
+      }
+    }
+  }
+  return names.size > 0 ? names : undefined;
+}
+
+const sanitizeAnthropicHistoryWithSchema: (
+  messages: AnthropicMessage[],
+  zeroRequiredTools?: ReadonlySet<string>,
+) => ReturnType<typeof sanitizeAnthropicHistory> = sanitizeAnthropicHistory;
+
 function buildToolResultContent(
   contentStr: string,
   omitSyntheticText: boolean,
@@ -537,6 +568,9 @@ export function mapGeminiToAnthropic(
   const pendingToolResponseContent: AnthropicContentBlock[] = [];
   const staticSystemParts: string[] = [];
   const dynamicSystemParts: string[] = [];
+  const workspaceDirs = extractActiveWorkspaceDirsFromSystemInstruction(geminiBody);
+  const fileOptions: LocalFileAccessOptions | undefined =
+    workspaceDirs.length > 0 ? { extraAllowedDirs: workspaceDirs } : undefined;
 
   const pushMessage = (role: AnthropicMessageRole, rawBlocks: AnthropicContentBlock[]) => {
     const blocks = rawBlocks.filter((block) => !(block.type === 'text' && (!block.text || block.text.length === 0)));
@@ -609,10 +643,10 @@ export function mapGeminiToAnthropic(
       } else if (hasFunctionResponse) {
         let resIdx = 0;
         for (const p of item.parts) {
-          if (!p.thought) pendingToolResponseContent.push(...mapUserContentParts([p]));
+          if (!p.thought) pendingToolResponseContent.push(...mapUserContentParts([p], fileOptions));
           if (p.functionResponse) {
             // Tool media arrives as nested parts, not as top-level image parts.
-            const nestedContent = mapUserContentParts(nestedFunctionResponseParts(p));
+            const nestedContent = mapUserContentParts(nestedFunctionResponseParts(p), fileOptions);
 
             const funcName = p.functionResponse.name || '';
             const resolved = tracker.resolveResponse(p.functionResponse.id, funcName, resIdx++);
@@ -648,9 +682,12 @@ export function mapGeminiToAnthropic(
         const contentBlocks = mapAssistantParts(item.parts, tracker);
         pushMessage('assistant', contentBlocks);
       } else {
-        const parts = mapUserContentParts(item.parts);
+        const parts = mapUserContentParts(item.parts, fileOptions);
         if (parts.length > 0 && !parts.some((part) => part.type === 'image' || part.type === 'document')) {
-          const joined = parts.map((part) => part.text || '').filter((t) => t.length > 0).join('\n');
+          const joined = parts
+            .map((part) => part.text || '')
+            .filter((t) => t.length > 0)
+            .join('\n');
           if (joined.length > 0) pushMessage('user', [{ type: 'text', text: joined }]);
         } else {
           pushMessage('user', parts);
@@ -661,7 +698,8 @@ export function mapGeminiToAnthropic(
   // Anthropic requires tool results before text, even when Gemini splits the results across items.
   flushToolResults();
 
-  const sanitizedMessages = sanitizeAnthropicHistory(messages).messages;
+  const zeroRequiredTools = collectZeroRequiredToolNames(geminiBody.tools);
+  const sanitizedMessages = sanitizeAnthropicHistoryWithSchema(messages, zeroRequiredTools).messages;
   const hadConversationContent = Boolean(
     geminiBody.contents?.some(
       (item) =>
@@ -720,8 +758,8 @@ export function mapGeminiToAnthropic(
   const thinkingConfig = genConfig?.thinkingConfig;
   const thinkingEnabled = Boolean(
     thinkingConfig &&
-      ((typeof thinkingConfig.thinkingBudget === 'number' && thinkingConfig.thinkingBudget > 0) ||
-        (typeof thinkingConfig.thinkingLevel === 'string' && thinkingConfig.thinkingLevel.toUpperCase() !== 'NONE')),
+    ((typeof thinkingConfig.thinkingBudget === 'number' && thinkingConfig.thinkingBudget > 0) ||
+      (typeof thinkingConfig.thinkingLevel === 'string' && thinkingConfig.thinkingLevel.toUpperCase() !== 'NONE')),
   );
 
   const result: AnthropicRequestBody = {
@@ -839,10 +877,7 @@ export function mapAnthropicToGemini(
   }
 
   const allParts = functionCalls.length > 0 ? [...parts, ...functionCalls] : parts;
-  const finishReason = mapAnthropicStopReason(
-    anthRes.stop_reason,
-    functionCalls.length > 0 ? 'STOP' : 'OTHER',
-  );
+  const finishReason = mapAnthropicStopReason(anthRes.stop_reason, functionCalls.length > 0 ? 'STOP' : 'OTHER');
   const modelVersion = normalizeModelVersion(anthRes.model, modelName);
 
   return {
@@ -854,11 +889,7 @@ export function mapAnthropicToGemini(
 
 // ─── STREAM CHUNK: Anthropic SSE → Gemini ─────────────────────────────────
 
-function collectToolParts(
-  context: StreamContext,
-  modelName: string,
-  toolSchemas?: ToolSchemas,
-): GeminiPart[] {
+function collectToolParts(context: StreamContext, modelName: string, toolSchemas?: ToolSchemas): GeminiPart[] {
   return Object.values(context.toolCalls).map((tc) => {
     let args: ToolCallArgs = {};
     try {
@@ -999,7 +1030,8 @@ export function mapAnthropicChunkToGemini(
     if (usage) {
       streamState.hasUsage = true;
       if (typeof usage.input_tokens === 'number') streamState.inputTokens = usage.input_tokens;
-      if (typeof usage.cache_read_input_tokens === 'number') streamState.cacheReadTokens = usage.cache_read_input_tokens;
+      if (typeof usage.cache_read_input_tokens === 'number')
+        streamState.cacheReadTokens = usage.cache_read_input_tokens;
       if (typeof usage.cache_creation_input_tokens === 'number') {
         streamState.cacheCreationTokens = usage.cache_creation_input_tokens;
       }
@@ -1013,7 +1045,10 @@ export function mapAnthropicChunkToGemini(
     const idx = chunk.index ?? 0;
     if (block?.type === 'tool_use') {
       const hasInitialInput = Boolean(
-        block.input && typeof block.input === 'object' && !Array.isArray(block.input) && Object.keys(block.input).length > 0,
+        block.input &&
+        typeof block.input === 'object' &&
+        !Array.isArray(block.input) &&
+        Object.keys(block.input).length > 0,
       );
       context.toolCalls[idx] = {
         id: block.id || '',
@@ -1145,7 +1180,8 @@ export function mapAnthropicChunkToGemini(
 
   if (type === 'message_stop') {
     const flushedParts = flushAllPendingStreamParts(context, streamState);
-    const toolParts = Object.keys(context.toolCalls).length > 0 ? collectToolParts(context, modelName, toolSchemas) : [];
+    const toolParts =
+      Object.keys(context.toolCalls).length > 0 ? collectToolParts(context, modelName, toolSchemas) : [];
     const parts = [...flushedParts, ...toolParts];
     const meta = buildStreamUsageFields(streamState);
     activeStreamContexts.delete(streamId);

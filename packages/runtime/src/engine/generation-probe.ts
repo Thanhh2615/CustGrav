@@ -156,9 +156,7 @@ interface EmittedCall {
   id?: string;
 }
 
-function findPingCall(parts: Record<string, unknown>[]):
-  | { call: EmittedCall }
-  | { error: string } {
+function findPingCall(parts: Record<string, unknown>[]): { call: EmittedCall } | { error: string } {
   for (const part of parts) {
     const functionCall = asObject(part.functionCall);
     if (!functionCall) continue;
@@ -180,9 +178,7 @@ function findPingCall(parts: Record<string, unknown>[]):
 }
 
 function hasVisibleText(parts: Record<string, unknown>[]): boolean {
-  return parts.some(
-    (part) => part.thought !== true && typeof part.text === 'string' && part.text.trim().length > 0,
-  );
+  return parts.some((part) => part.thought !== true && typeof part.text === 'string' && part.text.trim().length > 0);
 }
 
 interface ProbeTurn {
@@ -190,11 +186,7 @@ interface ProbeTurn {
   payloads: unknown[];
 }
 
-async function sendProbeTurn(
-  model: CustomModel,
-  body: Record<string, unknown>,
-  stream: boolean,
-): Promise<ProbeTurn> {
+async function sendProbeTurn(model: CustomModel, body: Record<string, unknown>, stream: boolean): Promise<ProbeTurn> {
   const response = new ProbeResponse(true);
   response.on('error', () => {});
   let thrown = false;
@@ -211,11 +203,8 @@ async function sendProbeTurn(
   } catch {
     thrown = true;
   }
-  const status = thrown || response.errored
-    ? response.statusCode >= 400
-      ? response.statusCode
-      : 502
-    : response.statusCode;
+  const status =
+    thrown || response.errored ? (response.statusCode >= 400 ? response.statusCode : 502) : response.statusCode;
   return { status, payloads: responsePayloads(response.text()) };
 }
 
@@ -236,10 +225,7 @@ const tools = [
 ];
 
 /** Strictly opt-in tool-calling probe. Synthetic, side-effect-free, bounded and never retried. */
-export async function runToolCallingProbe(
-  input: CustomModel,
-  options?: ToolProbeOptions,
-): Promise<ToolProbeResult> {
+export async function runToolCallingProbe(input: CustomModel, options?: ToolProbeOptions): Promise<ToolProbeResult> {
   const startedAt = Date.now();
   const nonce = randomUUID().slice(0, 8);
   const stream = options?.stream === true;

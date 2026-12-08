@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -9,7 +9,13 @@ import { createModelManager, modelListUrl, parseModels, requestJson } from '../s
 import { validateCustomModel } from '../src/vault/schema-validator';
 import { resolveApiFormat } from '../src/catalog/providers';
 import { GoogleLoginOptions } from '../src/fleet/google-oauth';
-import { GoogleAccount, acquireGoogleAccount, getGooglePoolStatus, resetGoogleAccountState } from '../src/fleet/google-accounts';
+import {
+  GoogleAccount,
+  acquireGoogleAccount,
+  getGooglePoolStatus,
+  resetGoogleAccountState,
+  setGoogleLoopbackHttpForTests,
+} from '../src/fleet/google-accounts';
 import { detectModelCapabilities } from '@custgrav/kernel';
 
 const codec = {
@@ -19,6 +25,8 @@ const codec = {
 };
 const directories: string[] = [];
 const servers: http.Server[] = [];
+beforeEach(() => setGoogleLoopbackHttpForTests(true));
+afterEach(() => setGoogleLoopbackHttpForTests(false));
 function setup() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'model-management-'));
   directories.push(directory);
@@ -1717,6 +1725,178 @@ describe('reasoning effort persistence and upstream update check', () => {
       manager.openUpstreamUrl('https://github.com:8443/Thanhh2615/CustGrav'),
     ).rejects.toThrow(/Thanhh2615\/CustGrav/);
   });
+
+  it('returns commit notes, compare commits, and guards applyUpstreamUpdate fail-closed', async () => {
+    const serverUrl = await server((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url?.includes('/compare/')) {
+        res.end(
+          JSON.stringify({
+            ahead_by: 2,
+            commits: [
+              { sha: '1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', commit: { message: 'fix: first item\nbody' } },
+              { sha: '2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', commit: { message: 'feat: second item' } },
+            ],
+          }),
+        );
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          sha: '2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+          html_url: 'https://github.com/Thanhh2615/CustGrav/commit/2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+          commit: {
+            message: 'feat: second item\n\nDetailed release notes line.',
+            committer: { date: '2026-12-07T02:00:00Z' },
+          },
+        }),
+      );
+    });
+    const fakeRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'custgrav-repo-'));
+    directories.push(fakeRepo);
+    fs.mkdirSync(path.join(fakeRepo, 'packages', 'runtime', 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(fakeRepo, 'packages', 'runtime', 'dist', 'manifest.json'), '{"version":1,"files":[]}\n');
+
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'model-management-'));
+    directories.push(directory);
+
+    // 1. Fail-closed when checkout cannot auto-update
+    const manualManager = createModelManager(directory, codec, async () => {}, {
+      upstreamCommitUrl: `${serverUrl}/commits/main`,
+      upstreamCompareUrl: `${serverUrl}/compare/0000000...main`,
+      upstreamBaseCommit: '0000000',
+      inspectAutoUpdate: () => ({
+        canAutoUpdate: false,
+        mode: 'manual',
+        reason: 'Local checkout has uncommitted changes.',
+        updateCommand: 'git pull --ff-only && npm run build && custgrav up',
+      }),
+    });
+    const checked = await manualManager.checkUpstreamUpdate();
+    expect(checked).toMatchObject({
+      success: true,
+      latestCommit: '2222222',
+      latestNotes: 'Detailed release notes line.',
+      aheadBy: 2,
+      canAutoUpdate: false,
+      autoUpdateMode: 'manual',
+      autoUpdateReason: 'Local checkout has uncommitted changes.',
+    });
+    expect(checked.commits).toEqual([
+      { sha: '2222222', message: 'feat: second item' },
+      { sha: '1111111', message: 'fix: first item' },
+    ]);
+    await expect(manualManager.applyUpstreamUpdate()).resolves.toMatchObject({
+      success: false,
+      error: 'Local checkout has uncommitted changes.',
+    });
+
+    // 2. Stops safely on package-lock.json change BEFORE running merge or npm run build (using full SHAs)
+    const fromFull = '1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const toFull = '2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const lockCalls: string[] = [];
+    const lockManager = createModelManager(directory, codec, async () => {}, {
+      upstreamBaseCommit: '1111111',
+      inspectAutoUpdate: () => ({
+        canAutoUpdate: true,
+        mode: 'standalone-reload',
+        repoRoot: fakeRepo,
+        currentBranch: 'main',
+        updateCommand: 'git pull --ff-only && npm run build && custgrav up',
+      }),
+      runCommand: async (file, args) => {
+        lockCalls.push(`${file} ${args.join(' ')}`);
+        if (args.includes('HEAD')) return { stdout: fromFull, stderr: '' };
+        if (args.includes('origin/main')) return { stdout: toFull, stderr: '' };
+        if (args.includes('package-lock.json')) return { stdout: 'package-lock.json', stderr: '' };
+        return { stdout: '', stderr: '' };
+      },
+    });
+    await expect(lockManager.applyUpstreamUpdate()).resolves.toMatchObject({
+      success: false,
+      code: 'LOCKFILE_CHANGED',
+      fromCommit: '1111111',
+      toCommit: '2222222',
+      updateCommand: 'git pull --ff-only && npm ci --ignore-scripts && npm run build && custgrav up',
+    });
+    expect(lockCalls.some((c) => c.includes(`diff --name-only ${fromFull} ${toFull}`))).toBe(true);
+    expect(lockCalls.some((c) => c.includes('merge') || c.includes('pull'))).toBe(false);
+    expect(lockCalls.some((c) => c.includes('npm run build'))).toBe(false);
+
+    // 2b. Does NOT falsely report up-to-date when checkout is already at origin/main but running runtime is older
+    let staleBuilt = false;
+    const staleRuntimeManager = createModelManager(directory, codec, async () => {}, {
+      upstreamBaseCommit: '1111111',
+      inspectAutoUpdate: () => ({
+        canAutoUpdate: true,
+        mode: 'standalone-reload',
+        repoRoot: fakeRepo,
+        currentBranch: 'main',
+        updateCommand: 'git pull --ff-only && npm run build && custgrav up',
+      }),
+      runCommand: async (file, args) => {
+        if (args.includes('HEAD') || args.includes('origin/main')) return { stdout: toFull, stderr: '' };
+        if (args.includes('npm run build') || (file === 'npm' && args.includes('build'))) staleBuilt = true;
+        return { stdout: '', stderr: '' };
+      },
+    });
+    await expect(staleRuntimeManager.applyUpstreamUpdate()).resolves.toMatchObject({
+      success: true,
+      mode: 'built',
+      fromCommit: '1111111',
+      toCommit: '2222222',
+    });
+    expect(staleBuilt).toBe(true);
+
+    // 3. Clean fast-forward merge (full SHA) + build + hook + single-flight lock
+    let releaseFetch!: () => void;
+    const fetchGate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    let headReads = 0;
+    const cleanCalls: string[] = [];
+    const hookCalls: { fromCommit: string; toCommit: string; repoRoot: string }[] = [];
+    const cleanManager = createModelManager(directory, codec, async () => {}, {
+      upstreamBaseCommit: '1111111',
+      inspectAutoUpdate: () => ({
+        canAutoUpdate: true,
+        mode: 'desktop-staged',
+        repoRoot: fakeRepo,
+        resources: fakeRepo,
+        currentBranch: 'main',
+        updateCommand: 'git pull --ff-only && npm run build && custgrav up',
+      }),
+      runCommand: async (file, args) => {
+        cleanCalls.push(`${file} ${args.join(' ')}`);
+        if (args.includes('fetch')) {
+          await fetchGate;
+          return { stdout: '', stderr: '' };
+        }
+        if (args.includes('HEAD')) {
+          headReads += 1;
+          return { stdout: headReads === 1 ? fromFull : toFull, stderr: '' };
+        }
+        if (args.includes('origin/main')) return { stdout: toFull, stderr: '' };
+        return { stdout: '', stderr: '' };
+      },
+    });
+    const firstRun = cleanManager.applyUpstreamUpdate(async (ctx) => {
+      hookCalls.push({ fromCommit: ctx.fromCommit, toCommit: ctx.toCommit, repoRoot: ctx.repoRoot });
+      return { mode: 'desktop-staged', message: 'Staged update.' };
+    });
+    const secondRun = await cleanManager.applyUpstreamUpdate();
+    expect(secondRun).toMatchObject({ success: false, error: expect.stringContaining('already running') });
+    releaseFetch();
+    await expect(firstRun).resolves.toMatchObject({
+      success: true,
+      mode: 'desktop-staged',
+      fromCommit: '1111111',
+      toCommit: '2222222',
+      message: 'Staged update.',
+    });
+    expect(cleanCalls.some((c) => c.includes(`merge --ff-only ${toFull}`))).toBe(true);
+    expect(hookCalls).toEqual([{ fromCommit: '1111111', toCommit: '2222222', repoRoot: fakeRepo }]);
+  });
 });
 
 describe('parity fixes: store, schemaValidator, discovery, effort variants & formats', () => {
@@ -2058,5 +2238,245 @@ describe('parity fixes: store, schemaValidator, discovery, effort variants & for
     const { manager } = setup();
     await manager.importGatewayModels({ url, token: 'gateway-secret', dashboardUrl: url });
     expect(manager.store.list()[0]?.supportsPdf).toBe(false);
+  });
+
+  it('parses reasoning effort schemas and enforces A3 supportsThinking precedence in parseModels and importGatewayModels', async () => {
+    const parsed = parseModels(
+      {
+        data: [
+          {
+            id: 'models/no-think/claude-sonnet-4-6',
+            supportsThinking: true,
+            supported_parameters: ['tools', 'reasoning'],
+            supported_reasoning_efforts: ['low', 'high'],
+          },
+          {
+            id: 'reasoning-effort-param',
+            supported_parameters: ['tools', 'reasoning_effort'],
+          },
+          {
+            id: 'include-reasoning-param',
+            supported_parameters: ['tools', 'include_reasoning'],
+          },
+          {
+            id: 'thinking-param',
+            supported_parameters: ['thinking'],
+          },
+          {
+            id: 'explicit-non-thinking-params',
+            supported_parameters: ['tools', 'temperature'],
+          },
+          {
+            id: 'nested-efforts',
+            thinking: true,
+            reasoning: {
+              supported_efforts: ['minimal', 'extra_high', 'max'],
+              default_effort: 'extra-high',
+            },
+          },
+          {
+            id: 'unspecified-model',
+          },
+        ],
+      },
+      'custom',
+    );
+    expect(parsed.find((m) => m.id === 'no-think/claude-sonnet-4-6')?.supportsThinking).toBe(false);
+    expect(parsed.find((m) => m.id === 'reasoning-effort-param')?.supportsThinking).toBe(true);
+    expect(parsed.find((m) => m.id === 'include-reasoning-param')?.supportsThinking).toBe(true);
+    expect(parsed.find((m) => m.id === 'thinking-param')?.supportsThinking).toBe(true);
+    expect(parsed.find((m) => m.id === 'explicit-non-thinking-params')?.supportsThinking).toBe(false);
+    expect(parsed.find((m) => m.id === 'nested-efforts')).toMatchObject({
+      supportsThinking: true,
+      supportedReasoningEfforts: ['minimal', 'xhigh', 'max'],
+      defaultReasoningEffort: 'xhigh',
+    });
+    expect('supportsThinking' in parsed.find((m) => m.id === 'unspecified-model')!).toBe(false);
+
+    const url = await server((_req, res) => {
+      res.end(
+        JSON.stringify({
+          models: [
+            {
+              name: 'models/gateway-reasoning',
+              displayName: 'Gateway Reasoning',
+              supported_reasoning_efforts: ['low', 'extra_high'],
+              default_reasoning_effort: 'extra-high',
+            },
+            {
+              name: 'models/gateway-mismatch-default',
+              displayName: 'Gateway Mismatch',
+              supported_reasoning_efforts: ['low', 'high'],
+              default_reasoning_effort: 'medium',
+            },
+          ],
+        }),
+      );
+    });
+    const { manager } = setup();
+    await expect(manager.importGatewayModels({ url, token: 'gateway-secret', dashboardUrl: url })).resolves.toEqual({
+      success: true,
+      count: 2,
+    });
+    const imported = manager.store.list();
+    expect(imported.find((m) => m.externalModelName === 'gateway-reasoning')).toMatchObject({
+      supportsThinking: true,
+      supportedReasoningEfforts: ['low', 'xhigh'],
+      defaultReasoningEffort: 'xhigh',
+    });
+    expect(imported.find((m) => m.externalModelName === 'gateway-mismatch-default')).toMatchObject({
+      supportsThinking: true,
+      supportedReasoningEfforts: ['low', 'high'],
+    });
+    expect(imported.find((m) => m.externalModelName === 'gateway-mismatch-default')?.defaultReasoningEffort).toBeUndefined();
+  });
+
+  it('refreshes live provider capability metadata for saved API and codex-local models via refreshModelMetadata', async () => {
+    const url = await server((_req, res) => {
+      res.end(
+        JSON.stringify({
+          data: [
+            {
+              id: 'gpt-5.4',
+              display_name: 'GPT 5.4',
+              context_length: 400000,
+              max_completion_tokens: 128000,
+              input_modalities: ['text', 'image', 'pdf'],
+              supported_parameters: ['tools', 'reasoning_effort'],
+              supported_reasoning_efforts: ['low', 'medium', 'high', 'extra_high'],
+              default_reasoning_effort: 'medium',
+            },
+          ],
+        }),
+      );
+    });
+    const { directory } = setup();
+    const codexMock = vi.fn(async () => ({
+      models: [
+        {
+          id: 'gpt-5.4-codex',
+          displayName: 'GPT 5.4 Codex',
+          contextWindow: 256000,
+          maxOutputTokens: 64000,
+          supportsVision: true,
+          supportsThinking: true,
+          supportedReasoningEfforts: ['low', 'high', 'xhigh'],
+          defaultReasoningEffort: 'high',
+        },
+      ],
+    }));
+    const manager = createModelManager(directory, codec, async () => {}, {
+      discoverCodexCliModels: codexMock,
+    });
+    manager.saveModel({
+      ...entry,
+      name: 'models/saved-gpt',
+      apiUrl: `${url}/v1/chat/completions`,
+      customHeaders: { 'x-tenant': 'tenant-secret' },
+      rawUrl: true,
+      externalModelName: 'GPT-5.4',
+    });
+    const refreshed = await manager.refreshModelMetadata('models/saved-gpt');
+    expect(refreshed).toEqual({
+      success: true,
+      found: true,
+      modelName: 'models/saved-gpt',
+      externalModelName: 'gpt-5.4',
+      supportsThinking: true,
+      supportsVision: true,
+      supportsPdf: true,
+      contextWindow: 400000,
+      maxOutputTokens: 128000,
+      supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+      defaultReasoningEffort: 'medium',
+    });
+    // Does not silently mutate saved storage until user confirms save
+    expect(manager.store.list()[0].supportedReasoningEfforts).toBeUndefined();
+
+    manager.saveModel({
+      name: 'models/saved-missing',
+      provider: 'openai',
+      apiUrl: `${url}/v1/chat/completions`,
+      apiKey: 'private-key',
+      externalModelName: 'does-not-exist',
+      enabled: true,
+    });
+    await expect(manager.refreshModelMetadata('models/saved-missing')).resolves.toEqual({
+      success: true,
+      found: false,
+      modelName: 'models/saved-missing',
+      externalModelName: 'does-not-exist',
+    });
+
+    manager.saveModel({
+      name: 'models/saved-codex',
+      provider: 'openai-codex',
+      apiFormat: 'openai-responses',
+      authMode: 'codex-local',
+      apiUrl: 'https://chatgpt.com/backend-api/codex/responses',
+      apiKey: '',
+      externalModelName: 'gpt-5.4-codex',
+      enabled: true,
+    });
+    await expect(manager.refreshModelMetadata('models/saved-codex')).resolves.toMatchObject({
+      success: true,
+      found: true,
+      modelName: 'models/saved-codex',
+      externalModelName: 'gpt-5.4-codex',
+      supportedReasoningEfforts: ['low', 'high', 'xhigh'],
+      defaultReasoningEffort: 'high',
+    });
+    expect(codexMock).toHaveBeenCalledTimes(1);
+
+    await expect(manager.refreshModelMetadata('models/non-existent')).rejects.toThrow(/no longer exists|not found/i);
+  });
+
+  it('does not fall back to saved googleProject in discoverModels when input.googleProject is explicitly empty string', async () => {
+    const { manager } = setup();
+    const requestBodies: Record<string, unknown>[] = [];
+    const destination = await server(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      requestBodies.push(JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>);
+      res.end(JSON.stringify({ models: { 'gemini-test': { displayName: 'Fixture Gemini' } } }));
+    });
+    manager.saveModel({
+      ...googleEntry,
+      apiUrl: destination,
+      googleProject: 'stale-proj',
+      googleAccounts: [
+        { id: 'no-proj', accessToken: 'tok-no-proj', expiresAt: Date.now() + 3600000 },
+        { id: 'with-proj', accessToken: 'tok-with-proj', project: 'acct-proj', expiresAt: Date.now() + 3600000 },
+      ],
+    });
+
+    // Explicit empty string clears saved default project when account has no per-account project
+    await manager.discoverModels({
+      name: googleEntry.name,
+      provider: 'google-cloudcode',
+      apiUrl: destination,
+      googleProject: '',
+      googleAccounts: [{ id: 'no-proj', enabled: true }],
+    });
+    expect(requestBodies[0]).toEqual({});
+
+    // Omitting googleProject (undefined) preserves saved default fallback
+    await manager.discoverModels({
+      name: googleEntry.name,
+      provider: 'google-cloudcode',
+      apiUrl: destination,
+      googleAccounts: [{ id: 'no-proj', enabled: true }],
+    });
+    expect(requestBodies[1]).toEqual({ project: 'stale-proj' });
+
+    // Explicit empty googleProject preserves per-account project precedence
+    await manager.discoverModels({
+      name: googleEntry.name,
+      provider: 'google-cloudcode',
+      apiUrl: destination,
+      googleProject: '',
+      googleAccounts: [{ id: 'with-proj', enabled: true }],
+    });
+    expect(requestBodies[2]).toEqual({ project: 'acct-proj' });
   });
 });

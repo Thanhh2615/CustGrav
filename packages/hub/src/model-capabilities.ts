@@ -60,16 +60,40 @@ const TEXT_ONLY_IMAGE_RE = /audio|embedding|embed-|(?:^|[^a-z0-9])o[13]-mini(?=$
  */
 const MODEL_PATTERNS: ModelPattern[] = [
   // Reasoning keywords (word/separator-bounded so e.g. 'tier1-basic' is not false-positive)
-  { pattern: /(?:^|[^a-z0-9])r1(?=$|[^a-z0-9])/i,        capabilities: { supportsReasoning: true }, label: 'reasoning-r1' },
-  { pattern: /(?:^|[^a-z0-9])r2(?=$|[^a-z0-9])/i,        capabilities: { supportsReasoning: true }, label: 'reasoning-r2' },
-  { pattern: /(?:^|[^a-z0-9])reasoner(?=$|[^a-z0-9])/i,  capabilities: { supportsReasoning: true }, label: 'reasoning-reasoner' },
-  { pattern: /(?:^|[^a-z0-9])thinking(?=$|[^a-z0-9])/i,  capabilities: { supportsReasoning: true }, label: 'reasoning-thinking' },
-  { pattern: /(?:^|[^a-z0-9])reasoning(?=$|[^a-z0-9])/i, capabilities: { supportsReasoning: true }, label: 'reasoning-keyword' },
-  { pattern: /(?:^|[^a-z0-9])qwq(?=$|[^a-z0-9])/i,       capabilities: { supportsReasoning: true }, label: 'reasoning-qwq' },
-  { pattern: /(?:^|[^a-z0-9])deepseek[-/.]?r[0-9]/i,     capabilities: { supportsReasoning: true }, label: 'reasoning-deepseek-r' },
-  { pattern: /(?:^|\/)o[1-9](?:$|-)/i,                   capabilities: { supportsReasoning: true, supportsTools: true }, label: 'reasoning-o-series' },
-  { pattern: /(?:^|[^a-z0-9])stepfun(?=$|[^a-z0-9])/i,   capabilities: { supportsReasoning: true }, label: 'reasoning-stepfun' },
-  { pattern: /(?:^|[^a-z0-9])step-[0-9]/i,               capabilities: { supportsReasoning: true }, label: 'reasoning-step' },
+  { pattern: /(?:^|[^a-z0-9])r1(?=$|[^a-z0-9])/i, capabilities: { supportsReasoning: true }, label: 'reasoning-r1' },
+  { pattern: /(?:^|[^a-z0-9])r2(?=$|[^a-z0-9])/i, capabilities: { supportsReasoning: true }, label: 'reasoning-r2' },
+  {
+    pattern: /(?:^|[^a-z0-9])reasoner(?=$|[^a-z0-9])/i,
+    capabilities: { supportsReasoning: true },
+    label: 'reasoning-reasoner',
+  },
+  {
+    pattern: /(?:^|[^a-z0-9])thinking(?=$|[^a-z0-9])/i,
+    capabilities: { supportsReasoning: true },
+    label: 'reasoning-thinking',
+  },
+  {
+    pattern: /(?:^|[^a-z0-9])reasoning(?=$|[^a-z0-9])/i,
+    capabilities: { supportsReasoning: true },
+    label: 'reasoning-keyword',
+  },
+  { pattern: /(?:^|[^a-z0-9])qwq(?=$|[^a-z0-9])/i, capabilities: { supportsReasoning: true }, label: 'reasoning-qwq' },
+  {
+    pattern: /(?:^|[^a-z0-9])deepseek[-/.]?r[0-9]/i,
+    capabilities: { supportsReasoning: true },
+    label: 'reasoning-deepseek-r',
+  },
+  {
+    pattern: /(?:^|\/)o[1-9](?:$|-)/i,
+    capabilities: { supportsReasoning: true, supportsTools: true },
+    label: 'reasoning-o-series',
+  },
+  {
+    pattern: /(?:^|[^a-z0-9])stepfun(?=$|[^a-z0-9])/i,
+    capabilities: { supportsReasoning: true },
+    label: 'reasoning-stepfun',
+  },
+  { pattern: /(?:^|[^a-z0-9])step-[0-9]/i, capabilities: { supportsReasoning: true }, label: 'reasoning-step' },
 
   // Anthropic Claude 3 / 4 / 5 (incl. standalone opus/sonnet/haiku/fable)
   {
@@ -78,7 +102,8 @@ const MODEL_PATTERNS: ModelPattern[] = [
     label: 'family-claude-3-plus',
   },
   {
-    pattern: /(?:^|[^a-z0-9])(?:claude-3[.-]7|(?:opus|sonnet)-[4-9]|haiku-(?:4[.-][5-9]|[5-9])|fable-[5-9]|claude-(?:[a-z]+-[5-9]|[4-9]))(?=$|[^0-9])/i,
+    pattern:
+      /(?:^|[^a-z0-9])(?:claude-3[.-]7|(?:opus|sonnet)-[4-9]|haiku-(?:4[.-][5-9]|[5-9])|fable-[5-9]|claude-(?:[a-z]+-[5-9]|[4-9]))(?=$|[^0-9])/i,
     capabilities: { supportsReasoning: true },
     label: 'reasoning-claude-3.7-plus',
   },
@@ -198,16 +223,16 @@ const MODEL_PATTERNS: ModelPattern[] = [
   },
 
   // Generic vision keywords
-  { pattern: /vision/i,                                  capabilities: { supportsImages: true }, label: 'vision' },
-  { pattern: /(?:^|[^a-z0-9])vl(?=$|[^a-z0-9])/i,        capabilities: { supportsImages: true }, label: 'vision-vl' },
-  { pattern: /multimodal/i,                              capabilities: { supportsImages: true }, label: 'vision-multimodal' },
-  { pattern: /llava/i,                                   capabilities: { supportsImages: true }, label: 'vision-llava' },
-  { pattern: /cogvlm/i,                                  capabilities: { supportsImages: true }, label: 'vision-cogvlm' },
-  { pattern: /pixtral/i,                                 capabilities: { supportsImages: true }, label: 'vision-pixtral' },
+  { pattern: /vision/i, capabilities: { supportsImages: true }, label: 'vision' },
+  { pattern: /(?:^|[^a-z0-9])vl(?=$|[^a-z0-9])/i, capabilities: { supportsImages: true }, label: 'vision-vl' },
+  { pattern: /multimodal/i, capabilities: { supportsImages: true }, label: 'vision-multimodal' },
+  { pattern: /llava/i, capabilities: { supportsImages: true }, label: 'vision-llava' },
+  { pattern: /cogvlm/i, capabilities: { supportsImages: true }, label: 'vision-cogvlm' },
+  { pattern: /pixtral/i, capabilities: { supportsImages: true }, label: 'vision-pixtral' },
 
   // Generic tool keywords
-  { pattern: /function/i,                                capabilities: { supportsTools: true },  label: 'tools-function' },
-  { pattern: /tool/i,                                    capabilities: { supportsTools: true },  label: 'tools-tool' },
+  { pattern: /function/i, capabilities: { supportsTools: true }, label: 'tools-function' },
+  { pattern: /tool/i, capabilities: { supportsTools: true }, label: 'tools-tool' },
 ];
 
 // ─── Cache ─────────────────────────────────────────────────────────────

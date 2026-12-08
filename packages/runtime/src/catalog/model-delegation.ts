@@ -31,6 +31,7 @@ function boundedWorkerModel(selected: CustomModel): CustomModel {
     timeout: Math.min(selected.timeout ?? 120000, 120000),
     retryBudgetMs: Math.min(selected.retryBudgetMs ?? 120000, 120000),
     maxOutputTokens,
+    backgroundGuard: undefined,
     ...(selected.thinkingBudget === undefined ? {} : { thinkingBudget: budget(selected.thinkingBudget) }),
   };
   const thinking = selected.extraBody?.thinking;
@@ -103,10 +104,7 @@ function readBodyWithTimeout(req: IncomingMessage, limit: number, timeoutMs: num
 }
 
 /** Call only after the owned service's origin and bearer checks have passed. */
-export function createModelDelegation(
-  loadModels: () => CustomModel[],
-  options: { bodyTimeoutMs?: number } = {},
-) {
+export function createModelDelegation(loadModels: () => CustomModel[], options: { bodyTimeoutMs?: number } = {}) {
   const bodyTimeoutMs = options.bodyTimeoutMs ?? DEFAULT_BODY_TIMEOUT_MS;
   let active = 0;
   return (req: IncomingMessage, res: ServerResponse): boolean => {

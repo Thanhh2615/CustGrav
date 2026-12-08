@@ -26,7 +26,11 @@ const WORKSPACE_HEADER =
 const METADATA_DESCRIPTIONS = new Set([
   'Metadata that defines artifact properties. Required when creating an artifact file.',
   'Metadata updates if updating an artifact file, leave blank if not updating an artifact. Should be updated if the content is changing meaningfully.',
+  'Metadata that defines artifact properties. ONLY provide when creating an artifact file in the artifact directory. Omit this field when creating non-artifact files.',
+  'Metadata updates if updating an artifact file in the artifact directory. Omit this field when editing non-artifact files. Should be updated if the content is changing meaningfully.',
 ]);
+const V1_FILE_TOOLS = new Set(['write_to_file', 'replace_file_content', 'multi_replace_file_content']);
+const V2_FILE_TOOLS = new Set(['write_file', 'edit_file']);
 
 /** Compare client paths without consulting the proxy host's filesystem or operating system. */
 function absolutePath(value: unknown, uri = false): AbsolutePath | undefined {
@@ -86,7 +90,9 @@ function contains(directory: AbsolutePath, target: AbsolutePath): boolean {
 }
 
 function nativeOptionalMetadata(name: string, value: unknown): boolean {
-  if (!['write_to_file', 'replace_file_content', 'multi_replace_file_content'].includes(name)) return false;
+  const isV1 = V1_FILE_TOOLS.has(name);
+  const isV2 = V2_FILE_TOOLS.has(name);
+  if (!isV1 && !isV2) return false;
   const schema = object(value),
     properties = object(schema?.properties);
   if (!schema || !properties || !typed(schema, 'object') || !Array.isArray(schema.required)) return false;
@@ -107,10 +113,11 @@ function nativeOptionalMetadata(name: string, value: unknown): boolean {
     ].some((key) => owns(schema, key))
   )
     return false;
+  const pathKey = isV2 ? 'Path' : 'TargetFile';
   if (
-    !schema.required.includes('TargetFile') ||
+    !schema.required.includes(pathKey) ||
     schema.required.includes('ArtifactMetadata') ||
-    !typed(properties.TargetFile, 'string')
+    !typed(properties[pathKey], 'string')
   )
     return false;
   const metadata = object(properties.ArtifactMetadata),
@@ -130,6 +137,14 @@ function nativeOptionalMetadata(name: string, value: unknown): boolean {
     !['Summary', 'UserFacing', 'RequestFeedback'].every((key) => metadataRequired.includes(key))
   )
     return false;
+  if (name === 'write_file') {
+    return required.includes('Content') && typed(properties.Content, 'string');
+  }
+  if (name === 'edit_file') {
+    const hasSingleEdit = typed(properties.Target, 'string') && typed(properties.Replacement, 'string');
+    const hasBatchEdits = typed(properties.Edits, 'array');
+    return hasSingleEdit || hasBatchEdits;
+  }
   const payloadFields =
     name === 'write_to_file'
       ? ['CodeContent']
@@ -141,14 +156,48 @@ function nativeOptionalMetadata(name: string, value: unknown): boolean {
   );
 }
 
-export function collectArtifactContext(body: unknown, schemas: ToolSchemas): ArtifactContext | undefined {
-  const parts = object(object(body)?.systemInstruction)?.parts;
-  if (!Array.isArray(parts)) return undefined;
-  const text = parts.map((part) => (typeof object(part)?.text === 'string' ? object(part)!.text : '')).join('');
-  if (text.length > 2 * 1024 * 1024) return undefined;
-  const lines = text.split(/\r?\n/);
-  const starts = lines.flatMap((line, index) => (line === '<artifacts>' ? [index] : []));
-  const ends = lines.flatMap((line, index) => (line === '</artifacts>' ? [index] : []));
+function parseV2SystemContext(
+  lines: string[],
+  artifactStarts: number[],
+  artifactEnds: number[],
+): { artifactDirectory: AbsolutePath; workspaces: AbsolutePath[] } | undefined {
+  const userStarts = lines.flatMap((line, index) => (line === '<user_information>' ? [index] : []));
+  const userEnds = lines.flatMap((line, index) => (line === '</user_information>' ? [index] : []));
+  if (userStarts.length !== 1 || userEnds.length !== 1 || userEnds[0] <= userStarts[0]) return undefined;
+  if (artifactStarts.length > 1 || artifactEnds.length > 1) return undefined;
+  if (artifactStarts.length !== artifactEnds.length) return undefined;
+  if (artifactStarts.length === 1) {
+    if (artifactEnds[0] <= artifactStarts[0]) return undefined;
+    const artifactRoots = lines
+      .slice(artifactStarts[0] + 1, artifactEnds[0])
+      .filter((line) => line.startsWith('Artifact Directory Path: '));
+    if (artifactRoots.length > 0) return undefined;
+  }
+
+  const block = lines.slice(userStarts[0] + 1, userEnds[0]);
+  const roots = block.filter((line) => line.startsWith('Artifact Directory Path: '));
+  if (roots.length !== 1) return undefined;
+  const artifactDirectory = absolutePath(roots[0].slice('Artifact Directory Path: '.length));
+  if (!artifactDirectory) return undefined;
+
+  const wsHeaders = block.flatMap((line, index) => (line === 'Active Workspaces:' ? [index] : []));
+  if (wsHeaders.length !== 1) return undefined;
+  const workspaces: AbsolutePath[] = [];
+  for (let i = wsHeaders[0] + 1; i < block.length; i++) {
+    const line = block[i];
+    if (!line.startsWith('- ')) break;
+    const workspace = absolutePath(line.slice(2), true);
+    if (!workspace || workspace.style !== artifactDirectory.style) return undefined;
+    workspaces.push(workspace);
+  }
+  return workspaces.length > 0 ? { artifactDirectory, workspaces } : undefined;
+}
+
+function parseV1SystemContext(
+  lines: string[],
+  starts: number[],
+  ends: number[],
+): { artifactDirectory: AbsolutePath; workspaces: AbsolutePath[] } | undefined {
   if (starts.length !== 1 || ends.length !== 1 || ends[0] <= starts[0]) return undefined;
   const roots = lines.slice(starts[0] + 1, ends[0]).filter((line) => line.startsWith('Artifact Directory Path: '));
   if (roots.length !== 1) return undefined;
@@ -171,10 +220,24 @@ export function collectArtifactContext(body: unknown, schemas: ToolSchemas): Art
     if (!workspace || workspace.style !== artifactDirectory.style) return undefined;
     workspaces.push(workspace);
   }
+  return { artifactDirectory, workspaces };
+}
+
+export function collectArtifactContext(body: unknown, schemas: ToolSchemas): ArtifactContext | undefined {
+  const parts = object(object(body)?.systemInstruction)?.parts;
+  if (!Array.isArray(parts)) return undefined;
+  const text = parts.map((part) => (typeof object(part)?.text === 'string' ? object(part)!.text : '')).join('');
+  if (text.length > 2 * 1024 * 1024) return undefined;
+  const lines = text.split(/\r?\n/);
+  const starts = lines.flatMap((line, index) => (line === '<artifacts>' ? [index] : []));
+  const ends = lines.flatMap((line, index) => (line === '</artifacts>' ? [index] : []));
+  const hasUserInfoTag = lines.some((line) => line === '<user_information>' || line === '</user_information>');
+  const parsed = hasUserInfoTag ? parseV2SystemContext(lines, starts, ends) : parseV1SystemContext(lines, starts, ends);
+  if (!parsed) return undefined;
   const tools = new Set(
     [...schemas].filter(([name, schema]) => nativeOptionalMetadata(name, schema)).map(([name]) => name),
   );
-  return tools.size ? { artifactDirectory, workspaces, tools } : undefined;
+  return tools.size ? { artifactDirectory: parsed.artifactDirectory, workspaces: parsed.workspaces, tools } : undefined;
 }
 
 export function normalizeArtifactCandidate(candidate: unknown, context?: ArtifactContext): unknown {
@@ -195,9 +258,11 @@ export function normalizeArtifactCandidate(candidate: unknown, context?: Artifac
       !owns(args, 'ArtifactMetadata')
     )
       return part;
-    const target = absolutePath(args.TargetFile),
+    const pathKey = V2_FILE_TOOLS.has(call.name) ? 'Path' : 'TargetFile';
+    const rawPath = args[pathKey];
+    const target = absolutePath(rawPath),
       metadata = object(args.ArtifactMetadata);
-    if (!target || !metadata || typeof args.TargetFile !== 'string' || /[\\/]$/.test(args.TargetFile)) return part;
+    if (!target || !metadata || typeof rawPath !== 'string' || /[\\/]$/.test(rawPath)) return part;
     if (
       Object.keys(metadata).some((key) => !['Summary', 'UserFacing', 'RequestFeedback'].includes(key)) ||
       typeof metadata.Summary !== 'string' ||

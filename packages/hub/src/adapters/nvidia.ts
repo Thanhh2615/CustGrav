@@ -7,7 +7,7 @@
  * - NVIDIA-specific parameters (reasoning on supported models)
  */
 
-import { OpenAICompatAdapter } from './openai.js';
+import { OpenAICompatAdapter, mapOpenAIToolChoice } from './openai.js';
 import { getEffortForModel } from '../reasoning-effort.js';
 import type { OpenAIMessage } from '../mapper.js';
 
@@ -39,6 +39,8 @@ export class NvidiaAdapter extends OpenAICompatAdapter {
         type: 'function',
         function: { name, description: tool.description || '', parameters: tool.parameters || {} },
       }));
+      const toolChoice = mapOpenAIToolChoice(config);
+      if (toolChoice !== undefined) body.tool_choice = toolChoice;
     }
     if (config?.maxTokens) body.max_tokens = config.maxTokens;
     if (config?.temperature != null) body.temperature = config.temperature;

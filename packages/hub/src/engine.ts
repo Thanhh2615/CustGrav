@@ -8,7 +8,7 @@ import { reload as reloadReasoningEffort } from './reasoning-effort.js';
 import { ANTIGRAVITY_CONTEXT } from './context/antigravity-context.js';
 import { registerBuiltinPlugins } from './plugins/builtin-plugins.js';
 import { toolCapabilityRegistry, ToolCapabilityRegistry } from './tool-capabilities.js';
-import { normalizeToolCall } from './tool-normalizer.js';
+import { normalizeToolCall, stripUndeclaredInternalParams } from './tool-normalizer.js';
 import type { MappedRequest, OpenAIMessage } from './mapper.js';
 import type { StreamUsage } from './adapters/types.js';
 
@@ -40,8 +40,7 @@ export function cleanupReasoningStore(): void {
 
   // Enforce max size (delete oldest)
   if (reasoningStore.size > REASONING_MAX_SIZE) {
-    const entries = Array.from(reasoningStore.entries())
-      .sort((a, b) => a[1].timestamp - b[1].timestamp);
+    const entries = Array.from(reasoningStore.entries()).sort((a, b) => a[1].timestamp - b[1].timestamp);
     const toDelete = entries.slice(0, entries.length - REASONING_MAX_SIZE);
     for (const [key] of toDelete) {
       reasoningStore.delete(key);
@@ -101,35 +100,25 @@ export function reloadRouter(): void {
   logger.info('[engine] Router, config, and model maps reloaded');
 }
 
-/**
- * Normalize a tool call from an external LLM.
- * Uses the ToolNormalizer to fix names, params, types, and defaults.
- * Falls back to simple internal-param stripping if normalizer doesn't apply.
- */
-const ANTIGRAVITY_INTERNAL_ONLY = new Set([
-  'toolAction', 'toolSummary', 'ToolAction', 'ToolSummary',
-]);
-
-function normalizeToolArgs(args: Record<string, unknown>, toolName: string): Record<string, unknown> {
-  // First: strip Antigravity internal params (these are injected by the runtime)
-  const cleaned: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(args)) {
-    if (!ANTIGRAVITY_INTERNAL_ONLY.has(key)) cleaned[key] = value;
-  }
-  if (Object.keys(cleaned).length === 0) return args;
-
-  // Second: run through the tool normalizer for schema-aware fixes
-  const result = normalizeToolCall(toolName, cleaned);
-  if (result.warnings) {
-    logger.info(`[normalizer] ${result.warnings.join('; ')}`);
-  }
-  return result.args;
-}
-
 export type StreamResponseChunk =
   | { type: 'text'; content: string; provider?: string; resolvedModel?: string; sessionId?: string }
-  | { type: 'thought'; content: string; thoughtSignature?: string; redactedThinking?: string; provider?: string; resolvedModel?: string; sessionId?: string }
-  | { type: 'tool-call'; id?: string; name: string; args: Record<string, unknown>; provider?: string; resolvedModel?: string }
+  | {
+      type: 'thought';
+      content: string;
+      thoughtSignature?: string;
+      redactedThinking?: string;
+      provider?: string;
+      resolvedModel?: string;
+      sessionId?: string;
+    }
+  | {
+      type: 'tool-call';
+      id?: string;
+      name: string;
+      args: Record<string, unknown>;
+      provider?: string;
+      resolvedModel?: string;
+    }
   | { type: 'done'; finishReason?: string; usage?: StreamUsage; provider?: string; resolvedModel?: string }
   | { type: 'attempt'; provider: string; resolvedModel: string; attempt: number; status: string; fallback?: boolean };
 
@@ -140,29 +129,49 @@ export async function* streamResponse(
 ): AsyncGenerator<StreamResponseChunk> {
   const model = modelId || 'default';
   const r = getRouter();
-  const providerIds = config.providers.filter(p => p.enabled).sort((a,b) => a.priority - b.priority).map(p => p.id);
+  const providerIds = config.providers
+    .filter((p) => p.enabled)
+    .sort((a, b) => a.priority - b.priority)
+    .map((p) => p.id);
 
-    logger.info(`Intercept: ${model}`, {
-      messageCount: mapped.messages.length,
-      hasTools: !!mapped.tools && Object.keys(mapped.tools).length > 0,
-      hasSystem: !!mapped.system,
-      contextStripMode: config.contextStripMode,
-    });
+  logger.info(`Intercept: ${model}`, {
+    messageCount: mapped.messages.length,
+    hasTools: !!mapped.tools && Object.keys(mapped.tools).length > 0,
+    hasSystem: !!mapped.system,
+    contextStripMode: config.contextStripMode,
+  });
 
   try {
     // Sync per-request tools into the capability registry for normalization
     const requestTools = new ToolCapabilityRegistry();
     requestTools.setDynamicTools(mapped.tools);
 
-    const gen = r.execute(providerIds, model, mapped.messages, mapped.tools as any, {
-      maxTokens: mapped.maxTokens,
-      compactionEffort: mapped.compactionEffort,
-      requestTimeoutMs: config.requestTimeoutMs,
-      temperature: mapped.temperature,
-      topP: mapped.topP,
-      stopSequences: mapped.stopSequences,
-      providerOptions: { ...mapped.providerOptions, openai: { ...mapped.providerOptions?.openai, reasoningEffort: mapped.providerOptions?.openai?.reasoningEffort || (getEffortForModel(model) === 'default' ? undefined : getEffortForModel(model)) } },
-    }, abortSignal, mapped.system);
+    const gen = r.execute(
+      providerIds,
+      model,
+      mapped.messages,
+      mapped.tools as any,
+      {
+        maxTokens: mapped.maxTokens,
+        compactionEffort: mapped.compactionEffort,
+        requestTimeoutMs: config.requestTimeoutMs,
+        temperature: mapped.temperature,
+        topP: mapped.topP,
+        stopSequences: mapped.stopSequences,
+        ...(mapped.toolConfig ? { toolConfig: mapped.toolConfig } : {}),
+        providerOptions: {
+          ...mapped.providerOptions,
+          openai: {
+            ...mapped.providerOptions?.openai,
+            reasoningEffort:
+              mapped.providerOptions?.openai?.reasoningEffort ||
+              (getEffortForModel(model) === 'default' ? undefined : getEffortForModel(model)),
+          },
+        },
+      },
+      abortSignal,
+      mapped.system,
+    );
 
     for await (const chunk of gen) {
       const prov = (chunk as any).provider;
@@ -182,7 +191,7 @@ export async function* streamResponse(
         };
       } else if (chunk.type === 'tool-call') {
         const toolName = chunk.name || 'unknown';
-        const cleaned = Object.fromEntries(Object.entries(chunk.args || {}).filter(([key]) => !ANTIGRAVITY_INTERNAL_ONLY.has(key)));
+        const cleaned = stripUndeclaredInternalParams(chunk.args || {}, toolName, requestTools);
         const normalized = normalizeToolCall(toolName, cleaned, requestTools);
         yield {
           type: 'tool-call',
@@ -228,18 +237,38 @@ export async function generateResponse(
 ): Promise<{ text: string; finishReason: string | null; usage?: StreamUsage }> {
   const model = modelId || 'default';
   const r = getRouter();
-  const providerIds = config.providers.filter(p => p.enabled).sort((a,b) => a.priority - b.priority).map(p => p.id);
+  const providerIds = config.providers
+    .filter((p) => p.enabled)
+    .sort((a, b) => a.priority - b.priority)
+    .map((p) => p.id);
 
   try {
-    const gen = r.execute(providerIds, model, mapped.messages, mapped.tools as any, {
-      maxTokens: mapped.maxTokens,
-      compactionEffort: mapped.compactionEffort,
-      requestTimeoutMs: config.requestTimeoutMs,
-      temperature: mapped.temperature,
-      topP: mapped.topP,
-      stopSequences: mapped.stopSequences,
-      providerOptions: { ...mapped.providerOptions, openai: { ...mapped.providerOptions?.openai, reasoningEffort: mapped.providerOptions?.openai?.reasoningEffort || (getEffortForModel(model) === 'default' ? undefined : getEffortForModel(model)) } },
-    }, undefined, mapped.system);
+    const gen = r.execute(
+      providerIds,
+      model,
+      mapped.messages,
+      mapped.tools as any,
+      {
+        maxTokens: mapped.maxTokens,
+        compactionEffort: mapped.compactionEffort,
+        requestTimeoutMs: config.requestTimeoutMs,
+        temperature: mapped.temperature,
+        topP: mapped.topP,
+        stopSequences: mapped.stopSequences,
+        ...(mapped.toolConfig ? { toolConfig: mapped.toolConfig } : {}),
+        providerOptions: {
+          ...mapped.providerOptions,
+          openai: {
+            ...mapped.providerOptions?.openai,
+            reasoningEffort:
+              mapped.providerOptions?.openai?.reasoningEffort ||
+              (getEffortForModel(model) === 'default' ? undefined : getEffortForModel(model)),
+          },
+        },
+      },
+      undefined,
+      mapped.system,
+    );
 
     let text = '';
     let finishReason: string | undefined;

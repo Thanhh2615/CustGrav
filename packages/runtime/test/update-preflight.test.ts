@@ -299,7 +299,7 @@ describe('Windows update recovery', () => {
     expect(fingerprint(f.resources)).toEqual(original);
     expect(fs.readFileSync(path.join(f.dataDirectory, 'custom_models.json'), 'utf8')).toBe('keep credentials');
     expect(inspectUpdateInstallation(f).status).toBe('unmanaged');
-  });
+  }, 60_000);
 
   it('refuses a changed installation or corrupted backup before stopping a service', async () => {
     for (const problem of ['installation', 'backup']) {

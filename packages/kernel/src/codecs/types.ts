@@ -1,12 +1,9 @@
 export type ImageMimeType = 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp';
 
-export type ImageSource =
-  | { type: 'base64'; media_type: ImageMimeType; data: string }
-  | { type: 'url'; url: string };
+export type ImageSource = { type: 'base64'; media_type: ImageMimeType; data: string } | { type: 'url'; url: string };
 
 export type DocumentSource =
-  | { type: 'base64'; media_type: 'application/pdf'; data: string }
-  | { type: 'url'; url: string };
+  { type: 'base64'; media_type: 'application/pdf'; data: string } | { type: 'url'; url: string };
 
 export interface GeminiImagePart {
   inlineData?: { mimeType: string; data: string };

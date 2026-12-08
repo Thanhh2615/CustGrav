@@ -118,6 +118,7 @@ describe('verified IDE endpoint adapter', () => {
     const patched = fs.readFileSync(launcher, 'utf8');
     expect(patched.match(/var agyCloudCodeUrl/g)).toHaveLength(1);
     expect(patched).toContain('c.CLOUD_CODE_URL=agyCloudCodeUrl');
+    expect(patched).toContain('c.AICODE_ENDPOINT_URL=agyCloudCodeUrl');
     // Gateway mode replaces the native model list (#46); the hub must stay on Cloud Code.
     expect(patched).not.toContain('AGY_LLM_GATEWAY_URL');
     expect(patched).toContain('127\\.0\\.0\\.1');
@@ -696,5 +697,145 @@ describe('verified IDE endpoint adapter', () => {
   it('rejects Object.prototype property names passed as CLI flags', () => {
     expect(() => parseIdeArgs(['apply', 'toString'])).toThrow('INVALID_ARGUMENT');
     expect(() => parseIdeArgs(['apply', 'constructor'])).toThrow('INVALID_ARGUMENT');
+  });
+
+  it('upgrades legacy CLOUD_CODE_URL-only launchers (2.6.0 and 2.9.0) in-place to also set AICODE_ENDPOINT_URL, restores both, and rejects tampered launchers', () => {
+    const legacyCloudCode260 = (original: Buffer) => {
+      const anchor =
+        'AGY_ENABLE_HUB:"1",ANTIGRAVITY_VSCODE_HOST:"1",ANTIGRAVITY_AUTH_SUCCESS_APP:n.env.uriScheme||"vscode"};';
+      return original
+        .toString('utf8')
+        .replace(
+          anchor,
+          anchor +
+            'if(!c.CLOUD_CODE_URL){var agyCloudCodeUrl=n.workspace.getConfiguration().get("jetski.cloudCodeUrl");if(typeof agyCloudCodeUrl==="string"&&/^http:\\/\\/127\\.0\\.0\\.1:\\d+$/.test(agyCloudCodeUrl))c.CLOUD_CODE_URL=agyCloudCodeUrl}',
+        );
+    };
+    const legacyCloudCode290 = (original: Buffer) => {
+      const anchor = 'ANTIGRAVITY_AUTH_SUCCESS_APP:l.env.uriScheme||"vscode"};';
+      return original
+        .toString('utf8')
+        .replace(
+          anchor,
+          anchor +
+            'if(!c.CLOUD_CODE_URL){var agyCloudCodeUrl=l.workspace.getConfiguration().get("jetski.cloudCodeUrl");if(typeof agyCloudCodeUrl==="string"&&/^http:\\/\\/127\\.0\\.0\\.1:\\d+$/.test(agyCloudCodeUrl))c.CLOUD_CODE_URL=agyCloudCodeUrl}',
+        );
+    };
+
+    // 2.6.0 legacy CLOUD_CODE_URL-only upgrade and restore
+    const f260 = hubEndpointFixture();
+    const launcher260 = path.join(f260.app, 'extensions/agy/vscode/extension.js');
+    const orig260 = fs.readFileSync(launcher260);
+    configureIde({ ...f260, action: 'apply' });
+    const leg260 = legacyCloudCode260(orig260);
+    fs.writeFileSync(launcher260, leg260);
+    const stateFile260 = path.join(`${f260.settings}.custgrav-runtime`, 'state.json');
+    const state260 = JSON.parse(fs.readFileSync(stateFile260, 'utf8'));
+    state260.launcher.patchedHash = createHash('sha256').update(leg260).digest('hex');
+    fs.writeFileSync(stateFile260, JSON.stringify(state260));
+
+    // Legacy CLOUD_CODE_URL-only launcher can also be restored directly without upgrading first
+    expect(configureIde({ ...f260, action: 'status' })).toMatchObject({ applied: true, launcherUpdateNeeded: true });
+    expect(configureIde({ ...f260, action: 'apply' })).toMatchObject({
+      applied: true,
+      status: 'updated',
+      launcherPatched: true,
+    });
+    const upgraded260 = fs.readFileSync(launcher260, 'utf8');
+    expect(upgraded260).toContain('c.CLOUD_CODE_URL=agyCloudCodeUrl');
+    expect(upgraded260).toContain('c.AICODE_ENDPOINT_URL=agyCloudCodeUrl');
+    expect(configureIde({ ...f260, action: 'status' }).launcherUpdateNeeded).toBeUndefined();
+    expect(configureIde({ ...f260, action: 'restore' }).launcherRestored).toBe(true);
+    expect(fs.readFileSync(launcher260)).toEqual(orig260);
+
+    // 2.9.0 legacy CLOUD_CODE_URL-only upgrade and restore
+    const { f: f290, launcher: launcher290 } = hub290Fixture();
+    const orig290 = fs.readFileSync(launcher290);
+    configureIde({ ...f290, action: 'apply' });
+    const leg290 = legacyCloudCode290(orig290);
+    fs.writeFileSync(launcher290, leg290);
+    const stateFile290 = path.join(`${f290.settings}.custgrav-runtime`, 'state.json');
+    const state290 = JSON.parse(fs.readFileSync(stateFile290, 'utf8'));
+    state290.launcher.patchedHash = createHash('sha256').update(leg290).digest('hex');
+    fs.writeFileSync(stateFile290, JSON.stringify(state290));
+
+    expect(configureIde({ ...f290, action: 'status' })).toMatchObject({ applied: true, launcherUpdateNeeded: true });
+    expect(configureIde({ ...f290, action: 'apply' })).toMatchObject({
+      applied: true,
+      status: 'updated',
+      launcherPatched: true,
+    });
+    const upgraded290 = fs.readFileSync(launcher290, 'utf8');
+    expect(upgraded290).toContain('l.workspace.getConfiguration()');
+    expect(upgraded290).toContain('c.AICODE_ENDPOINT_URL=agyCloudCodeUrl');
+    expect(configureIde({ ...f290, action: 'restore' }).launcherRestored).toBe(true);
+    expect(fs.readFileSync(launcher290)).toEqual(orig290);
+
+    // Restoring un-upgraded legacy CLOUD_CODE_URL-only launcher directly also works
+    configureIde({ ...f260, action: 'apply' });
+    fs.writeFileSync(launcher260, leg260);
+    const s260 = JSON.parse(fs.readFileSync(stateFile260, 'utf8'));
+    s260.launcher.patchedHash = createHash('sha256').update(leg260).digest('hex');
+    fs.writeFileSync(stateFile260, JSON.stringify(s260));
+    expect(configureIde({ ...f260, action: 'restore' }).launcherRestored).toBe(true);
+    expect(fs.readFileSync(launcher260)).toEqual(orig260);
+
+    // Rejects tampered launcher (mismatching alias or manual edit)
+    configureIde({ ...f260, action: 'apply' });
+    fs.writeFileSync(launcher260, leg260 + '/* tampered */');
+    expect(() => configureIde({ ...f260, action: 'apply' })).toThrow('LAUNCHER_CHANGED');
+  });
+
+  it('rolls back an upgraded launcher on manifest write failure, recovers interrupted upgrades cleanly, and refuses tampered launchers before marking restored', () => {
+    const f = hubEndpointFixture();
+    const launcher = path.join(f.app, 'extensions/agy/vscode/extension.js');
+    const orig = fs.readFileSync(launcher);
+    const leg = orig
+      .toString('utf8')
+      .replace(
+        'AGY_ENABLE_HUB:"1",ANTIGRAVITY_VSCODE_HOST:"1",ANTIGRAVITY_AUTH_SUCCESS_APP:n.env.uriScheme||"vscode"};',
+        'AGY_ENABLE_HUB:"1",ANTIGRAVITY_VSCODE_HOST:"1",ANTIGRAVITY_AUTH_SUCCESS_APP:n.env.uriScheme||"vscode"};if(!c.CLOUD_CODE_URL){var agyCloudCodeUrl=n.workspace.getConfiguration().get("jetski.cloudCodeUrl");if(typeof agyCloudCodeUrl==="string"&&/^http:\\/\\/127\\.0\\.0\\.1:\\d+$/.test(agyCloudCodeUrl))c.CLOUD_CODE_URL=agyCloudCodeUrl}',
+      );
+    configureIde({ ...f, action: 'apply' });
+    fs.writeFileSync(launcher, leg);
+    const stateFile = path.join(`${f.settings}.custgrav-runtime`, 'state.json');
+    const stateObj = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    stateObj.launcher.patchedHash = createHash('sha256').update(leg).digest('hex');
+    fs.writeFileSync(stateFile, JSON.stringify(stateObj));
+
+    // Even if AICODE_ENDPOINT_URL appears elsewhere in the file, status matches exact layout-paired legacy injection
+    fs.writeFileSync(launcher, leg + '\n// unrelated AICODE_ENDPOINT_URL mention\n');
+    expect(configureIde({ ...f, action: 'status' }).launcherUpdateNeeded).toBe(true);
+
+    // Fault injection: simulate manifest write failure during in-place upgrade -> rolls back launcher bytes
+    fs.writeFileSync(launcher, leg);
+    const realRename = fs.renameSync;
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((src, dest) => {
+      if (String(dest) === stateFile) {
+        throw new Error('simulated manifest disk failure');
+      }
+      return realRename(src, dest);
+    });
+    try {
+      expect(() => configureIde({ ...f, action: 'apply' })).toThrow('simulated manifest disk failure');
+      expect(fs.readFileSync(launcher, 'utf8')).toBe(leg);
+    } finally {
+      renameSpy.mockRestore();
+    }
+
+    // Interrupted upgrade recovery: upgraded launcher + stale legacy patchedHash in state.json still restores original
+    configureIde({ ...f, action: 'apply' });
+    const upgraded = fs.readFileSync(launcher);
+    fs.writeFileSync(stateFile, JSON.stringify(stateObj)); // stale legacy patchedHash
+    expect(fs.readFileSync(launcher)).toEqual(upgraded);
+    const recovered = configureIde({ ...f, action: 'restore' });
+    expect(recovered).toMatchObject({ status: 'restored', launcherRestored: true });
+    expect(fs.readFileSync(launcher)).toEqual(orig);
+
+    // Managed launcher tampered on disk: restore fails closed without marking state.json as restored
+    configureIde({ ...f, action: 'apply' });
+    fs.writeFileSync(launcher, orig.toString('utf8') + '/* manual tamper */');
+    expect(() => configureIde({ ...f, action: 'restore' })).toThrow('LAUNCHER_CHANGED');
+    expect(JSON.parse(fs.readFileSync(stateFile, 'utf8')).status).toBe('active');
   });
 });

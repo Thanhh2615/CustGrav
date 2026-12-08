@@ -26,11 +26,10 @@ export class GatewayMessagesAdapter extends AnthropicAdapter {
     const sessionId = rawSessionId || randomUUID();
     return {
       'Content-Type': 'application/json',
-      'Authorization': `Bearer ${this.apiKey}`,
+      Authorization: `Bearer ${this.apiKey}`,
       'anthropic-version': '2023-06-01',
       'x-opencode-session': String(sessionId),
       'User-Agent': 'custgrav-gateway/1.0.0',
     };
   }
-
 }

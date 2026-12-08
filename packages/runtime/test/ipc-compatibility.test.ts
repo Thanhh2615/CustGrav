@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createModelManager } from '../src/catalog/model-management';
@@ -39,6 +40,8 @@ function loadModule(name: string, dependencies: Record<string, unknown>, globals
     process,
     console,
     URL,
+    setTimeout: (...args: unknown[]) => setTimeout(...(args as Parameters<typeof setTimeout>)),
+    clearTimeout: (id: unknown) => clearTimeout(id as ReturnType<typeof setTimeout>),
     ...globals,
   });
   return module.exports;
@@ -97,9 +100,11 @@ function createFixture() {
     electron,
     path,
     'node:path': path,
+    'node:fs': fs,
     '../catalog/model-management': { createModelManager },
     '../catalog/model-actions': { createModelActions },
     child_process: {},
+    'node:child_process': {},
     'electron-log/main': {},
     'fs/promises': { stat, readFile, writeFile, mkdir },
     http: { request },
@@ -116,6 +121,7 @@ function createFixture() {
   loadModule('contextUsagePreload', dependencies, globals);
   return {
     handlers,
+    app: electron.app,
     invoke: electron.ipcRenderer.invoke,
     invokeWithEvent: async (event: unknown, channel: string, ...args: unknown[]) => {
       const handler = handlers.get(channel);
@@ -146,6 +152,7 @@ describe('standalone custom model addon', () => {
       'storage:save-custom-model',
       'storage:set-model-reasoning-effort',
       'storage:check-upstream-update',
+      'storage:apply-upstream-update',
       'storage:open-upstream-url',
       'storage:delete-custom-model',
       'storage:test-model-connection',
@@ -175,8 +182,47 @@ describe('standalone custom model addon', () => {
       'storage:get-overview',
       'storage:reset-circuits',
       'storage:get-chat-context-usage',
+      'storage:get-orchestrator-roles-config',
+      'storage:save-orchestrator-roles-config',
+      'storage:reset-orchestrator-roles-config',
+      'storage:refresh-model-metadata',
+      'storage:restart-runtime',
     ]);
     expect(fixture.exposed).toEqual({});
+  });
+
+  it('handles storage:restart-runtime safely across relaunch and non-relaunch hosts', async () => {
+    const fixture = createFixture();
+    await expect(fixture.invoke('storage:restart-runtime')).resolves.toMatchObject({
+      success: true,
+      mode: 'proxy-reload',
+      resetCircuits: expect.any(Number),
+    });
+
+    const relaunch = vi.fn();
+    const quit = vi.fn();
+    (fixture.app as Record<string, unknown>).relaunch = relaunch;
+    (fixture.app as Record<string, unknown>).quit = quit;
+    vi.useFakeTimers();
+    try {
+      await expect(fixture.invoke('storage:restart-runtime')).resolves.toMatchObject({
+        success: true,
+        mode: 'app-relaunch',
+      });
+      await expect(fixture.invoke('storage:restart-runtime')).resolves.toMatchObject({
+        success: true,
+        mode: 'app-relaunch',
+      });
+      await vi.advanceTimersByTimeAsync(150);
+      expect(relaunch).toHaveBeenCalledTimes(1);
+      expect(quit).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+    await expect(fixture.invoke('storage:apply-upstream-update')).resolves.toMatchObject({
+      success: false,
+      updateCommand: expect.stringContaining('git pull --ff-only'),
+    });
   });
 
   it('persists, masks, edits and deletes models using the existing configuration location', async () => {

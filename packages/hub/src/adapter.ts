@@ -10,9 +10,31 @@ import { providerRegistry } from './providers/provider-registry.js';
 import { BUILTIN_PROVIDERS, getProviderApiKey, getProviderDefinition } from './providers/provider-catalog.js';
 import type { OpenAIMessage } from './mapper.js';
 
-export type ProviderId = 'nvidia' | 'openrouter' | 'openai' | 'groq' | 'anthropic' | 'google' | 'zen' | 'opencode-go' |
-  'ollama' | 'vllm' | 'lmstudio' | 'together' | 'huggingface' | 'sambanova' | 'siliconflow' | 'novita' | 'dashscope' |
-  'deepseek' | 'mistral' | 'xai' | 'cerebras' | 'fireworks' | 'workers-ai' | (string & {});
+export type ProviderId =
+  | 'nvidia'
+  | 'openrouter'
+  | 'openai'
+  | 'groq'
+  | 'anthropic'
+  | 'google'
+  | 'zen'
+  | 'opencode-go'
+  | 'ollama'
+  | 'vllm'
+  | 'lmstudio'
+  | 'together'
+  | 'huggingface'
+  | 'sambanova'
+  | 'siliconflow'
+  | 'novita'
+  | 'dashscope'
+  | 'deepseek'
+  | 'mistral'
+  | 'xai'
+  | 'cerebras'
+  | 'fireworks'
+  | 'workers-ai'
+  | (string & {});
 
 export interface ProviderConfig {
   id: ProviderId;
@@ -27,7 +49,10 @@ export interface ProviderConfig {
  * Legacy default provider configs — kept for backward compatibility.
  * New code should use the plugin system (providerRegistry) instead.
  */
-export const DEFAULT_PROVIDER_CONFIGS: Record<string, { baseUrl: string; adapterType: 'openai' | 'anthropic' | 'google'; envKey: string }> = Object.fromEntries(
+export const DEFAULT_PROVIDER_CONFIGS: Record<
+  string,
+  { baseUrl: string; adapterType: 'openai' | 'anthropic' | 'google'; envKey: string }
+> = Object.fromEntries(
   BUILTIN_PROVIDERS.map(({ id, baseUrl, adapterType, envKey }) => [id, { baseUrl, adapterType, envKey }]),
 );
 

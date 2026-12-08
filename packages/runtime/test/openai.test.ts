@@ -1823,4 +1823,23 @@ describe('mapOpenAIChunkToGemini', () => {
       { text: '```foo`bar\nanswer' },
     ]);
   });
+
+  it('BUG-5a: defers mid-turn developer/system reminders until pending tool responses flush instead of fabricating cancel errors', () => {
+    const req = mapGeminiToOpenAI(
+      {
+        contents: [
+          { role: 'user', parts: [{ text: 'run' }] },
+          { role: 'model', parts: [{ functionCall: { id: 'c_1', name: 'read_file', args: { Path: '/a.txt' } } }] },
+          { role: 'developer', parts: [{ text: 'System reminder mid-turn.' }] },
+          { role: 'user', parts: [{ functionResponse: { id: 'c_1', name: 'read_file', response: { content: 'OK_DATA' } } }] },
+          { role: 'user', parts: [{ text: 'continue' }] },
+        ],
+      },
+      'gpt-4o',
+    );
+    expect(JSON.stringify(req.messages)).not.toContain('Tool execution cancelled');
+    expect(req.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'system', 'user']);
+    expect(req.messages[2]).toMatchObject({ role: 'tool', tool_call_id: 'c_1' });
+    expect(req.messages[3]).toEqual({ role: 'system', content: 'System reminder mid-turn.' });
+  });
 });

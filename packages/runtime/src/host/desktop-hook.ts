@@ -1,7 +1,17 @@
 /** Custom-model integration installed alongside the current vendor desktop runtime. */
-import { app, dialog, session } from 'electron';
+import { app, BrowserWindow, dialog, session } from 'electron';
 import { registerCustomModelHandlers } from './ipc-bridge';
 import { getProxyPort, setLanguageServerPortResolver, stopProxy } from '../engine/server';
+
+interface TrackableWindowLike {
+  isDestroyed?: () => boolean;
+  webContents?: {
+    id?: unknown;
+    isDestroyed?: () => boolean;
+    on?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+    once?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  };
+}
 
 let installed = false;
 
@@ -9,7 +19,29 @@ export function install(getLanguageServerPort: () => number): void {
   if (installed) return;
   installed = true;
   setLanguageServerPortResolver(getLanguageServerPort);
-  registerCustomModelHandlers();
+
+  const allowedWebContentsIds = new Set<number>();
+  const trackHostWindow = (win: TrackableWindowLike | null | undefined): void => {
+    if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return;
+    const wc = win.webContents;
+    if (!wc || (typeof wc.isDestroyed === 'function' && wc.isDestroyed())) return;
+    const id = wc.id;
+    if (typeof id !== 'number' || allowedWebContentsIds.has(id)) return;
+    allowedWebContentsIds.add(id);
+    const remove = () => {
+      allowedWebContentsIds.delete(id);
+    };
+    if (typeof wc.once === 'function') wc.once('destroyed', remove);
+    else if (typeof wc.on === 'function') wc.on('destroyed', remove);
+  };
+
+  if (typeof BrowserWindow?.getAllWindows === 'function') {
+    for (const existing of BrowserWindow.getAllWindows()) {
+      trackHostWindow(existing);
+    }
+  }
+
+  registerCustomModelHandlers({ allowedWebContentsIds, requireMainFrame: true });
 
   // Registered before the vendor's ready callback, without replacing its startup,
   // updater, WSL integration, certificate policy, or window configuration.
@@ -37,6 +69,7 @@ export function install(getLanguageServerPort: () => number): void {
   });
 
   app.on('browser-window-created', (_event, win) => {
+    trackHostWindow(win);
     win.webContents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
       if (!isMainFrame || code === -3 || win.isDestroyed()) return;
       console.error('[CustGrav] Desktop page failed to load:', code, description);

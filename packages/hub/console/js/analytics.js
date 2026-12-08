@@ -28,7 +28,7 @@ function buildCostTableHtml(rows, headers, keyCol, valCols) {
   if (!rows || !rows.length) return '<div style="color:var(--text3);padding:4px">No data</div>';
   const fmt = (n) => '$' + (Number(n) || 0).toFixed(4);
   const fmtN = (n) => (Number(n) || 0).toLocaleString();
-  let h = '<table><tr>'+headers.map(hh => '<th>'+hh+'</th>').join('')+'</tr>';
+  let h = '<table><tr>'+headers.map(hh => '<th>'+esc(hh)+'</th>').join('')+'</tr>';
   rows.forEach(r => {
     h += '<tr><td style="font-weight:500;color:var(--text)">'+esc(r[keyCol]||'')+'</td>';
     valCols.forEach(vc => {
@@ -278,40 +278,52 @@ async function loadPricingConfig() {
 }
 
 function renderPricingEditor(data) {
-  const meta = data['$meta'] || {};
+  const safeData = data && typeof data === 'object' ? data : {};
+  const meta = safeData['$meta'] || {};
   document.getElementById('pricingAutoFree').checked = meta.autoFree !== false;
+  const safePriceNum = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  };
   const providerIds = ALL_PROVIDERS;
   let html = '';
   for (const pid of providerIds) {
+    const safePid = esc(pid);
     const pmeta = PROVIDER_META[pid] || { label: pid, color: '#888' };
-    const prov = data[pid] || {};
+    const prov = (safeData[pid] && typeof safeData[pid] === 'object') ? safeData[pid] : {};
     const entries = Object.entries(prov).filter(([k]) => k !== 'default');
-    const def = prov['default'] || { input: 0, output: 0 };
+    const def = (prov['default'] && typeof prov['default'] === 'object') ? prov['default'] : { input: 0, output: 0 };
+    const defIn = esc(safePriceNum(def.input));
+    const defOut = esc(safePriceNum(def.output));
     html += `<div class="env-section" style="padding:14px;margin-bottom:8px">
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
-        ${pmeta.logo?logoHtml(pmeta,16):'<span style="width:8px;height:8px;border-radius:50%;background:'+pmeta.color+';flex-shrink:0"></span>'}
-        <span style="font-size:13px;font-weight:600">${pmeta.label}</span>
+        ${pmeta.logo?logoHtml(pmeta,16):'<span style="width:8px;height:8px;border-radius:50%;background:'+esc(pmeta.color||'#888')+';flex-shrink:0"></span>'}
+        <span style="font-size:13px;font-weight:600">${esc(pmeta.label)}</span>
         <span style="flex:1"></span>
         <span style="font-size:10px;color:var(--text3);margin-right:4px">Input / 1M</span>
         <span style="font-size:10px;color:var(--text3);margin-right:10px">Output / 1M</span>
         <span style="font-size:11px;color:var(--text3);margin-right:4px">Default</span>
-        <input class="pdef-in" data-provider="${pid}" type="number" step="any" min="0" value="${def.input}" style="width:68px;padding:4px 6px;border-radius:4px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:11px;font-family:var(--mono);outline:none;text-align:right" title="Input price per 1M tokens">
-        <input class="pdef-out" data-provider="${pid}" type="number" step="any" min="0" value="${def.output}" style="width:68px;padding:4px 6px;border-radius:4px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:11px;font-family:var(--mono);outline:none;text-align:right" title="Default output price per 1M tokens">
+        <input class="pdef-in" data-provider="${safePid}" type="number" step="any" min="0" value="${defIn}" style="width:68px;padding:4px 6px;border-radius:4px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:11px;font-family:var(--mono);outline:none;text-align:right" title="Input price per 1M tokens">
+        <input class="pdef-out" data-provider="${safePid}" type="number" step="any" min="0" value="${defOut}" style="width:68px;padding:4px 6px;border-radius:4px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:11px;font-family:var(--mono);outline:none;text-align:right" title="Default output price per 1M tokens">
         <button class="btn btn-sm btn-ghost" onclick="addPricingRow(${attrArg(pid)})" style="font-size:11px">+ Model</button>
       </div>
-      <div id="pe-${pid}">
+      <div id="pe-${safePid}">
         <div style="display:grid;grid-template-columns:1fr 80px 80px 28px;gap:6px;margin-bottom:4px;align-items:center;font-size:10px;color:var(--text3);padding:0 4px">
           <span>Model</span><span style="text-align:right">Input $</span><span style="text-align:right">Output $</span><span></span>
         </div>
         ${entries.length === 0 ? '<div style="font-size:12px;color:var(--text3);padding:4px 0">No model-specific overrides.</div>' : ''}
-        ${entries.map(([model, price], i) => `
-          <div class="prow" data-provider="${pid}" data-idx="${i}" style="display:grid;grid-template-columns:1fr 80px 80px 28px;gap:6px;margin-bottom:6px;align-items:center">
+        ${entries.map(([model, price], i) => {
+          const pIn = esc(safePriceNum(price && price.input));
+          const pOut = esc(safePriceNum(price && price.output));
+          return `
+          <div class="prow" data-provider="${safePid}" data-idx="${i}" style="display:grid;grid-template-columns:1fr 80px 80px 28px;gap:6px;margin-bottom:6px;align-items:center">
             <input class="pmodel" value="${esc(model)}" placeholder="model-name" style="padding:5px 8px;border-radius:6px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:12px;font-family:var(--mono);outline:none">
-            <input class="pinput" type="number" step="any" min="0" value="${price.input}" style="padding:5px 8px;border-radius:6px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:12px;font-family:var(--mono);outline:none;text-align:right" title="Input price per 1M tokens">
-            <input class="poutput" type="number" step="any" min="0" value="${price.output}" style="padding:5px 8px;border-radius:6px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:12px;font-family:var(--mono);outline:none;text-align:right" title="Output price per 1M tokens">
+            <input class="pinput" type="number" step="any" min="0" value="${pIn}" style="padding:5px 8px;border-radius:6px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:12px;font-family:var(--mono);outline:none;text-align:right" title="Input price per 1M tokens">
+            <input class="poutput" type="number" step="any" min="0" value="${pOut}" style="padding:5px 8px;border-radius:6px;border:1px solid var(--border2);background:#1a1a20;color:var(--text);font-size:12px;font-family:var(--mono);outline:none;text-align:right" title="Output price per 1M tokens">
             <button class="btn btn-icon" onclick="removePricingRow(this)" style="width:28px;height:28px;padding:0;font-size:14px;color:var(--text3)">✕</button>
           </div>
-        `).join('')}
+        `;
+        }).join('')}
       </div>
     </div>`;
   }

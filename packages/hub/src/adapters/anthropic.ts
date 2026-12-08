@@ -51,11 +51,7 @@ interface AnthropicToolDef {
   cache_control?: AnthropicCacheControl;
 }
 
-type AnthropicToolChoice =
-  | { type: 'auto' }
-  | { type: 'any' }
-  | { type: 'none' }
-  | { type: 'tool'; name: string };
+type AnthropicToolChoice = { type: 'auto' } | { type: 'any' } | { type: 'none' } | { type: 'tool'; name: string };
 
 type AnthropicContentBlock =
   | { type: 'text'; text: string }
@@ -405,8 +401,7 @@ function isPdfHttpUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
     return (
-      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-      parsed.pathname.toLowerCase().endsWith('.pdf')
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.pathname.toLowerCase().endsWith('.pdf')
     );
   } catch {
     return false;
@@ -834,10 +829,22 @@ export class AnthropicAdapter implements ModelAdapter {
 
     const mergeUsage = (raw: unknown): void => {
       if (!isRecord(raw)) return;
-      if (typeof raw.input_tokens === 'number') { uncachedInputTokens = raw.input_tokens; hasUsage = true; }
-      if (typeof raw.cache_creation_input_tokens === 'number') { cacheCreationInputTokens = raw.cache_creation_input_tokens; hasUsage = true; }
-      if (typeof raw.cache_read_input_tokens === 'number') { cacheReadInputTokens = raw.cache_read_input_tokens; hasUsage = true; }
-      if (typeof raw.output_tokens === 'number') { outputTokens = raw.output_tokens; hasUsage = true; }
+      if (typeof raw.input_tokens === 'number') {
+        uncachedInputTokens = raw.input_tokens;
+        hasUsage = true;
+      }
+      if (typeof raw.cache_creation_input_tokens === 'number') {
+        cacheCreationInputTokens = raw.cache_creation_input_tokens;
+        hasUsage = true;
+      }
+      if (typeof raw.cache_read_input_tokens === 'number') {
+        cacheReadInputTokens = raw.cache_read_input_tokens;
+        hasUsage = true;
+      }
+      if (typeof raw.output_tokens === 'number') {
+        outputTokens = raw.output_tokens;
+        hasUsage = true;
+      }
     };
 
     const buildUsage = (): StreamUsage | undefined => {
@@ -848,10 +855,7 @@ export class AnthropicAdapter implements ModelAdapter {
         cacheCreationInputTokens !== undefined ||
         cacheReadInputTokens !== undefined;
       if (hasInput) {
-        usage.inputTokens =
-          (uncachedInputTokens ?? 0) +
-          (cacheCreationInputTokens ?? 0) +
-          (cacheReadInputTokens ?? 0);
+        usage.inputTokens = (uncachedInputTokens ?? 0) + (cacheCreationInputTokens ?? 0) + (cacheReadInputTokens ?? 0);
       }
       if (outputTokens !== undefined) usage.outputTokens = outputTokens;
       if (cacheReadInputTokens !== undefined) usage.cachedTokens = cacheReadInputTokens;
@@ -1037,7 +1041,11 @@ export class AnthropicAdapter implements ModelAdapter {
             return;
           }
           let parsed: unknown;
-          try { parsed = JSON.parse(data); } catch { continue; }
+          try {
+            parsed = JSON.parse(data);
+          } catch {
+            continue;
+          }
           if (!isRecord(parsed)) continue;
           const gen = handleEvent(this, parsed);
           let step = gen.next();
@@ -1056,7 +1064,9 @@ export class AnthropicAdapter implements ModelAdapter {
           try {
             parsed = JSON.parse(data);
             parsedOk = isRecord(parsed);
-          } catch { /* ignore trailing malformed fragment */ }
+          } catch {
+            /* ignore trailing malformed fragment */
+          }
           if (parsedOk && isRecord(parsed)) {
             const gen = handleEvent(this, parsed);
             let step = gen.next();
@@ -1167,7 +1177,8 @@ export class AnthropicAdapter implements ModelAdapter {
     }
     if (isAdaptiveAnthropicModel(model)) {
       const existingOutput =
-        (config ? readRecordProp(config, 'outputConfig') ?? readRecordProp(config, 'output_config') : undefined) ?? {};
+        (config ? (readRecordProp(config, 'outputConfig') ?? readRecordProp(config, 'output_config')) : undefined) ??
+        {};
       body.thinking = { type: 'adaptive' };
       body.output_config = { ...existingOutput, effort: mapAdaptiveEffort(effort) };
       return;
@@ -1290,13 +1301,9 @@ export class AnthropicAdapter implements ModelAdapter {
       const isCompatStatus = response.status === 400 || response.status === 422;
       if (isCompatStatus && !OVERFLOW_ERROR_PATTERN.test(err)) {
         const shouldStripCache =
-          !retriedWithoutCacheControl &&
-          hasAnthropicCacheControl(currentBody) &&
-          /\bcache_control\b/i.test(err);
+          !retriedWithoutCacheControl && hasAnthropicCacheControl(currentBody) && /\bcache_control\b/i.test(err);
         const shouldStripStop =
-          !retriedWithoutStopSequences &&
-          hasStopSequences(currentBody) &&
-          isStopSequencesUnsupportedError(err);
+          !retriedWithoutStopSequences && hasStopSequences(currentBody) && isStopSequencesUnsupportedError(err);
         if (shouldStripCache || shouldStripStop) {
           if (shouldStripCache) {
             currentBody = stripAnthropicCacheControl(currentBody);

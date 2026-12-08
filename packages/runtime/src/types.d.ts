@@ -63,6 +63,7 @@ declare module 'electron' {
     isDefaultProtocolClient(protocol: string): boolean;
     setAsDefaultProtocolClient(protocol: string): boolean;
     whenReady(): Promise<void>;
+    relaunch?: (options?: { args?: string[]; execPath?: string }) => void;
     quit(): void;
     getName(): string;
     setAboutPanelOptions(options: Record<string, unknown>): void;

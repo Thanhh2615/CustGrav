@@ -141,7 +141,10 @@ export async function boundedErrorBody(upstream: http.IncomingMessage): Promise<
   } catch {
     // Fall back to raw bytes when error response is truncated/corrupt compressed data.
   }
-  return raw.toString('utf8').replace(/^\uFEFF/, '').trim();
+  return raw
+    .toString('utf8')
+    .replace(/^\uFEFF/, '')
+    .trim();
 }
 
 export const CONTEXT_OVERFLOW_MESSAGE =
@@ -286,8 +289,10 @@ export function classifyUpstreamFailure(
   if (options.fromStreamOrInline && rawStatus === 200) {
     if (fields.codeNum) status = fields.codeNum;
     else if (fields.errType === 'overloaded_error') status = 529;
-    else if (fields.errType === 'rate_limit_error' || fields.safeIdentifiers.includes('rate_limit_exceeded')) status = 429;
-    else if (fields.errType === 'authentication_error' || fields.safeIdentifiers.includes('invalid_api_key')) status = 401;
+    else if (fields.errType === 'rate_limit_error' || fields.safeIdentifiers.includes('rate_limit_exceeded'))
+      status = 429;
+    else if (fields.errType === 'authentication_error' || fields.safeIdentifiers.includes('invalid_api_key'))
+      status = 401;
     else if (fields.errType === 'permission_error') status = 403;
     else if (fields.errType === 'not_found_error') status = 404;
     else if (fields.errType === 'invalid_request_error') status = 400;
@@ -307,7 +312,8 @@ export function classifyUpstreamFailure(
     );
   }
 
-  const hint = status === 400 || status === 422 ? toolSchemaErrorHint(typeof bodyOrObj === 'string' ? bodyOrObj : '') : '';
+  const hint =
+    status === 400 || status === 422 ? toolSchemaErrorHint(typeof bodyOrObj === 'string' ? bodyOrObj : '') : '';
   const safeTag =
     fields.safeIdentifiers.length > 0 && !options.cloudCode && !options.opencode
       ? ` [${fields.safeIdentifiers.slice(0, 2).join(', ')}]`
@@ -342,7 +348,8 @@ export function classifyUpstreamFailure(
   let message: string;
   if (status === 401) message = `Upstream authentication failed (HTTP 401). Check your API key.${safeTag}`;
   else if (status === 403) message = `Upstream denied access (HTTP 403). Check permissions or model access.${safeTag}`;
-  else if (status === 404) message = `Upstream model or endpoint not found (HTTP 404). Check externalModelName and apiUrl.${safeTag}`;
+  else if (status === 404)
+    message = `Upstream model or endpoint not found (HTTP 404). Check externalModelName and apiUrl.${safeTag}`;
   else if (status === 413) message = `Upstream rejected request payload as too large (HTTP 413).${safeTag}`;
   else if (status === 429) message = `Upstream rate or quota limit exceeded (HTTP 429).${safeTag}`;
   else if (status === 503) message = `Upstream service temporarily unavailable (HTTP 503).${safeTag}`;

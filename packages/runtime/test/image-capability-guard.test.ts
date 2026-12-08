@@ -124,6 +124,9 @@ describe('capability detection driving the guard', () => {
     [{ name: 'models/z', provider: 'google' }, true],
     [{ name: 'gpt-5', provider: 'openrouter' }, true],
     [{ name: 'o4-mini', provider: 'openrouter' }, true],
+    [{ name: 'gpt-4.1-mini', provider: 'openrouter' }, true],
+    [{ name: 'qwen2.5-vl-7b', provider: 'openrouter' }, true],
+    [{ name: 'glm-4v', provider: 'openrouter' }, true],
   ])('detects vision support for %j', (model, expected) => {
     expect(detectModelCapabilities(model as never).supportsImages).toBe(expected);
   });
@@ -131,7 +134,7 @@ describe('capability detection driving the guard', () => {
   // The name patterns miss several real vision models. That is exactly why the
   // guard is scoped to tool-result media only: a false negative here must never
   // start stripping images the pre-fix proxy forwarded successfully.
-  it.each(['gpt-4.1-mini', 'llama-4-scout', 'qwen2.5-vl-7b', 'glm-4v', 'gemma3:12b'])(
+  it.each(['llama-4-scout', 'gemma3:12b'])(
     'reports no vision support for %s, so top-level images must stay untouched',
     (name) => {
       expect(detectModelCapabilities({ name, provider: 'openrouter' } as never).supportsImages).toBe(false);

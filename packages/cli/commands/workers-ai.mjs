@@ -7,10 +7,10 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HELP = `Cloudflare Workers AI setup (Node 22+)
-  npm run workers-ai:setup -- wizard
-  npm run workers-ai:setup -- existing --account-id ID --select MODEL_ID[,MODEL_ID]
-  npm run workers-ai:setup -- verify-only --account-id ID
-  npm run workers-ai:setup -- create --account-id ID --select MODEL_ID --expires-in-days 90
+  custgrav workers-ai wizard
+  custgrav workers-ai existing --account-id ID --select MODEL_ID[,MODEL_ID]
+  custgrav workers-ai verify-only --account-id ID
+  custgrav workers-ai create --account-id ID --select MODEL_ID --expires-in-days 90
 
 Options: --data-dir DIRECTORY, --token-file FILE (existing/verify-only),
 --bootstrap-file FILE (create), --select IDs, --rotate (selected account only),
@@ -19,7 +19,7 @@ Existing tokens: CF_WORKERS_AI_TOKEN. Bootstrap: CF_BOOTSTRAP_TOKEN.
 Tokens are also accepted through a masked interactive prompt. Never put a token
 in a command argument. verify-only checks catalog access, does not run generation,
 create tokens, or change files. create explicitly creates one scoped token.
-See docs/workers-ai-setup.md for permissions and token lifecycle details.`;
+See docs/guides/workers-ai.md for permissions and token lifecycle details.`;
 
 export function parseWorkersAiOptions(args) {
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) return { help: true };
@@ -259,7 +259,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     // All expected failures are our own sanitized messages. A missing build must
     // not dump module paths, request objects, environment variables or stacks.
     const message = error?.code
-      ? 'Setup could not start. Run npm run build and check docs/workers-ai-setup.md.'
+      ? 'Setup could not start. Run npm run build and check docs/guides/workers-ai.md.'
       : error?.message;
     process.stderr.write((message || 'Workers AI setup failed.') + '\n');
     process.exitCode = 1;

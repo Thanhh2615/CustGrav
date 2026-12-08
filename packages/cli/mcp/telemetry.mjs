@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -19,6 +19,7 @@ const MAX_RECENT_REQUESTS = 25;
 const API_FORMATS = new Set(['openai', 'openai-responses', 'anthropic', 'google']);
 const PROVIDER_FORMATS = {
   'openai-responses': 'openai-responses',
+  'openai-codex': 'openai-responses',
   anthropic: 'anthropic',
   minimax: 'anthropic',
   wafer: 'anthropic',
@@ -26,6 +27,17 @@ const PROVIDER_FORMATS = {
   google: 'google',
   'google-cloudcode': 'google',
 };
+
+function readPackageVersion() {
+  try {
+    const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'package.json');
+    const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    return typeof parsed?.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '2.0.0';
+  } catch {
+    return '2.0.0';
+  }
+}
+const PACKAGE_VERSION = readPackageVersion();
 const ANTHROPIC_BY_DEFAULT = new Set(['deepseek', 'kimi', 'fireworks', 'lmstudio', 'llamacpp']);
 const SAFE_REQUEST_KEYS = [
   'id',
@@ -419,7 +431,9 @@ async function collectReadonly(options, timeoutMs) {
     metrics,
     models: routeModels(readDiskModels(options.dataDirectory)),
     diagnostics: deriveDiagnostics(metrics),
-    ...(reachable ? {} : { hint: 'Start the owned proxy with npm run proxy:start to enable live telemetry.' }),
+    ...(reachable
+      ? {}
+      : { hint: 'Start the owned proxy with custgrav proxy start (or npm run proxy:start) to enable live telemetry.' }),
   });
   return proxyToken ? { ...snapshot, secrets: [proxyToken] } : snapshot;
 }
@@ -522,7 +536,7 @@ function validateArguments(name, args) {
 
 export function createTelemetryServer(options, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const server = new Server(
-    { name: 'custgrav-telemetry', version: '2.0.0' },
+    { name: 'custgrav-telemetry', version: PACKAGE_VERSION },
     {
       capabilities: { tools: {} },
       instructions:

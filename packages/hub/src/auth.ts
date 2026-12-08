@@ -8,7 +8,7 @@ function getMissingApiKeyVars(): string[] {
   for (const [id, def] of Object.entries(DEFAULT_PROVIDER_CONFIGS)) {
     if (id === 'ollama' || id === 'vllm' || id === 'lmstudio') continue;
     if (!def.envKey) continue;
-    const cfg = config.providers.find(p => p.id === id);
+    const cfg = config.providers.find((p) => p.id === id);
     const hasKey = !!(cfg && cfg.apiKey) || !!process.env[def.envKey];
     if (!hasKey) missing.push(def.envKey);
   }
@@ -36,13 +36,78 @@ export interface Session {
 }
 
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const MAX_SESSIONS = 1000;
 const SESSIONS = new Map<string, Session>();
 
+const AUTH_RATE_LIMIT_MAX_FAILURES = 10;
+const AUTH_RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000; // 5 minutes
+const AUTH_RATE_LIMIT_MAX_IPS = 10_000;
+const AUTH_FAILURES = new Map<string, number[]>();
+
 function timingSafeEqual(a: string, b: string): boolean {
-  const ba = Buffer.from(a, 'utf-8');
-  const bb = Buffer.from(b, 'utf-8');
-  if (ba.length !== bb.length) return false;
-  return crypto.timingSafeEqual(ba, bb);
+  const ha = crypto.createHash('sha256').update(a, 'utf-8').digest();
+  const hb = crypto.createHash('sha256').update(b, 'utf-8').digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+export function getClientIp(req: { socket?: { remoteAddress?: string } }): string {
+  const raw = req.socket?.remoteAddress || 'unknown';
+  return raw.startsWith('::ffff:') ? raw.slice(7) : raw;
+}
+
+function pruneIpFailures(ip: string, now: number): number[] {
+  const entries = AUTH_FAILURES.get(ip);
+  if (!entries) return [];
+  const cutoff = now - AUTH_RATE_LIMIT_WINDOW_MS;
+  const recent = entries.filter((ts) => ts > cutoff);
+  if (recent.length === 0) {
+    AUTH_FAILURES.delete(ip);
+    return [];
+  }
+  if (recent.length !== entries.length) AUTH_FAILURES.set(ip, recent);
+  return recent;
+}
+
+export function checkAuthRateLimit(ip: string, now = Date.now()): { limited: boolean; retryAfterSeconds: number } {
+  const recent = pruneIpFailures(ip, now);
+  if (recent.length < AUTH_RATE_LIMIT_MAX_FAILURES) {
+    return { limited: false, retryAfterSeconds: 0 };
+  }
+  const retryAfterMs = Math.max(1000, recent[0] + AUTH_RATE_LIMIT_WINDOW_MS - now);
+  return { limited: true, retryAfterSeconds: Math.ceil(retryAfterMs / 1000) };
+}
+
+export function recordAuthFailure(ip: string, now = Date.now()): { limited: boolean; retryAfterSeconds: number } {
+  const recent = pruneIpFailures(ip, now);
+  if (!AUTH_FAILURES.has(ip) && AUTH_FAILURES.size >= AUTH_RATE_LIMIT_MAX_IPS) {
+    purgeExpiredAuthFailures(now);
+    while (AUTH_FAILURES.size >= AUTH_RATE_LIMIT_MAX_IPS) {
+      const oldestIp = AUTH_FAILURES.keys().next().value;
+      if (oldestIp === undefined) break;
+      AUTH_FAILURES.delete(oldestIp);
+    }
+  }
+  recent.push(now);
+  AUTH_FAILURES.set(ip, recent);
+  if (recent.length < AUTH_RATE_LIMIT_MAX_FAILURES) {
+    return { limited: false, retryAfterSeconds: 0 };
+  }
+  const retryAfterMs = Math.max(1000, recent[0] + AUTH_RATE_LIMIT_WINDOW_MS - now);
+  return { limited: true, retryAfterSeconds: Math.ceil(retryAfterMs / 1000) };
+}
+
+export function clearAuthFailures(ip?: string): void {
+  if (ip === undefined) {
+    AUTH_FAILURES.clear();
+    return;
+  }
+  AUTH_FAILURES.delete(ip);
+}
+
+function purgeExpiredAuthFailures(now = Date.now()): void {
+  for (const ip of AUTH_FAILURES.keys()) {
+    pruneIpFailures(ip, now);
+  }
 }
 
 export function isAuthEnabled(): boolean {
@@ -57,6 +122,14 @@ export function verifyCredentials(username: string, password: string): boolean {
 }
 
 export function createSession(username: string): Session {
+  if (SESSIONS.size >= MAX_SESSIONS) {
+    purgeExpired();
+    while (SESSIONS.size >= MAX_SESSIONS) {
+      const oldest = SESSIONS.keys().next().value;
+      if (oldest === undefined) break;
+      SESSIONS.delete(oldest);
+    }
+  }
   const token = crypto.randomBytes(32).toString('hex');
   const now = Date.now();
   const sess: Session = {
@@ -85,11 +158,35 @@ export function destroySession(token: string | null | undefined): void {
   SESSIONS.delete(token);
 }
 
+export function revokeOtherSessions(keepToken?: string | null): number {
+  let removed = 0;
+  for (const token of SESSIONS.keys()) {
+    if (token !== keepToken) {
+      SESSIONS.delete(token);
+      removed++;
+    }
+  }
+  return removed;
+}
+
+export function clearAllSessions(): void {
+  SESSIONS.clear();
+}
+
+export function getActiveSessionCount(): number {
+  return SESSIONS.size;
+}
+
+export function getMaxSessions(): number {
+  return MAX_SESSIONS;
+}
+
 export function purgeExpired(): void {
   const now = Date.now();
   for (const [k, v] of SESSIONS) {
     if (now > v.expiresAt) SESSIONS.delete(k);
   }
+  purgeExpiredAuthFailures(now);
 }
 
 export function getSessionTtlMs(): number {
@@ -117,7 +214,9 @@ export function getCookie(req: { headers: { cookie?: string } }, name: string): 
     if (v.startsWith('"') && v.endsWith('"')) v = v.slice(1, -1);
     try {
       v = decodeURIComponent(v);
-    } catch { /* keep raw */ }
+    } catch {
+      /* keep raw */
+    }
     return v;
   }
   return null;
@@ -140,13 +239,7 @@ export function buildSessionCookie(token: string, secure: boolean): string {
 }
 
 export function buildClearSessionCookie(secure: boolean): string {
-  const parts = [
-    'ag_session=',
-    'Path=/',
-    'HttpOnly',
-    'SameSite=Lax',
-    'Max-Age=0',
-  ];
+  const parts = ['ag_session=', 'Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=0'];
   if (secure) parts.push('Secure');
   return parts.join('; ');
 }

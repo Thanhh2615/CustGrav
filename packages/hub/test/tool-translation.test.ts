@@ -266,23 +266,23 @@ test('T2: normalizeToolCalls handles empty array', () => {
 
 // ─── Schedule tool tests ────────────────────────────────────────────────
 
-test('T2: schedule accepts DurationSeconds as string (Go backend expects string)', () => {
+test('T2: schedule coerces DurationSeconds string to integer', () => {
   const result = normalizeToolCall('schedule', {
     prompt: 'Run this later',
     DurationSeconds: '60',
   });
   assert.equal(result.name, 'schedule');
   assert.equal(result.args.Prompt, 'Run this later');
-  assert.equal(result.args.DurationSeconds, '60', 'should keep string as string');
+  assert.equal(result.args.DurationSeconds, 60, 'should coerce numeric string to integer');
 });
 
-test('T2: schedule coerces DurationSeconds number to string', () => {
+test('T2: schedule keeps DurationSeconds integer as number', () => {
   const result = normalizeToolCall('schedule', {
     prompt: 'Run this later',
     DurationSeconds: 60,
   });
   assert.equal(result.name, 'schedule');
-  assert.equal(result.args.DurationSeconds, '60', 'should coerce number 60 to string "60"');
+  assert.equal(result.args.DurationSeconds, 60, 'should preserve integer 60');
 });
 
 test('T2: schedule accepts CronExpression', () => {
@@ -299,7 +299,7 @@ test('T2: schedule resolves alias duration_seconds', () => {
     Prompt: 'Remind me',
     duration_seconds: '120',
   });
-  assert.equal(result.args.DurationSeconds, '120', 'should resolve duration_seconds → DurationSeconds');
+  assert.equal(result.args.DurationSeconds, 120, 'should resolve duration_seconds → DurationSeconds integer');
 });
 
 // ─── ask_question tool tests ────────────────────────────────────────────
@@ -310,7 +310,9 @@ test('T2: ask_question passes questions array (Go backend expects array)', () =>
   });
   assert.equal(result.name, 'ask_question');
   assert.ok(Array.isArray(result.args.questions), 'questions should be an array');
-  assert.equal(result.args.questions[0].text, 'Which port?');
+  assert.equal((result.args.questions as any[])[0].question, 'Which port?');
+  assert.equal((result.args.questions as any[])[0].text, undefined);
+  assert.deepEqual((result.args.questions as any[])[0].options, ['3000', '4000', '8080']);
 });
 
 test('T2: ask_question resolves alias question (singular) to questions', () => {
@@ -555,12 +557,12 @@ test('T3: coerceValue parses JSON array string', () => {
 });
 
 test('T3: coerceValue converts number to string for string type', () => {
-  const result = normalizeToolCall('schedule', {
-    Prompt: 'check',
-    DurationSeconds: 60,
+  const result = normalizeToolCall('manage_task', {
+    Action: 'status',
+    TaskId: 60,
   });
-  assert.equal(typeof result.args.DurationSeconds, 'string', 'should convert to string');
-  assert.equal(result.args.DurationSeconds, '60');
+  assert.equal(typeof result.args.TaskId, 'string', 'should convert to string');
+  assert.equal(result.args.TaskId, '60');
 });
 
 test('T3: coerceValue converts number to string for string type (Description)', () => {

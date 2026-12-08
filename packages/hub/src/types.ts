@@ -22,8 +22,10 @@ export interface FunctionCall {
 }
 
 export interface FunctionResponse {
+  id?: string;
   name: string;
   response: Buffer | string;
+  parts?: Part[];
 }
 
 export interface Tool {
@@ -37,9 +39,22 @@ export interface FunctionDeclaration {
   parametersJsonSchema?: Record<string, unknown> | null;
 }
 
+export interface FunctionCallingConfig {
+  mode?: string;
+  allowedFunctionNames?: string[];
+}
+
+export interface ToolConfig {
+  functionCallingConfig?: FunctionCallingConfig;
+  function_calling_config?: {
+    mode?: string;
+    allowed_function_names?: string[];
+  };
+}
+
 export interface Schema {
   [key: string]: unknown;
-  type?: string | string[];
+  type?: string | number | Array<string | number>;
   description?: string;
   properties?: Record<string, Schema | boolean>;
   required?: string[];

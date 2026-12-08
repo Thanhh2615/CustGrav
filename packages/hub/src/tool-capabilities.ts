@@ -14,8 +14,10 @@ import type { CoreTool } from './mapper.js';
 
 // ─── Types ─────────────────────────────────────────────────────────────
 
+export type ToolParamType = 'string' | 'number' | 'boolean' | 'integer' | 'object' | 'array' | 'null';
+
 export interface ToolParamDef {
-  type: 'string' | 'number' | 'boolean' | 'integer' | 'object' | 'array';
+  type?: ToolParamType | ToolParamType[];
   required: boolean;
   description?: string;
   default?: unknown;
@@ -299,8 +301,20 @@ const WELL_KNOWN_TOOLS: ToolSchema[] = [
       ConversationIds: {
         type: 'array',
         required: false,
-        description: 'REQUIRED for kill action. Array of conversation ID strings to kill (e.g. ["conv-id-1", "conv-id-2"]). Get these from manage_subagents(Action="list") first.',
-        aliases: ['conversation_ids', 'conversationIds', 'ids', 'subagent_ids', 'subagent_id', 'id', 'conv_ids', 'convId', 'conversationID', 'conversation_id'],
+        description:
+          'REQUIRED for kill action. Array of conversation ID strings to kill (e.g. ["conv-id-1", "conv-id-2"]). Get these from manage_subagents(Action="list") first.',
+        aliases: [
+          'conversation_ids',
+          'conversationIds',
+          'ids',
+          'subagent_ids',
+          'subagent_id',
+          'id',
+          'conv_ids',
+          'convId',
+          'conversationID',
+          'conversation_id',
+        ],
       },
     },
   },
@@ -428,13 +442,21 @@ const WELL_KNOWN_TOOLS: ToolSchema[] = [
   },
   {
     name: 'ask_question',
-    aliases: ['askQuestion', 'ask-question', 'question', 'prompt_user'],
+    aliases: [
+      'askQuestion',
+      'ask-question',
+      'question',
+      'prompt_user',
+      'AskUserQuestion',
+      'ask_user_question',
+      'request_user_input',
+    ],
     description: 'Ask the user a question with multiple choice options',
     params: {
       questions: {
         type: 'array',
         required: true,
-        description: 'Array of question objects, each with text and optional options',
+        description: 'Array of question objects, each with question, options, and optional is_multi_select',
         aliases: ['question', 'q', 'items', 'entries'],
       },
     },
@@ -478,7 +500,7 @@ const WELL_KNOWN_TOOLS: ToolSchema[] = [
         aliases: ['prompt', 'task', 'message', 'msg'],
       },
       DurationSeconds: {
-        type: 'string',
+        type: 'integer',
         required: false,
         description: 'Delay in seconds for one-shot scheduling',
         aliases: ['duration_seconds', 'duration', 'delay', 'seconds', 'timeout'],
@@ -511,7 +533,8 @@ const WELL_KNOWN_TOOLS: ToolSchema[] = [
       ReplacementChunks: {
         type: 'array',
         required: true,
-        description: 'Array of edit chunks, each with StartLine, EndLine, TargetContent, ReplacementContent, AllowMultiple',
+        description:
+          'Array of edit chunks, each with StartLine, EndLine, TargetContent, ReplacementContent, AllowMultiple',
         aliases: ['chunks', 'edits', 'replacements'],
       },
     },
@@ -624,7 +647,7 @@ export class ToolCapabilityRegistry {
     for (const [alias, canonical] of this.aliasMap) {
       if (alias.length < 4) continue; // Too short — skip to avoid noise
       // Check if the alias appears as a complete segment
-      if (segments.some(s => s === alias)) return canonical;
+      if (segments.some((s) => s === alias)) return canonical;
     }
     // Fallback: check if the entire name is contained in a canonical name or vice versa
     for (const [canonicalName] of this.wellKnown) {
@@ -641,11 +664,34 @@ export class ToolCapabilityRegistry {
 
   /**
    * Get the schema for a tool by its canonical name.
-   * Dynamic tools (MCP tools, per-request tools) are checked FIRST
-   * so they take priority over well-known tools with the same name.
+   * For well-known built-in tools also declared per-request, keep the live
+   * parameter declarations while preserving well-known alias/default metadata.
    */
   getSchema(name: string): ToolSchema | undefined {
-    return this.dynamicTools.get(name) || this.wellKnown.get(name);
+    const dyn = this.dynamicTools.get(name);
+    const wk = this.wellKnown.get(name);
+    if (!dyn) return wk;
+    if (!wk) return dyn;
+    const dynKeys = Object.keys(dyn.params);
+    if (dynKeys.length === 0) return { ...wk, description: dyn.description || wk.description };
+    const mergedParams: Record<string, ToolParamDef> = {};
+    for (const [key, dynDef] of Object.entries(dyn.params)) {
+      const wkDef = wk.params[key];
+      mergedParams[key] = wkDef
+        ? {
+            ...dynDef,
+            description: dynDef.description || wkDef.description,
+            default: dynDef.default !== undefined ? dynDef.default : wkDef.default,
+            aliases: wkDef.aliases ? [...wkDef.aliases] : dynDef.aliases,
+          }
+        : dynDef;
+    }
+    return {
+      name: wk.name,
+      description: dyn.description || wk.description,
+      aliases: wk.aliases ? [...wk.aliases] : undefined,
+      params: mergedParams,
+    };
   }
 
   /**
@@ -670,13 +716,11 @@ export class ToolCapabilityRegistry {
 
     const params = tool.parameters as Record<string, any> | undefined;
     if (params?.properties) {
-      const requiredSet = new Set<string>(
-        Array.isArray(params.required) ? params.required : [],
-      );
+      const requiredSet = new Set<string>(Array.isArray(params.required) ? params.required : []);
       for (const [key, prop] of Object.entries(params.properties)) {
         const propObj = prop as Record<string, any>;
         schema.params[key] = {
-          type: propObj.type || 'string',
+          type: propObj.type,
           required: requiredSet.has(key),
           description: propObj.description,
           default: propObj.default,
@@ -695,12 +739,17 @@ export class ToolCapabilityRegistry {
   }
 
   /**
-   * Check if a tool name corresponds to a dynamic (per-request, e.g. MCP) tool.
-   * Used by the normalizer to decide whether to apply fuzzy param matching.
+   * Check if a tool name corresponds to a dynamic-only (per-request, e.g. MCP) tool.
+   * Well-known built-in tools return false even when declared in the request so
+   * they retain alias normalization.
    */
   isDynamicTool(name: string): boolean {
+    const lower = name.toLowerCase().trim();
+    for (const [wkName] of this.wellKnown) {
+      if (wkName.toLowerCase() === lower) return false;
+    }
     for (const [dynName] of this.dynamicTools) {
-      if (dynName.toLowerCase() === name.toLowerCase().trim()) return true;
+      if (dynName.toLowerCase() === lower) return true;
     }
     return false;
   }

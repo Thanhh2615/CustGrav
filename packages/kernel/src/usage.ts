@@ -58,9 +58,7 @@ export function extractOpenAIUsageMetadata(usage: unknown): GeminiUsageMetadata 
     safeTokenCount(promptDetails?.cached_tokens) ??
     safeTokenCount(usage.prompt_cache_hit_tokens) ??
     safeTokenCount(usage.cached_tokens);
-  const reasoning =
-    safeTokenCount(completionDetails?.reasoning_tokens) ??
-    safeTokenCount(usage.reasoning_tokens);
+  const reasoning = safeTokenCount(completionDetails?.reasoning_tokens) ?? safeTokenCount(usage.reasoning_tokens);
   if (
     prompt === undefined &&
     rawCompletion === undefined &&

@@ -1,16 +1,16 @@
 // ---- Config ----
 const PROVIDER_VISUALS = {
-  openrouter: { label: 'OpenRouter', color: '#84e', desc: 'Broad model selection', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/openrouter.svg', logoMask: true },
-  nvidia:     { label: 'NVIDIA',     color: '#4b8', desc: 'NVIDIA NIM API', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/nvidia.svg', logoMask: true },
-  openai:     { label: 'OpenAI',     color: '#090', desc: 'Direct OpenAI API', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/openai.svg', logoMask: true },
+  openrouter: { label: 'OpenRouter', color: '#84e', desc: 'Broad model selection', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/openrouter.svg', logoMask: true },
+  nvidia:     { label: 'NVIDIA',     color: '#4b8', desc: 'NVIDIA NIM API', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/nvidia.svg', logoMask: true },
+  openai:     { label: 'OpenAI',     color: '#090', desc: 'Direct OpenAI API', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/openai.svg', logoMask: true },
   groq:       { label: 'Groq',       color: '#e80', desc: 'Groq LPU inference', logo: 'https://www.groq.com/favicon.svg' },
-  anthropic:  { label: 'Anthropic',  color: '#e48', desc: 'Claude models API', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/anthropic.svg', logoMask: true },
-  google:     { label: 'Google',     color: '#48e', desc: 'Gemini models API', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/googlegemini.svg', logoMask: true },
+  anthropic:  { label: 'Anthropic',  color: '#e48', desc: 'Claude models API', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/anthropic.svg', logoMask: true },
+  google:     { label: 'Google',     color: '#48e', desc: 'Gemini models API', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/googlegemini.svg', logoMask: true },
   zen:        { label: 'Zen',        color: '#0af', desc: 'OpenCode Zen gateway', logo: 'https://opencode.ai/favicon.ico' },
   'opencode-go': { label: 'OpenCode Go', color: '#0c8', desc: 'OpenCode Go ($10/mo)', logo: 'https://opencode.ai/favicon.ico' },
-  ollama:     { label: 'Ollama',     color: '#888', desc: 'Local: localhost:11434', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/ollama.svg', logoMask: true },
-  vllm:       { label: 'vLLM',       color: '#888', desc: 'Local: localhost:8000', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/vllm.svg', logoMask: true },
-  lmstudio:   { label: 'LM Studio',  color: '#888', desc: 'Local: localhost:1234', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/lmstudio.svg', logoMask: true },
+  ollama:     { label: 'Ollama',     color: '#888', desc: 'Local: localhost:11434', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/ollama.svg', logoMask: true },
+  vllm:       { label: 'vLLM',       color: '#888', desc: 'Local: localhost:8000', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/vllm.svg', logoMask: true },
+  lmstudio:   { label: 'LM Studio',  color: '#888', desc: 'Local: localhost:1234', logo: 'https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/lmstudio.svg', logoMask: true },
 };
 
 const PROVIDER_META = Object.create(null);
@@ -139,11 +139,13 @@ function providerSettingsSaved(updates) {
 
 function logoHtml(meta, size) {
   if (!meta || !meta.logo) return '';
-  const s = size || 16;
+  const s = Number(size) || 16;
+  const safeLogo = esc(meta.logo);
+  const safeColor = esc(meta.color || '#888');
   if (meta.logoMask) {
-    return '<span style="display:inline-block;width:'+s+'px;height:'+s+'px;mask-image:url('+meta.logo+');-webkit-mask-image:url('+meta.logo+');mask-size:contain;-webkit-mask-size:contain;background:'+meta.color+';flex-shrink:0;vertical-align:middle"></span>';
+    return '<span style="display:inline-block;width:'+s+'px;height:'+s+'px;mask-image:url('+safeLogo+');-webkit-mask-image:url('+safeLogo+');mask-size:contain;-webkit-mask-size:contain;background:'+safeColor+';flex-shrink:0;vertical-align:middle"></span>';
   }
-  return '<img src="'+meta.logo+'" style="width:'+s+'px;height:'+s+'px;border-radius:2px;flex-shrink:0;vertical-align:middle" onerror="this.style.display=\'none\'">';
+  return '<img src="'+safeLogo+'" referrerpolicy="no-referrer" style="width:'+s+'px;height:'+s+'px;border-radius:2px;flex-shrink:0;vertical-align:middle" onerror="this.style.display=\'none\'">';
 }
 
 function renderProviderPriority(priority, providers) {
@@ -155,7 +157,7 @@ function renderProviderPriority(priority, providers) {
     const keyStatus = hasKey(id) ? '✓' : '○';
     return '<div class="prio-item" data-provider="'+esc(id)+'" draggable="true" style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--surface2);border-radius:6px;cursor:grab;font-size:13px">' +
       '<span style="color:var(--text3);font-size:11px;width:16px">'+(i+1)+'</span>' +
-      (meta.logo?logoHtml(meta,16):'<span style="width:8px;height:8px;border-radius:50%;background:'+meta.color+';flex-shrink:0"></span>') +
+      (meta.logo?logoHtml(meta,16):'<span style="width:8px;height:8px;border-radius:50%;background:'+esc(meta.color||'#888')+';flex-shrink:0"></span>') +
       '<span style="flex:1;color:var(--text1);font-weight:500">'+esc(meta.label)+'</span>' +
       '<span style="color:'+(hasKey(id)?'var(--green)':'var(--text3)')+';font-size:11px">'+keyStatus+'</span>' +
       '<span style="color:var(--text3);font-size:11px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(meta.desc)+'</span>' +
@@ -205,7 +207,7 @@ function showAddProviderModal(currentPriority, currentProviders) {
   picker.innerHTML = ids.map(id => {
     const meta = PROVIDER_META[id];
     return '<button class="btn btn-sm" data-provider="'+esc(id)+'" style="display:flex;align-items:center;gap:4px;font-size:12px">' +
-      (meta.logo?logoHtml(meta,14):'<span style="width:6px;height:6px;border-radius:50%;background:'+meta.color+'"></span>')+' '+esc(meta.label) +
+      (meta.logo?logoHtml(meta,14):'<span style="width:6px;height:6px;border-radius:50%;background:'+esc(meta.color||'#888')+'"></span>')+' '+esc(meta.label) +
     '</button>';
   }).join('');
   picker.querySelectorAll('button').forEach(btn => {

@@ -7,6 +7,7 @@ import { createModelActions } from '../src/catalog/model-actions';
 import { allocateModelIdentities, EXTENDED_NATIVE_MODEL_CAPACITY, NATIVE_MODEL_CAPACITY } from '../src/catalog/model-identity';
 import type { ModelEntry } from '../src/vault/model-store';
 import { fallbackModelDisplayName } from '../src/engine/model-catalog';
+import { setOrchestratorRolesDiagnostics } from '../src/engine/diagnostics';
 
 const directories: string[] = [];
 const codec = {
@@ -218,5 +219,66 @@ describe('duplicate names and blank labels', () => {
       'ext-model',
     );
     expect(fallbackModelDisplayName({ name: 'models/short-id' })).toBe('short-id');
+  });
+
+  it('attaches transient effectiveReasoningEfforts without persisting it and exposes storage:refresh-model-metadata', async () => {
+    const f = fixture();
+    await f.actions['storage:save-custom-model']({
+      ...example,
+      name: 'models/adaptive-claude',
+      provider: 'anthropic',
+      apiFormat: 'anthropic',
+      apiUrl: 'https://api.anthropic.com/v1/messages',
+      externalModelName: 'claude-sonnet-4-6',
+    });
+    const [returned] = f.list();
+    expect(returned.effectiveReasoningEfforts).toEqual(['none', 'low', 'medium', 'high', 'max']);
+
+    await f.actions['storage:save-custom-model'](returned);
+    await f.actions['storage:import-custom-models']({
+      models: [{ ...example, name: 'models/forged-efforts', effectiveReasoningEfforts: ['max', 'ultra'] }],
+    });
+    for (const stored of f.manager.store.read()) {
+      expect(stored).not.toHaveProperty('effectiveReasoningEfforts');
+    }
+
+    await expect(
+      (f.actions['storage:refresh-model-metadata'] as (name: string) => Promise<unknown>)('models/missing-model'),
+    ).rejects.toThrow(/no longer exists|not found/i);
+  });
+
+  it('includes runtime Mendel and orchestrator role counts in storage:get-diagnostics', async () => {
+    const f = fixture();
+    await f.actions['storage:save-custom-model']({ ...example, nativeRoles: ['orchestrator', 'executor'] });
+    setOrchestratorRolesDiagnostics({
+      aicodeMendelActive: true,
+      aicodeFetchConfigSeen: true,
+      seedDrift: true,
+      counters: { cloudCodeMerged: 1, aicodeMerged: 2, synthesized: 1, seedDrift: 1, parseWarnings: 0, unchanged: 0 },
+    });
+    const diag = (f.actions['storage:get-diagnostics'] as () => Record<string, unknown>)();
+    expect(diag.orchestratorRoles).toMatchObject({
+      aicodeMendelActive: true,
+      aicodeFetchConfigSeen: true,
+      seedDrift: true,
+      orchestratorCount: 5,
+      executorCount: 3,
+      counters: { cloudCodeMerged: 1, aicodeMerged: 2, synthesized: 1, seedDrift: 1, parseWarnings: 0, unchanged: 0 },
+    });
+
+    await (f.actions['storage:save-orchestrator-roles-config'] as (cfg: unknown) => Promise<unknown>)({
+      schemaVersion: 1,
+      fallbackSynthesis: 'auto',
+      mode: 'replace',
+      customPlacement: 'append',
+      filterByUpstreamCatalog: true,
+      roleIdMode: 'exact',
+    });
+    const replacedDiag = (f.actions['storage:get-diagnostics'] as () => Record<string, unknown>)();
+    expect(replacedDiag.orchestratorRoles).toMatchObject({
+      mode: 'replace',
+      orchestratorCount: 1,
+      executorCount: 1,
+    });
   });
 });

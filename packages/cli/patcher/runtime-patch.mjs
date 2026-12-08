@@ -294,6 +294,63 @@ function validateSharedLsArgs(readVendorFile, serverTree, spread) {
     unsupported(defaultsFile, 'inference endpoint in baseLsArgs is not a recognized layout');
 }
 
+function isEnvVariableBinding(node) {
+  if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === 'env') {
+    return true;
+  }
+  if (!ts.isBindingElement(node) || !ts.isIdentifier(node.name) || node.name.text !== 'env') {
+    return false;
+  }
+  let current = node.parent;
+  while (
+    current &&
+    (ts.isObjectBindingPattern(current) || ts.isArrayBindingPattern(current) || ts.isBindingElement(current))
+  ) {
+    current = current.parent;
+  }
+  return Boolean(current && ts.isVariableDeclaration(current));
+}
+
+function planLanguageServerEnvEdit(file, fn, executor) {
+  const hasAicodeRef = matching(
+    fn.body,
+    (node) =>
+      resolveStaticString(node) === 'AICODE_ENDPOINT_URL' ||
+      (ts.isIdentifier(node) && node.text === 'AICODE_ENDPOINT_URL'),
+  ).length;
+  if (hasAicodeRef) {
+    unsupported(file, 'AICODE_ENDPOINT_URL is already referenced in startLanguageServer');
+  }
+  const envDecls = matching(fn.body, isEnvVariableBinding);
+  if (envDecls.length === 0) return null;
+  if (envDecls.length > 1) {
+    unsupported(file, `expected at most one language-server env declaration, found ${envDecls.length}`);
+  }
+  const envDecl = envDecls[0];
+  if (
+    !ts.isVariableDeclaration(envDecl) ||
+    !envDecl.initializer ||
+    !ts.isObjectLiteralExpression(envDecl.initializer) ||
+    !ts.isVariableDeclarationList(envDecl.parent) ||
+    (envDecl.parent.flags & ts.NodeFlags.Const) === 0 ||
+    envDecl.parent.declarations.length !== 1 ||
+    !ts.isVariableStatement(envDecl.parent.parent) ||
+    envDecl.parent.parent.parent !== executor.body
+  ) {
+    unsupported(
+      file,
+      'language-server env must be a standalone const object literal declared directly in the returned startup Promise',
+    );
+  }
+  return {
+    start: envDecl.parent.parent.end,
+    text:
+      `\n        if (${LOCAL_URL} && (!Object.hasOwn(env, 'AICODE_ENDPOINT_URL') || typeof env['AICODE_ENDPOINT_URL'] !== 'string' || !env['AICODE_ENDPOINT_URL'].trim())) {\n` +
+      `            env['AICODE_ENDPOINT_URL'] = ${LOCAL_URL}.replace('://localhost:', '://127.0.0.1:');\n` +
+      `        }`,
+  };
+}
+
 function patchLanguageServer(bytes, readVendorFile) {
   const file = 'dist/languageServer.js';
   const { source, tree } = parse(file, bytes);
@@ -399,6 +456,8 @@ function patchLanguageServer(bytes, readVendorFile) {
         : `\n        if (${LOCAL_URL}) args.push('--inference_api_server_url', ${LOCAL_URL});`,
     });
   }
+  const envEdit = planLanguageServerEnvEdit(file, fn, executor);
+  if (envEdit) edits.push(envEdit);
   if (!fn.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword)) {
     edits.push({ start: fn.getStart(tree), text: 'async ' });
   }

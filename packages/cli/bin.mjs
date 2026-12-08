@@ -5,13 +5,32 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const CLI_DIR = path.dirname(fileURLToPath(import.meta.url));
-const PKG = JSON.parse(fs.readFileSync(path.join(CLI_DIR, 'package.json'), 'utf8'));
+function readCliPackage() {
+  for (const candidate of [path.join(CLI_DIR, 'package.json'), path.resolve(CLI_DIR, '..', '..', 'package.json')]) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+      if (parsed && typeof parsed.version === 'string') return parsed;
+    } catch {
+      // Installed npm packages may omit the workspace package.json under packages/cli/.
+    }
+  }
+  return { version: '2.0.0' };
+}
+const PKG = readCliPackage();
 
 export const HELP_TEXT = [
   `custgrav ${PKG.version} — CustGrav multi-provider proxy, routing hub, and host manager`,
   '',
   'Usage:',
+  '  custgrav                   Open interactive menu in a terminal (or show help non-interactively)',
+  '  custgrav up [args...]      One-command build check, host apply, proxy reload & doctor',
+  '  custgrav menu              Open interactive numbered quick-action menu',
   '  custgrav <command> [args...]',
+  '',
+  'Quick Commands:',
+  '  up [args...]               Auto-detect host, build if needed, apply config, reload proxy & run doctor',
+  '  apply [args...]            Alias for `custgrav up`',
+  '  menu                       Open interactive numbered quick-action menu',
   '',
   'Commands:',
   '  host [args...]             Patch, check, or restore a desktop Antigravity installation',
@@ -19,9 +38,10 @@ export const HELP_TEXT = [
   '  host clone-mac [args...]   Clone and patch a macOS .app bundle without altering the original',
   '  ide <check|apply|restore|status|launch>  Manage IDE host endpoint configuration',
   '  ide mcp [args...]          Register or remove the CustGrav delegation MCP server in the IDE',
-  '  proxy <start|stop|status>  Run or inspect the standalone loopback proxy service',
+  '  zero-patch <detect|status|sync-ide|launch|install|uninstall>  Opt-in zero-patch IDE fallback',
+  '  proxy <start|stop|restart|status>  Run, restart, or inspect the standalone loopback proxy service',
   '  hub [args...]              Run or manage the CustGrav routing hub and web console',
-  '  models [args...]           Inspect or edit configured custom models',
+  '  models [args...]           List, add, or configure Orchestrator/Executor roles and models',
   '  doctor [--json]            Run read-only diagnostics on build, config, and endpoints',
   '  workers-ai [args...]       Configure Cloudflare Workers AI credentials and models',
   '  mcp <telemetry|delegation> Start a stdio MCP server for telemetry or model delegation',
@@ -31,9 +51,12 @@ export const HELP_TEXT = [
   '  -v, --version              Print version number',
 ].join('\n');
 
-export function resolveCommand(argv) {
+export function resolveCommand(argv, options = {}) {
   const [first, second, ...rest] = argv;
-  if (!first || first === '-h' || first === '--help' || first === 'help') {
+  if (!first) {
+    return options.interactive ? { script: 'commands/menu.mjs', args: [] } : { builtin: 'help' };
+  }
+  if (first === '-h' || first === '--help' || first === 'help') {
     return { builtin: 'help' };
   }
   if (first === '-v' || first === '--version') {
@@ -54,7 +77,11 @@ export function resolveCommand(argv) {
     return { error: `Unknown mcp server "${second ?? ''}". Expected "telemetry" or "delegation".` };
   }
   const topLevel = {
+    up: 'commands/up.mjs',
+    apply: 'commands/up.mjs',
+    menu: 'commands/menu.mjs',
     proxy: 'commands/proxy.mjs',
+    'zero-patch': 'commands/zero-patch.mjs',
     hub: 'commands/hub.mjs',
     models: 'commands/models.mjs',
     doctor: 'commands/doctor.mjs',
@@ -67,7 +94,9 @@ export function resolveCommand(argv) {
 }
 
 function main(argv) {
-  const target = resolveCommand(argv);
+  const target = resolveCommand(argv, {
+    interactive: Boolean(process.stdin?.isTTY && process.stdout?.isTTY),
+  });
   if (target.builtin === 'help') {
     console.log(HELP_TEXT);
     return;

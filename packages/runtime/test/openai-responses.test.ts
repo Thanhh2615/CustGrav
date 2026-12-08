@@ -775,20 +775,64 @@ describe('Responses usage telemetry', () => {
 // ─── Request options ─────────────────────────────────────────────────────
 
 describe('applyRequestOptions for Responses', () => {
-  it('sets reasoning include, max_output_tokens, and avoids Chat-only knobs', () => {
+  it('sets reasoning include, summary auto, max_output_tokens, preserves prompt_cache_key when supplied, and drops stream_options', () => {
     const result = applyRequestOptions(
-      { model: 'gpt-5', input: [], stream: false },
+      { model: 'gpt-5', input: [], stream: false, stream_options: { include_usage: true } },
       model('https://api.openai.com/v1/responses', { reasoningEffort: 'high', maxOutputTokens: 512 }),
       'openai-responses',
       true,
+      undefined,
+      { promptCacheKey: 'cache-key-1' },
     );
     expect(result.max_output_tokens).toBe(512);
-    expect(result.reasoning).toEqual({ effort: 'high' });
+    expect(result.reasoning).toEqual({ effort: 'high', summary: 'auto' });
     expect(result.include).toEqual(['reasoning.encrypted_content']);
     expect(result.stream_options).toBeUndefined();
-    expect(result.prompt_cache_key).toBeUndefined();
+    expect(result.prompt_cache_key).toBe('cache-key-1');
     expect(result.temperature).toBeUndefined();
     expect(result.max_tokens).toBeUndefined();
+
+    const withoutCacheOption = applyRequestOptions(
+      { model: 'gpt-5', input: [], stream: false },
+      model('https://api.openai.com/v1/responses', { reasoningEffort: 'high' }),
+      'openai-responses',
+      true,
+    );
+    expect(withoutCacheOption.prompt_cache_key).toBeUndefined();
+    expect(withoutCacheOption.reasoning).toEqual({ effort: 'high', summary: 'auto' });
+  });
+
+  it('respects explicit extraBody.reasoning.summary values, null opt-out, and omits auto summary during compaction', () => {
+    const customSummary = applyRequestOptions(
+      { model: 'gpt-5', input: [], stream: true },
+      model('https://api.openai.com/v1/responses', {
+        reasoningEffort: 'high',
+        extraBody: { reasoning: { summary: 'concise' } },
+      }),
+      'openai-responses',
+      true,
+    );
+    expect(customSummary.reasoning).toEqual({ effort: 'high', summary: 'concise' });
+
+    const nullOptOut = applyRequestOptions(
+      { model: 'gpt-5', input: [], stream: true },
+      model('https://api.openai.com/v1/responses', {
+        reasoningEffort: 'high',
+        extraBody: { reasoning: { summary: null } },
+      }),
+      'openai-responses',
+      true,
+    );
+    expect(nullOptOut.reasoning).toEqual({ effort: 'high' });
+
+    const compaction = applyRequestOptions(
+      { model: 'gpt-5', input: [], stream: true },
+      model('https://api.openai.com/v1/responses', { reasoningEffort: 'high' }),
+      'openai-responses',
+      true,
+      'low',
+    );
+    expect(compaction.reasoning).toEqual({ effort: 'low' });
   });
 
   it('keeps temperature when no reasoning effort is active', () => {
@@ -921,7 +965,7 @@ describe('runCustomModelRequest with openai-responses', () => {
     expect(captured.body?.store).toBe(false);
     expect(captured.body?.instructions).toBe('Be terse.');
     expect(captured.body?.stream_options).toBeUndefined();
-    expect(captured.body?.prompt_cache_key).toBeUndefined();
+    expect(typeof captured.body?.prompt_cache_key).toBe('string');
     const payload = (await response.json()) as {
       candidates?: { content?: { parts?: { text?: string }[] } }[];
     };
@@ -1684,5 +1728,391 @@ describe('runCustomModelRequest with openai-responses', () => {
       },
       { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Follow up' }] },
     ]);
+  });
+
+  it('derives prompt_cache_key on /responses, preserves extraBody override, and caches 400/422 opt-out only after 2xx', async () => {
+    const seen: Record<string, unknown>[] = [];
+    let mode: 'reject-first' | 'accept-all' | 'always-400' = 'reject-first';
+    const upstream = await serve((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+        seen.push(body);
+        if (
+          (mode === 'reject-first' || mode === 'always-400') &&
+          Object.prototype.hasOwnProperty.call(body, 'prompt_cache_key')
+        ) {
+          res.writeHead(mode === 'always-400' ? 400 : 422, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'Unknown parameter: prompt_cache_key' } }));
+          return;
+        }
+        if (mode === 'always-400') {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'Different validation error' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 'completed',
+            model: 'gpt-5',
+            output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }],
+            usage: { input_tokens: 2, output_tokens: 1, total_tokens: 3 },
+          }),
+        );
+      });
+    });
+
+    const configured = model(`${upstream}/v1/responses`, { externalModelName: 'gpt-5-cache' });
+    const send = (customModel: CustomModel, body: Record<string, unknown>) =>
+      serve((_req, res) => void runCustomModelRequest(res, customModel, body, false, [customModel], false));
+
+    // Unverified 400 -> 400 does NOT poison promptCacheKeyOptOut
+    mode = 'always-400';
+    const failUrl = await send(configured, {
+      labels: { cascade_id: 'conv-cache-1' },
+      contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+    });
+    expect((await fetch(failUrl)).status).toBe(400);
+    expect(seen).toHaveLength(2);
+    expect(typeof seen[0].prompt_cache_key).toBe('string');
+    expect(seen[1].prompt_cache_key).toBeUndefined();
+
+    // Subsequent call still sends prompt_cache_key (not poisoned), retries once on 422, then caches opt-out after 200.
+    mode = 'reject-first';
+    const okUrl = await send(configured, {
+      labels: { cascade_id: 'conv-cache-1' },
+      contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+    });
+    expect((await fetch(okUrl)).status).toBe(200);
+    expect(seen).toHaveLength(4);
+    expect(typeof seen[2].prompt_cache_key).toBe('string');
+    expect(seen[3].prompt_cache_key).toBeUndefined();
+    expect(seen[2].stream_options).toBeUndefined();
+
+    mode = 'accept-all';
+    const cachedUrl = await send(configured, {
+      labels: { cascade_id: 'conv-cache-2' },
+      contents: [{ role: 'user', parts: [{ text: 'next' }] }],
+    });
+    expect((await fetch(cachedUrl)).status).toBe(200);
+    expect(seen).toHaveLength(5);
+    expect(seen[4].prompt_cache_key).toBeUndefined();
+
+    const overridden = model(`${upstream}/v1/responses`, {
+      externalModelName: 'gpt-5-cache-override',
+      extraBody: { prompt_cache_key: 'explicit-key' },
+    });
+    const overrideUrl = await send(overridden, {
+      labels: { cascade_id: 'conv-cache-3' },
+      contents: [{ role: 'user', parts: [{ text: 'override' }] }],
+    });
+    expect((await fetch(overrideUrl)).status).toBe(200);
+    expect(seen[5].prompt_cache_key).toBe('explicit-key');
+  });
+
+  it('sends reasoning.summary auto on /responses and retries without summary on org verification / 400 / 403 / 422', async () => {
+    const seen: Record<string, unknown>[] = [];
+    let rejectMode: 'org-400' | 'forbidden-403' | 'unknown-422' | 'always-400' | 'accept' = 'org-400';
+    const upstream = await serve((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+        seen.push(body);
+        const reasoning = body.reasoning as { summary?: unknown } | undefined;
+        if (rejectMode === 'always-400') {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              error: {
+                message: reasoning?.summary
+                  ? 'Your organization must be verified to generate reasoning summaries.'
+                  : 'Another 400 error',
+              },
+            }),
+          );
+          return;
+        }
+        if (reasoning?.summary === 'auto' && rejectMode !== 'accept') {
+          const status = rejectMode === 'forbidden-403' ? 403 : rejectMode === 'unknown-422' ? 422 : 400;
+          const message =
+            rejectMode === 'unknown-422'
+              ? "Unknown parameter: 'reasoning.summary'."
+              : 'Your organization must be verified to use reasoning summaries.';
+          res.writeHead(status, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 'completed',
+            model: 'gpt-5',
+            output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }],
+            usage: { input_tokens: 2, output_tokens: 1, total_tokens: 3 },
+          }),
+        );
+      });
+    });
+
+    const configured = model(`${upstream}/v1/responses`, {
+      externalModelName: 'gpt-5-summary',
+      reasoningEffort: 'high',
+    });
+    const call = (m: CustomModel, body: Record<string, unknown>, kind: 'request' | 'generation-test' = 'request') =>
+      serve((_req, res) => void runCustomModelRequest(res, m, body, false, [m], false, kind)).then((url) =>
+        fetch(url),
+      );
+
+    // 400 -> 400 must NOT poison reasoningSummaryOptOut
+    rejectMode = 'always-400';
+    expect((await call(configured, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] })).status).toBe(400);
+    expect(seen).toHaveLength(2);
+    expect((seen[0].reasoning as Record<string, unknown>).summary).toBe('auto');
+    expect((seen[1].reasoning as Record<string, unknown>).summary).toBeUndefined();
+    expect(typeof seen[1].prompt_cache_key).toBe('string');
+
+    // 403 org verification failure retries without summary (keeping prompt_cache_key!) and caches opt-out after 200
+    rejectMode = 'forbidden-403';
+    expect((await call(configured, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] })).status).toBe(200);
+    expect(seen).toHaveLength(4);
+    expect((seen[2].reasoning as Record<string, unknown>).summary).toBe('auto');
+    expect((seen[3].reasoning as Record<string, unknown>).summary).toBeUndefined();
+    expect(seen[3].prompt_cache_key).toBe(seen[2].prompt_cache_key);
+
+    // Cached opt-out skips summary on next request cleanly
+    rejectMode = 'accept';
+    expect((await call(configured, { contents: [{ role: 'user', parts: [{ text: 'next' }] }] })).status).toBe(200);
+    expect(seen).toHaveLength(5);
+    expect((seen[4].reasoning as Record<string, unknown>).summary).toBeUndefined();
+
+    // Separate model still tests 422 unknown reasoning.summary opt-out and omits summary on probes
+    const freshModel = model(`${upstream}/v1/responses`, {
+      externalModelName: 'gpt-5-summary-422',
+      reasoningEffort: 'medium',
+    });
+    expect(
+      (await call(freshModel, { contents: [{ role: 'user', parts: [{ text: 'probe' }] }] }, 'generation-test')).status,
+    ).toBe(200);
+    expect((seen[5].reasoning as Record<string, unknown>).summary).toBeUndefined();
+
+    rejectMode = 'unknown-422';
+    expect((await call(freshModel, { contents: [{ role: 'user', parts: [{ text: 'real' }] }] })).status).toBe(200);
+    expect(seen).toHaveLength(8);
+    expect((seen[6].reasoning as Record<string, unknown>).summary).toBe('auto');
+    expect((seen[7].reasoning as Record<string, unknown>).summary).toBeUndefined();
+  });
+
+  it('scopes compat opt-out caches by credential and apiFormat, ignores unrelated org errors, and never marks on failed HTTP 200 SSE', async () => {
+    const seen: { auth?: string; body: Record<string, unknown> }[] = [];
+    let mode:
+      | 'unverified-summary-for-key-a'
+      | 'unrelated-org-error'
+      | 'unknown-max-output'
+      | 'sse-failed-after-retry'
+      | 'sse-midstream-failed'
+      | 'reject-cache-chat'
+      | 'accept' = 'unverified-summary-for-key-a';
+
+    const upstream = await serve((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+        const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
+        seen.push({ auth, body });
+        const reasoning = body.reasoning as { summary?: unknown } | undefined;
+
+        if (mode === 'unverified-summary-for-key-a' && auth === 'Bearer key-a' && reasoning?.summary === 'auto') {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'Organization must be verified to generate reasoning summaries.' } }));
+          return;
+        }
+        if (mode === 'unrelated-org-error') {
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'Your organization must be verified to stream this model.' } }));
+          return;
+        }
+        if (mode === 'unknown-max-output') {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: "Unknown parameter: 'max_output_tokens'" } }));
+          return;
+        }
+        if (mode === 'sse-failed-after-retry' || mode === 'sse-midstream-failed') {
+          if (reasoning?.summary === 'auto') {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: "Unknown parameter: 'reasoning.summary'" } }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          if (mode === 'sse-midstream-failed') {
+            res.write(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: 'partial' })}\n\n`);
+          }
+          res.write(
+            `data: ${JSON.stringify({ type: 'response.failed', response: { status: 'failed', error: { message: 'upstream failed mid-stream' } } })}\n\n`,
+          );
+          res.end();
+          return;
+        }
+        if (mode === 'reject-cache-chat' && Object.prototype.hasOwnProperty.call(body, 'prompt_cache_key')) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: "Unknown parameter: 'prompt_cache_key'" } }));
+          return;
+        }
+
+        if (body.messages) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ id: 'c1', model: 'gpt-5', choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 'completed',
+            model: 'gpt-5',
+            output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }],
+            usage: { input_tokens: 2, output_tokens: 1, total_tokens: 3 },
+          }),
+        );
+      });
+    });
+
+    const call = (m: CustomModel, stream = false) =>
+      serve(
+        (_req, res) =>
+          void runCustomModelRequest(res, m, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }, stream, [m], false),
+      ).then((url) => fetch(url));
+
+    // 1. Key-A opting out of reasoning.summary must NOT disable summary for Key-B on the same URL + model
+    const modelA = model(`${upstream}/v1/shared`, { apiKey: 'key-a', externalModelName: 'gpt-5', reasoningEffort: 'high' });
+    const modelB = model(`${upstream}/v1/shared`, { apiKey: 'key-b', externalModelName: 'gpt-5', reasoningEffort: 'high' });
+    expect((await call(modelA)).status).toBe(200);
+    expect(seen).toHaveLength(2);
+    expect((seen[1].body.reasoning as Record<string, unknown>).summary).toBeUndefined();
+
+    expect((await call(modelB)).status).toBe(200);
+    expect(seen).toHaveLength(3);
+    expect((seen[2].body.reasoning as Record<string, unknown>).summary).toBe('auto');
+
+    // 2. Unrelated org error and unrelated named parameter must NOT strip summary or prompt_cache_key
+    mode = 'unrelated-org-error';
+    const countBeforeUnrelated = seen.length;
+    expect((await call(modelB)).status).toBe(403);
+    expect(seen).toHaveLength(countBeforeUnrelated + 1);
+
+    mode = 'unknown-max-output';
+    const countBeforeMaxOut = seen.length;
+    expect((await call(modelB)).status).toBe(400);
+    expect(seen).toHaveLength(countBeforeMaxOut + 1);
+
+    // 3. HTTP 200 SSE that emits response.failed (pre-output -> 502, or mid-stream after 200 headers) must NOT mark reasoningSummaryOptOut
+    mode = 'sse-failed-after-retry';
+    const countBeforeSseFail = seen.length;
+    expect((await call(modelB, true)).status).toBe(502);
+    expect(seen).toHaveLength(countBeforeSseFail + 2);
+    mode = 'accept';
+    expect((await call(modelB)).status).toBe(200);
+    expect((seen.at(-1)!.body.reasoning as Record<string, unknown>).summary).toBe('auto');
+
+    mode = 'sse-midstream-failed';
+    const countBeforeMidFail = seen.length;
+    expect((await call(modelB, true)).status).toBe(200);
+    expect(seen).toHaveLength(countBeforeMidFail + 2);
+    mode = 'accept';
+    expect((await call(modelB)).status).toBe(200);
+    expect((seen.at(-1)!.body.reasoning as Record<string, unknown>).summary).toBe('auto');
+
+    // 4. prompt_cache_key opt-out on Chat Completions ('openai') must NOT poison 'openai-responses' for same URL/model/key
+    const chatSame = model(`${upstream}/v1/shared`, {
+      provider: 'openai',
+      apiFormat: 'openai',
+      apiKey: 'key-c',
+      externalModelName: 'gpt-5',
+    });
+    const respSame = model(`${upstream}/v1/shared`, {
+      provider: 'openai-responses',
+      apiFormat: 'openai-responses',
+      apiKey: 'key-c',
+      externalModelName: 'gpt-5',
+    });
+    mode = 'reject-cache-chat';
+    expect((await call(chatSame)).status).toBe(200);
+    mode = 'accept';
+    expect((await call(respSame)).status).toBe(200);
+    expect(typeof seen.at(-1)!.body.prompt_cache_key).toBe('string');
+  });
+
+  it('BUG-5a & BUG-6: defers mid-turn developer/system reminders, maps structured output to text.format, and honors nothink prefix', () => {
+    const midTurn = mapGeminiToOpenAIResponses(
+      {
+        contents: [
+          { role: 'user', parts: [{ text: 'run' }] },
+          { role: 'model', parts: [{ functionCall: { id: 'c_1', name: 'read_file', args: { Path: '/a.txt' } } }] },
+          { role: 'developer', parts: [{ text: 'System reminder mid-turn.' }] },
+          { role: 'user', parts: [{ functionResponse: { id: 'c_1', name: 'read_file', response: { content: 'OK_DATA' } } }] },
+          { role: 'user', parts: [{ text: 'continue' }] },
+        ],
+      },
+      'gpt-5',
+    );
+    const items = midTurn.input as Array<Record<string, unknown>>;
+    expect(JSON.stringify(items)).not.toContain('Tool execution cancelled');
+    expect(items.map((item) => (item.type === 'message' ? `message:${item.role}` : item.type))).toEqual([
+      'message:user',
+      'function_call',
+      'function_call_output',
+      'message:system',
+      'message:user',
+    ]);
+
+    const jsonSchemaPayload = mapGeminiToOpenAIResponses(
+      {
+        contents: [{ role: 'user', parts: [{ text: 'Return JSON' }] }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          responseJsonSchema: { type: 'OBJECT', properties: { ok: { type: 'BOOLEAN' } }, required: ['ok'] },
+        } as never,
+      },
+      'gpt-5',
+    );
+    expect(jsonSchemaPayload.text).toEqual({
+      format: {
+        type: 'json_schema',
+        name: 'response',
+        schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+      },
+    });
+
+    const responseSchemaPayload = mapGeminiToOpenAIResponses(
+      {
+        contents: [{ role: 'user', parts: [{ text: 'Return JSON' }] }],
+        generationConfig: {
+          responseSchema: { type: 'OBJECT', properties: { count: { type: 'INTEGER' } } },
+        } as never,
+      },
+      'gpt-5',
+    );
+    expect((responseSchemaPayload.text as { format: { type: string } }).format.type).toBe('json_schema');
+
+    const jsonObjectPayload = mapGeminiToOpenAIResponses(
+      {
+        contents: [{ role: 'user', parts: [{ text: 'Return JSON' }] }],
+        generationConfig: { responseMimeType: 'application/json' } as never,
+      },
+      'gpt-5',
+    );
+    expect(jsonObjectPayload.text).toEqual({ format: { type: 'json_object' } });
+
+    const noThinkPayload = mapGeminiToOpenAIResponses(
+      {
+        contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+        generationConfig: { temperature: 0.4, topP: 0.9 },
+      },
+      'nothink/custom-thinking-model',
+    );
+    expect(noThinkPayload.temperature).toBe(0.4);
+    expect(noThinkPayload.top_p).toBe(0.9);
   });
 });

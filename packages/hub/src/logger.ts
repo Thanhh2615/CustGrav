@@ -15,9 +15,46 @@ function getCurrentLevel(): number {
 
 const logDir = USER_LOGS_DIR;
 
-const LOG_MAX_SIZE_BYTES = Math.max(0, parseInt(process.env.LOG_MAX_SIZE_MB || '25', 10)) * 1024 * 1024;
-const LOG_MAX_FILES = Math.max(1, parseInt(process.env.LOG_MAX_FILES || '7', 10));
-const LOG_MAX_AGE_DAYS = Math.max(1, parseInt(process.env.LOG_MAX_AGE_DAYS || '14', 10));
+function parseLogInt(raw: string | undefined, fallback: number, min: number): number {
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < min) return fallback;
+  return parsed;
+}
+
+const LOG_MAX_SIZE_BYTES = parseLogInt(process.env.LOG_MAX_SIZE_MB, 25, 0) * 1024 * 1024;
+const LOG_MAX_FILES = parseLogInt(process.env.LOG_MAX_FILES, 7, 1);
+const LOG_MAX_AGE_DAYS = parseLogInt(process.env.LOG_MAX_AGE_DAYS, 14, 1);
+
+const SENSITIVE_META_KEY_RE = /^(?:authorization|api_?key|access_?token|refresh_?token|auth_?token|password|secret)$/i;
+
+export function scrubSecrets(text: string): string {
+  return text
+    .replace(
+      /\bBearer\s+(?!tokens?\b|auth(?:orization|entication)?\b|header\b|required\b|missing\b|invalid\b)(?:[A-Za-z0-9._~+/-]{8,}=*|(?=\S*\d)[A-Za-z0-9._~+/-]{4,}=*)/gi,
+      'Bearer [REDACTED]',
+    )
+    .replace(/\bBasic\s+[A-Za-z0-9+/=]{8,}/gi, 'Basic [REDACTED]')
+    .replace(/\bsk-(?:proj-|ant-|or-v1-)?[A-Za-z0-9_-]{12,}\b/g, '[REDACTED_KEY]')
+    .replace(/\bAIza[A-Za-z0-9_-]{20,}\b/g, '[REDACTED_KEY]')
+    .replace(/\b(?:gsk_|nvapi-|xai-|hf_)[A-Za-z0-9_-]{12,}\b/g, '[REDACTED_KEY]')
+    .replace(/([?&](?:api_?key|key|token|access_token|refresh_token|secret|password)=)[^&#\s"'`]+/gi, '$1[REDACTED]')
+    .replace(/(\b(?:api_?key|apikey|access_token|auth_token|refresh_token|token)=)[^\s&"',;)}\]]+/gi, '$1[REDACTED]');
+}
+
+function scrubMetaValue(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return scrubSecrets(value);
+  if (value === null || typeof value !== 'object' || depth >= 4) return value;
+  if (Array.isArray(value)) return value.map((item) => scrubMetaValue(item, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    out[k] =
+      SENSITIVE_META_KEY_RE.test(k) && typeof v === 'string' && v.length > 0
+        ? '[REDACTED]'
+        : scrubMetaValue(v, depth + 1);
+  }
+  return out;
+}
 
 let logStream: fs.WriteStream | null = null;
 let currentLogFile: string | null = null;
@@ -38,29 +75,42 @@ function pruneOldLogs(): void {
     if (!fs.existsSync(logDir)) return;
     const now = Date.now();
     const maxAgeMs = LOG_MAX_AGE_DAYS * 86400 * 1000;
-    const files = fs.readdirSync(logDir)
-      .filter(f => f.startsWith('proxy_') && f.endsWith('.log'))
-      .map(f => {
+    const files = fs
+      .readdirSync(logDir)
+      .filter((f) => f.startsWith('proxy_') && f.endsWith('.log'))
+      .map((f) => {
         const p = path.join(logDir, f);
-        try { return { p, mtime: fs.statSync(p).mtimeMs, size: fs.statSync(p).size }; } catch { return null; }
+        try {
+          return { p, mtime: fs.statSync(p).mtimeMs, size: fs.statSync(p).size };
+        } catch {
+          return null;
+        }
       })
       .filter((x): x is { p: string; mtime: number; size: number } => x !== null);
 
     for (const f of files) {
       if (now - f.mtime > maxAgeMs) {
-        try { fs.unlinkSync(f.p); } catch { /* ignore */ }
+        try {
+          fs.unlinkSync(f.p);
+        } catch {
+          /* ignore */
+        }
       }
     }
 
-    const remaining = files
-      .filter(f => fs.existsSync(f.p))
-      .sort((a, b) => b.mtime - a.mtime);
+    const remaining = files.filter((f) => fs.existsSync(f.p)).sort((a, b) => b.mtime - a.mtime);
     if (remaining.length > LOG_MAX_FILES) {
       for (const f of remaining.slice(LOG_MAX_FILES)) {
-        try { fs.unlinkSync(f.p); } catch { /* ignore */ }
+        try {
+          fs.unlinkSync(f.p);
+        } catch {
+          /* ignore */
+        }
       }
     }
-  } catch { /* best-effort */ }
+  } catch {
+    /* best-effort */
+  }
 }
 
 function rotateIfNeeded(): void {
@@ -68,13 +118,22 @@ function rotateIfNeeded(): void {
   if (!currentLogFile) return;
   if (currentLogSize < LOG_MAX_SIZE_BYTES) return;
   try {
-    if (logStream) { logStream.end(); logStream = null; }
+    if (logStream) {
+      logStream.end();
+      logStream = null;
+    }
     const rotated = currentLogFile.replace(/\.log$/, '.1.log');
-    try { fs.renameSync(currentLogFile, rotated); } catch { /* ignore */ }
+    try {
+      fs.renameSync(currentLogFile, rotated);
+    } catch {
+      /* ignore */
+    }
     currentLogFile = null;
     currentLogSize = 0;
     pruneOldLogs();
-  } catch { /* ignore */ }
+  } catch {
+    /* ignore */
+  }
 }
 
 function ensureStream(): fs.WriteStream {
@@ -84,20 +143,42 @@ function ensureStream(): fs.WriteStream {
   const name = makeLogFilename();
   const filepath = path.join(logDir, name);
   currentLogFile = filepath;
-  try { currentLogSize = fs.statSync(filepath).size; } catch { currentLogSize = 0; }
+  try {
+    currentLogSize = fs.statSync(filepath).size;
+  } catch {
+    currentLogSize = 0;
+  }
   logStream = fs.createWriteStream(filepath, { flags: 'a', encoding: 'utf-8' });
-  logStream.on('drain', () => { /* noop */ });
+  logStream.on('drain', () => {
+    /* noop */
+  });
   return logStream;
 }
 
-export function getLogStats(): { current: string | null; sizeBytes: number; maxBytes: number; files: number; maxFiles: number; maxAgeDays: number } {
+export function getLogStats(): {
+  current: string | null;
+  sizeBytes: number;
+  maxBytes: number;
+  files: number;
+  maxFiles: number;
+  maxAgeDays: number;
+} {
   let count = 0;
   try {
     if (fs.existsSync(logDir)) {
-      count = fs.readdirSync(logDir).filter(f => f.startsWith('proxy_') && f.endsWith('.log')).length;
+      count = fs.readdirSync(logDir).filter((f) => f.startsWith('proxy_') && f.endsWith('.log')).length;
     }
-  } catch { /* ignore */ }
-  return { current: currentLogFile, sizeBytes: currentLogSize, maxBytes: LOG_MAX_SIZE_BYTES, files: count, maxFiles: LOG_MAX_FILES, maxAgeDays: LOG_MAX_AGE_DAYS };
+  } catch {
+    /* ignore */
+  }
+  return {
+    current: currentLogFile,
+    sizeBytes: currentLogSize,
+    maxBytes: LOG_MAX_SIZE_BYTES,
+    files: count,
+    maxFiles: LOG_MAX_FILES,
+    maxAgeDays: LOG_MAX_AGE_DAYS,
+  };
 }
 
 export const logBus = new EventEmitter();
@@ -118,15 +199,24 @@ function timestamp(): string {
 
 function log(level: string, msg: string, meta?: Record<string, unknown>) {
   const ts = timestamp();
-  try { db.insertLog({ timestamp: ts, level, msg, meta: meta ? JSON.stringify(meta) : undefined }); } catch { /* db may not be ready */ }
-  const line = `[${ts}] [${level.toUpperCase()}] ${msg}${meta ? ` ${JSON.stringify(meta)}` : ''}`;
+  const safeMsg = scrubSecrets(String(msg));
+  const safeMeta = meta ? (scrubMetaValue(meta) as Record<string, unknown>) : undefined;
+  const serializedMeta = safeMeta ? JSON.stringify(safeMeta) : undefined;
+  try {
+    db.insertLog({ timestamp: ts, level, msg: safeMsg, meta: serializedMeta });
+  } catch {
+    /* db may not be ready */
+  }
+  const line = `[${ts}] [${level.toUpperCase()}] ${safeMsg}${serializedMeta ? ` ${serializedMeta}` : ''}`;
   rotateIfNeeded();
   const stream = ensureStream();
   const written = stream.write(line + '\n');
   currentLogSize += Buffer.byteLength(line + '\n');
-  if (written === false) { /* backpressure handled by node */ }
+  if (written === false) {
+    /* backpressure handled by node */
+  }
   console.log(line);
-  logBus.emit('log', { timestamp: ts, level, msg, meta });
+  logBus.emit('log', { timestamp: ts, level, msg: safeMsg, meta: safeMeta });
 }
 
 export const logger = {

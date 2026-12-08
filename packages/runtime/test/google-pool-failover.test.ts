@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as http from 'node:http';
 import { once } from 'node:events';
 import {
@@ -15,6 +15,7 @@ import {
   refreshGoogleAccount,
   resetGoogleAccountState,
   resolveGoogleAccountIdByToken,
+  setGoogleLoopbackHttpForTests,
 } from '../src/fleet/google-accounts';
 
 const servers: http.Server[] = [];
@@ -22,7 +23,9 @@ const clients: http.ClientRequest[] = [];
 const quotaError = JSON.stringify({ error: { status: 'RESOURCE_EXHAUSTED' } });
 type Pool = ReturnType<PoolFailoverOptions['loadCustomModels']>[number];
 
+beforeEach(() => setGoogleLoopbackHttpForTests(true));
 afterEach(async () => {
+  setGoogleLoopbackHttpForTests(false);
   for (const client of clients.splice(0)) client.destroy();
   for (const server of servers) server.closeAllConnections();
   await Promise.all(servers.splice(0).map((server) => new Promise<void>((done) => server.close(() => done()))));

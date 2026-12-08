@@ -70,7 +70,8 @@ export function recordRequest(provider?: string): void {
 
 export function setRateLimitConfig(cfg: Partial<RateLimitConfig>): void {
   for (const [key, value] of Object.entries(cfg)) {
-    if (value !== undefined && (!Number.isInteger(value) || value < (key === 'windowMs' ? 1 : 0))) throw new Error(`Invalid rate limit: ${key}`);
+    if (value !== undefined && (!Number.isInteger(value) || value < (key === 'windowMs' ? 1 : 0)))
+      throw new Error(`Invalid rate limit: ${key}`);
   }
   if (cfg.globalMax !== undefined) config.globalMax = cfg.globalMax;
   if (cfg.providerMax !== undefined) config.providerMax = cfg.providerMax;
@@ -86,7 +87,7 @@ export function getRateLimitStats(): { global: number; providers: Record<string,
   const cutoff = now - config.windowMs;
   const stats: { global: number; providers: Record<string, number> } = { global: 0, providers: {} };
   for (const [key, timestamps] of windows) {
-    const count = timestamps.filter(t => t >= cutoff).length;
+    const count = timestamps.filter((t) => t >= cutoff).length;
     if (key === globalKey) stats.global = count;
     else stats.providers[key] = count;
   }

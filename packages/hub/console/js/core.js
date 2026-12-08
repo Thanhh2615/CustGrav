@@ -143,9 +143,11 @@ function buildReqRows(list, page) {
     const pt = r.prompt_tokens||0, ot = r.output_tokens||0, tc = pt+ot;
     const costVal = r.cost||0;
     const costStr = costVal ? '$' + (costVal < 0.0001 ? '0' : costVal.toFixed(6)) : '—';
-    const ts = new Date(r.timestamp).toLocaleTimeString();
-    const typeTag = `<span class="tag tag-${r.type}"><span>${r.type}</span></span>`;
-    const dirTag = `<span class="tag tag-${r.direction}" style="margin-left:4px;font-size:10px">${r.direction==='incoming'?'IN':'OUT'}</span>`;
+    const ts = esc(new Date(r.timestamp).toLocaleTimeString());
+    const safeType = esc(r.type);
+    const safeDir = esc(r.direction);
+    const typeTag = `<span class="tag tag-${safeType}"><span>${safeType}</span></span>`;
+    const dirTag = `<span class="tag tag-${safeDir}" style="margin-left:4px;font-size:10px">${r.direction==='incoming'?'IN':'OUT'}</span>`;
     const toolStr = r.toolCalls ? (typeof r.toolCalls==='string'?r.toolCalls:JSON.stringify(r.toolCalls)).length+' chars' : '';
     const rid = esc(r.id);
     const open = openDetails.has(r.id) ? '' : ' style="display:none"';

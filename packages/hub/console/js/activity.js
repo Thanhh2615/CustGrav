@@ -42,7 +42,7 @@ async function loadHistoryDates() {
     const container = document.getElementById('historyDateList');
     const currentDate = document.getElementById('historyDate').value || todayStr();
     container.innerHTML = dates.map(d =>
-      `<span class="date-chip${d.date===currentDate?' active':''}" onclick="pickHistoryDate('${d.date}')">${d.date} <span class="dc-count">${d.count}</span></span>`
+      `<span class="date-chip${d.date===currentDate?' active':''}" onclick="pickHistoryDate(${attrArg(d.date)})">${esc(d.date)} <span class="dc-count">${Number(d.count)||0}</span></span>`
     ).join('');
     if (!document.getElementById('historyDate').value && dates.length > 0) {
       document.getElementById('historyDate').value = dates[0].date;
@@ -157,7 +157,7 @@ function renderHistoryTable() {
     const ds = showDate ? r.timestamp.slice(0,10) : '';
     const meta = PROVIDER_META[r.provider] || {};
     const provHtml = meta.logo ? logoHtml(meta,14) : esc(r.provider||'—');
-    const typeTag = `<span class="tag tag-${r.type==='error'?'error':r.type==='tool-call'?'tool':r.direction==='incoming'?'incoming':'outgoing'}"><span>${r.type||r.direction||'text'}</span></span>`;
+    const typeTag = `<span class="tag tag-${r.type==='error'?'error':r.type==='tool-call'?'tool':r.direction==='incoming'?'incoming':'outgoing'}"><span>${esc(r.type||r.direction||'text')}</span></span>`;
     const tok = (r.prompt_tokens||0)+(r.output_tokens||0);
     const costStr = r.cost ? '$' + (r.cost < 0.0001 ? '0' : r.cost.toFixed(6)) : '—';
     const durStr = r.duration_ms ? r.duration_ms + 'ms' : '—';
@@ -181,7 +181,7 @@ function renderHistoryTable() {
         ${r.error ? '<h4 style="margin-top:14px;color:var(--red)">Error</h4><pre style="color:var(--red)">'+esc(r.error)+'</pre>' : ''}
         <p style="font-size:11px;color:var(--text3);margin-top:8px">ID: ${esc(r.id)} · Provider: ${esc(r.provider||'—')} · Model: ${esc(r.model||'—')} · Resolved: ${esc(r.resolved_model||r.model)}</p>
         <p style="font-size:11px;color:var(--text3)">Tokens: ${((r.prompt_tokens||0)+(r.output_tokens||0)).toLocaleString()} (${r.prompt_tokens||0} prompt + ${r.output_tokens||0} output) · Cost: ${costStr} · Duration: ${durStr}</p>
-        ${r.attempts && r.attempts > 1 ? '<p style="font-size:11px;color:var(--yellow)">Attempts: '+r.attempts+'</p>' : ''}
+        ${r.attempts && Number(r.attempts) > 1 ? '<p style="font-size:11px;color:var(--yellow)">Attempts: '+(Number(r.attempts)||0)+'</p>' : ''}
         ${renderFailoverTimeline(r.failover_events ? (typeof r.failover_events==='string' ? safeJsonParse(r.failover_events) : r.failover_events) : null)}
         <div style="margin-top:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
           <button class="btn btn-sm" id="replay-${rid}" onclick="replayRequest('${rid}')">↻ Replay</button>

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as http from 'node:http';
 import * as zlib from 'node:zlib';
 import { randomUUID } from 'node:crypto';
@@ -17,7 +17,7 @@ import { getGoogleApiUrl } from '@custgrav/kernel';
 import { getProviderHeaders, getProviderUrl, getTranslator, translateRequest } from '../src/engine/registry';
 import { getProvider, PROVIDERS, resolveApiFormat } from '../src/catalog/providers';
 import { validateCustomModel } from '../src/vault/schema-validator';
-import { getGooglePoolStatus, resetGoogleAccountState } from '../src/fleet/google-accounts';
+import { getGooglePoolStatus, resetGoogleAccountState, setGoogleLoopbackHttpForTests } from '../src/fleet/google-accounts';
 import { clearDiagnostics, getDiagnostics, latestMeasuredUsageForConversation } from '../src/engine/diagnostics';
 import { subagentRouting } from '../src/engine/subagent-routing';
 import { reasoningReplayCache } from '../src/engine/reasoning-replay';
@@ -25,7 +25,9 @@ import type { GeminiBody } from '../src/engine/request-options';
 
 vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 const servers: http.Server[] = [];
+beforeEach(() => setGoogleLoopbackHttpForTests(true));
 afterEach(async () => {
+  setGoogleLoopbackHttpForTests(false);
   stopCustomRequests();
   resetGoogleAccountState();
   await Promise.all(

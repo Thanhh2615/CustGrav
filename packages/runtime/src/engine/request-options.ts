@@ -1,5 +1,5 @@
-import type { CustomModel } from './server';
-import type { ApiFormat } from '../catalog/providers';
+import type { BackgroundGuardEffort, CustomModel } from './server';
+import { isApiFormat, resolveApiFormat, type ApiFormat } from '../catalog/providers';
 import {
   hasNoThinkPrefix,
   isAdaptiveAnthropicModelName,
@@ -17,19 +17,138 @@ type CompactionEffort = NonNullable<CustomModel['compactionReasoningEffort']>;
 
 const EFFORT_BUDGETS = RUNTIME_EFFORT_BUDGETS;
 
+export const DEFAULT_BACKGROUND_GUARD_EFFORT: BackgroundGuardEffort = 'low';
+export const DEFAULT_BACKGROUND_GUARD_MAX_TOKENS = 4000;
+export const MIN_BACKGROUND_GUARD_TOKENS = 64;
+export const MAX_BACKGROUND_GUARD_TOKENS = 64_000;
+
+const EFFORT_RANK: Record<AnyEffort, number> = {
+  none: 0,
+  minimal: 1,
+  low: 2,
+  medium: 3,
+  high: 4,
+  xhigh: 5,
+  max: 6,
+  ultra: 6,
+};
+
+function isNonEmptyToolEntry(entry: unknown): boolean {
+  if (!isPlainObject(entry)) return false;
+  for (const [key, value] of Object.entries(entry)) {
+    if (key === 'functionDeclarations' || key === 'function_declarations') {
+      if (Array.isArray(value) && value.length > 0) return true;
+      continue;
+    }
+    if (Array.isArray(value)) {
+      if (value.length > 0) return true;
+      continue;
+    }
+    if (value !== undefined && value !== null && value !== false) return true;
+  }
+  return false;
+}
+
+export function hasDeclaredTools(body: GeminiBody): boolean {
+  return Array.isArray(body.tools) && body.tools.some(isNonEmptyToolEntry);
+}
+
+function partHasMedia(part: unknown): boolean {
+  if (!isPlainObject(part)) return false;
+  return Boolean(
+    part.inlineData ?? part.inline_data ?? part.fileData ?? part.file_data ?? part.videoMetadata ?? part.video_metadata,
+  );
+}
+
+function partHasToolHistory(part: unknown): boolean {
+  if (!isPlainObject(part)) return false;
+  return Boolean(part.functionCall ?? part.function_call ?? part.functionResponse ?? part.function_response);
+}
+
+export function hasMediaOrToolHistory(body: GeminiBody): boolean {
+  if (isPlainObject(body.systemInstruction) && Array.isArray(body.systemInstruction.parts)) {
+    if (body.systemInstruction.parts.some(partHasMedia)) return true;
+  }
+  if (!Array.isArray(body.contents)) return false;
+  for (const content of body.contents) {
+    if (!isPlainObject(content) || !Array.isArray(content.parts)) continue;
+    if (content.parts.some((part) => partHasMedia(part) || partHasToolHistory(part))) return true;
+  }
+  return false;
+}
+
+export function resolveBackgroundGuardEffort(
+  body: GeminiBody,
+  model: CustomModel,
+  format: ApiFormat,
+  options?: { isProbe?: boolean; isCompaction?: boolean },
+): BackgroundGuardEffort | undefined {
+  if (model.backgroundGuard?.enabled !== true) return undefined;
+  if (format !== 'openai-responses') return undefined;
+  if (options?.isProbe || options?.isCompaction) return undefined;
+  if (model.reasoningEffort === undefined) return undefined;
+  if (
+    isPlainObject(model.extraBody?.reasoning) &&
+    Object.prototype.hasOwnProperty.call(model.extraBody.reasoning, 'effort')
+  ) {
+    return undefined;
+  }
+  if (hasDeclaredTools(body) || hasMediaOrToolHistory(body)) return undefined;
+
+  const guardEffort = model.backgroundGuard.effort ?? DEFAULT_BACKGROUND_GUARD_EFFORT;
+  if (guardEffort !== 'minimal' && guardEffort !== 'low' && guardEffort !== 'medium') {
+    return undefined;
+  }
+  if (
+    Array.isArray(model.supportedReasoningEfforts) &&
+    model.supportedReasoningEfforts.length > 0 &&
+    !model.supportedReasoningEfforts.includes(guardEffort)
+  ) {
+    return undefined;
+  }
+
+  const openRouter = isOpenRouterEndpoint(model);
+  const mappedCurrent = mapEffortForOpenAI(model, model.reasoningEffort, openRouter) as AnyEffort;
+  const mappedGuard = mapEffortForOpenAI(model, guardEffort, openRouter) as AnyEffort;
+  const currentRank = EFFORT_RANK[mappedCurrent];
+  const guardRank = EFFORT_RANK[mappedGuard];
+  if (currentRank === undefined || guardRank === undefined || guardRank >= currentRank) {
+    return undefined;
+  }
+
+  const maxTokens = model.backgroundGuard.maxApproxTokens ?? DEFAULT_BACKGROUND_GUARD_MAX_TOKENS;
+  if (estimateRequestTokens(body) > maxTokens) return undefined;
+
+  return guardEffort;
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+const FORBIDDEN_MERGE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function cloneSanitizedValue(value: unknown): unknown {
+  if (isPlainObject(value)) return deepMergeObjects({}, value);
+  if (Array.isArray(value)) return value.map(cloneSanitizedValue);
+  return value;
+}
+
 function deepMergeObjects(base: Record<string, unknown>, overlay: Record<string, unknown>): Record<string, unknown> {
-  const merged: Record<string, unknown> = { ...base };
+  const merged: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (FORBIDDEN_MERGE_KEYS.has(key)) continue;
+    merged[key] = value;
+  }
   for (const [key, value] of Object.entries(overlay)) {
-    if (isPlainObject(value) && isPlainObject(merged[key])) {
-      merged[key] = deepMergeObjects(merged[key] as Record<string, unknown>, value);
+    if (FORBIDDEN_MERGE_KEYS.has(key)) continue;
+    const existing = Object.prototype.hasOwnProperty.call(merged, key) ? merged[key] : undefined;
+    if (isPlainObject(value) && isPlainObject(existing)) {
+      merged[key] = deepMergeObjects(existing, value);
     } else if (isPlainObject(value)) {
       merged[key] = deepMergeObjects({}, value);
     } else if (Array.isArray(value)) {
-      merged[key] = value.map((item) => (isPlainObject(item) ? deepMergeObjects({}, item) : item));
+      merged[key] = value.map(cloneSanitizedValue);
     } else {
       merged[key] = value;
     }
@@ -107,7 +226,9 @@ function applyOpenAIReasoning(result: Record<string, unknown>, model: CustomMode
   const mapped = mapEffortForOpenAI(model, effort, openRouter);
   if (openRouter) {
     result.reasoning =
-      mapped === 'none' ? { ...reasoning, effort: 'none', enabled: false } : { ...reasoning, effort: mapped, enabled: true };
+      mapped === 'none'
+        ? { ...reasoning, effort: 'none', enabled: false }
+        : { ...reasoning, effort: mapped, enabled: true };
   } else {
     result.reasoning_effort = mapped;
   }
@@ -123,6 +244,7 @@ function applyOpenAIResponsesEffort(
   result: Record<string, unknown>,
   model: CustomModel,
   effort: AnyEffort,
+  includeReasoningSummary = true,
 ): void {
   const reasoning = stripCompetingReasoningKnobs(result);
   delete result.reasoning_effort;
@@ -131,7 +253,16 @@ function applyOpenAIResponsesEffort(
     return;
   }
   const mapped = mapEffortForOpenAI(model, effort, isOpenRouterEndpoint(model));
-  result.reasoning = { ...reasoning, effort: mapped };
+  const rawExtraReasoning = isPlainObject(model.extraBody?.reasoning) ? model.extraBody.reasoning : undefined;
+  const hasExplicitSummary =
+    rawExtraReasoning !== undefined && Object.prototype.hasOwnProperty.call(rawExtraReasoning, 'summary');
+  const nextReasoning: Record<string, unknown> = { ...reasoning, effort: mapped };
+  if (hasExplicitSummary) {
+    if (rawExtraReasoning.summary === null) delete nextReasoning.summary;
+  } else if (nextReasoning.summary === undefined && includeReasoningSummary) {
+    nextReasoning.summary = 'auto';
+  }
+  result.reasoning = nextReasoning;
   const include = Array.isArray(result.include)
     ? result.include.filter((value): value is string => typeof value === 'string')
     : [];
@@ -171,6 +302,17 @@ function stripAnthropicIncompatibleSampling(result: Record<string, unknown>): vo
   delete result.top_k;
 }
 
+function mapAdaptiveAnthropicEffort(effort: AnyEffort): 'low' | 'medium' | 'high' | 'max' {
+  if (effort === 'minimal' || effort === 'low') return 'low';
+  if (effort === 'medium') return 'medium';
+  if (effort === 'high') return 'high';
+  return 'max';
+}
+
+function resolveGoogleNonV3Budget(name: string, effort: AnyEffort): number {
+  return effort === 'none' && /(?:^|\/)gemini-2\.5-pro(?:-|$)/.test(name) ? 128 : EFFORT_BUDGETS[effort];
+}
+
 function applyAnthropicEffort(
   result: Record<string, unknown>,
   model: CustomModel,
@@ -185,14 +327,7 @@ function applyAnthropicEffort(
     return;
   }
   if (isAdaptiveAnthropicModel(model)) {
-    const adaptiveEffort =
-      effort === 'minimal' || effort === 'low'
-        ? 'low'
-        : effort === 'medium'
-          ? 'medium'
-          : effort === 'high'
-            ? 'high'
-            : 'max';
+    const adaptiveEffort = mapAdaptiveAnthropicEffort(effort);
     result.thinking = { type: 'adaptive' };
     const output = isPlainObject(result.output_config) ? { ...result.output_config } : {};
     output.effort = adaptiveEffort;
@@ -250,7 +385,7 @@ function applyGoogleEffort(
       thinkingLevel: resolveGoogleThinkingLevel(name, Number(version[1]), effort),
     };
   } else {
-    const budget = effort === 'none' && /(?:^|\/)gemini-2\.5-pro(?:-|$)/.test(name) ? 128 : EFFORT_BUDGETS[effort];
+    const budget = resolveGoogleNonV3Budget(name, effort);
     generation.thinkingConfig = {
       ...(includeThoughts !== undefined ? { includeThoughts } : {}),
       thinkingBudget: budget,
@@ -276,7 +411,9 @@ function isImageAttachment(field: AttachmentField, attachment: { mimeType?: unkn
 function isPdfAttachment(field: AttachmentField, attachment: { mimeType?: unknown; fileUri?: unknown }): boolean {
   return (
     (typeof attachment.mimeType === 'string' && /^application\/pdf(?:\s*;|$)/i.test(attachment.mimeType.trim())) ||
-    (field === 'fileData' && typeof attachment.fileUri === 'string' && /^data:application\/pdf[;,]/i.test(attachment.fileUri))
+    (field === 'fileData' &&
+      typeof attachment.fileUri === 'string' &&
+      /^data:application\/pdf[;,]/i.test(attachment.fileUri))
   );
 }
 
@@ -366,11 +503,7 @@ function isInitialUserItem(content: ContentItem): boolean {
   return content.role !== 'model' && !content.parts?.some((part) => part.functionResponse);
 }
 
-function trimSinglePromptAgenticLoop(
-  turn: ContentItem[],
-  base: GeminiBody,
-  budget: number,
-): ContentItem[] {
+function trimSinglePromptAgenticLoop(turn: ContentItem[], base: GeminiBody, budget: number): ContentItem[] {
   let prefixCount = 0;
   while (prefixCount < turn.length && isInitialUserItem(turn[prefixCount])) {
     prefixCount += 1;
@@ -431,6 +564,9 @@ export function trimContext(body: GeminiBody, contextWindow?: number, maxOutputT
 export interface RequestOptionFlags {
   includeStreamUsage?: boolean;
   promptCacheKey?: string;
+  includeReasoningSummary?: boolean;
+  backgroundGuardEffort?: BackgroundGuardEffort;
+  codexBackend?: boolean;
 }
 
 export function applyRequestOptions(
@@ -450,17 +586,21 @@ export function applyRequestOptions(
   const extraBody = model.extraBody || {};
 
   for (const [key, value] of Object.entries(extraBody)) {
+    if (FORBIDDEN_MERGE_KEYS.has(key)) continue;
     if (reserved.has(key)) throw new Error(`extraBody cannot override ${key}`);
     if (key === 'generationConfig' && isPlainObject(value) && isPlainObject(result.generationConfig)) {
       result.generationConfig = deepMergeObjects(result.generationConfig, value);
     } else if (isPlainObject(value)) {
       result[key] = deepMergeObjects({}, value);
     } else if (Array.isArray(value)) {
-      result[key] = value.map((item) => (isPlainObject(item) ? deepMergeObjects({}, item) : item));
+      result[key] = value.map(cloneSanitizedValue);
     } else {
       result[key] = value;
     }
   }
+
+  const backgroundGuardEffort =
+    format === 'openai-responses' && compactionEffort === undefined ? options?.backgroundGuardEffort : undefined;
 
   if (format === 'google') {
     delete result.stream;
@@ -489,9 +629,17 @@ export function applyRequestOptions(
 
   result.stream = stream;
   if (format === 'openai-responses') {
-    // Chat Completions-only knobs are not valid on /responses.
+    // stream_options is Chat Completions-only and invalid on /responses.
     delete result.stream_options;
-    delete result.prompt_cache_key;
+  }
+  if (format === 'openai' || format === 'openai-responses') {
+    if (options?.promptCacheKey !== undefined) {
+      if (result.prompt_cache_key === undefined) {
+        result.prompt_cache_key = options.promptCacheKey;
+      }
+    } else if (!Object.prototype.hasOwnProperty.call(extraBody, 'prompt_cache_key')) {
+      delete result.prompt_cache_key;
+    }
   }
   if (format === 'openai') {
     if (stream && options?.includeStreamUsage !== false) {
@@ -500,13 +648,6 @@ export function applyRequestOptions(
       }
     } else if (!Object.prototype.hasOwnProperty.call(extraBody, 'stream_options')) {
       delete result.stream_options;
-    }
-    if (options?.promptCacheKey !== undefined) {
-      if (result.prompt_cache_key === undefined) {
-        result.prompt_cache_key = options.promptCacheKey;
-      }
-    } else if (!Object.prototype.hasOwnProperty.call(extraBody, 'prompt_cache_key')) {
-      delete result.prompt_cache_key;
     }
     if ('max_completion_tokens' in extraBody) delete result.max_tokens;
     else if ('max_tokens' in extraBody) delete result.max_completion_tokens;
@@ -529,8 +670,22 @@ export function applyRequestOptions(
   }
 
   if (format === 'openai-responses') {
-    const effort = compactionEffort !== undefined ? compactionEffort : model.reasoningEffort;
-    if (effort !== undefined) applyOpenAIResponsesEffort(result, model, effort);
+    if (options?.codexBackend) {
+      result.stream = true;
+      result.store = false;
+      delete result.max_output_tokens;
+      delete result.max_tokens;
+      delete result.max_completion_tokens;
+      if (typeof result.instructions !== 'string' || !result.instructions.trim()) {
+        result.instructions = 'Follow the conversation instructions.';
+      }
+    }
+    const effort = compactionEffort ?? backgroundGuardEffort ?? model.reasoningEffort;
+    const shouldIncludeSummary =
+      options?.includeReasoningSummary !== false &&
+      compactionEffort === undefined &&
+      backgroundGuardEffort === undefined;
+    if (effort !== undefined) applyOpenAIResponsesEffort(result, model, effort, shouldIncludeSummary);
     return result;
   }
 
@@ -575,4 +730,124 @@ export function applyRequestOptions(
 
 export function parseRetryAfter(value: string | string[] | undefined, now = Date.now()): number {
   return parseRetryAfterHeaderMs(value, now, 30_000);
+}
+
+const UI_EFFORT_ORDER: readonly AnyEffort[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const VALID_EFFORT_SET = new Set<string>(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const EFFORT_ALIASES: Record<string, AnyEffort> = {
+  extra_high: 'xhigh',
+  'extra-high': 'xhigh',
+};
+
+function normalizeEffortToken(value: unknown): AnyEffort | undefined {
+  if (typeof value !== 'string') return undefined;
+  const lowered = value.trim().toLowerCase();
+  const normalized = EFFORT_ALIASES[lowered] ?? lowered;
+  return VALID_EFFORT_SET.has(normalized) ? (normalized as AnyEffort) : undefined;
+}
+
+function appendRetainedSavedEfforts(efforts: readonly AnyEffort[], model: CustomModel): string[] {
+  const out: string[] = [...efforts];
+  for (const candidate of [model.reasoningEffort, model.defaultReasoningEffort]) {
+    const normalized = normalizeEffortToken(candidate);
+    if (normalized && !out.includes(normalized)) out.push(normalized);
+  }
+  return out;
+}
+
+const CANONICAL_BUDGET_DEDUPE_ORDER: readonly AnyEffort[] = [
+  'none',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'minimal',
+];
+
+function dedupeEffortsByBudget(order: readonly AnyEffort[], resolveBudget: (effort: AnyEffort) => number): AnyEffort[] {
+  const seenBudgetKeys = new Set<string>();
+  const kept = new Set<AnyEffort>();
+  for (const effort of order) {
+    const key = `${effort === 'none' ? 'none' : 'budget'}:${resolveBudget(effort)}`;
+    if (seenBudgetKeys.has(key)) continue;
+    seenBudgetKeys.add(key);
+    kept.add(effort);
+  }
+  return UI_EFFORT_ORDER.filter((effort) => kept.has(effort));
+}
+
+/**
+ * Derive distinct, non-colliding reasoning efforts supported on the wire by a model,
+ * preserving explicitly declared lists and out-of-band saved user selections.
+ */
+export function deriveEffectiveReasoningEfforts(model: CustomModel): string[] {
+  const strippedModelName = (model.name || '').trim().replace(/^models\//i, '');
+  const strippedExternalName = (model.externalModelName || '').trim().replace(/^models\//i, '');
+  if (
+    model.enabled === false ||
+    model.supportsThinking === false ||
+    isNoThinkAnthropicModel(model) ||
+    hasNoThinkPrefix(strippedExternalName) ||
+    hasNoThinkPrefix(strippedModelName)
+  ) {
+    return [];
+  }
+
+  if (Array.isArray(model.supportedReasoningEfforts) && model.supportedReasoningEfforts.length > 0) {
+    const normalized: AnyEffort[] = [];
+    for (const entry of model.supportedReasoningEfforts) {
+      const token = normalizeEffortToken(entry);
+      if (token && !normalized.includes(token)) normalized.push(token);
+    }
+    if (normalized.length > 0) return appendRetainedSavedEfforts(normalized, model);
+  }
+
+  const format = resolveApiFormat(
+    typeof model.provider === 'string' ? model.provider : '',
+    isApiFormat(model.apiFormat) ? model.apiFormat : undefined,
+  );
+
+  if (format === 'anthropic') {
+    if (isAdaptiveAnthropicModel(model)) {
+      const levels = UI_EFFORT_ORDER.filter(
+        (effort) => effort === 'none' || mapAdaptiveAnthropicEffort(effort) === effort,
+      );
+      return appendRetainedSavedEfforts(levels, model);
+    }
+    return appendRetainedSavedEfforts(
+      dedupeEffortsByBudget(CANONICAL_BUDGET_DEDUPE_ORDER, (effort) => EFFORT_BUDGETS[effort]),
+      model,
+    );
+  }
+
+  if (format === 'google') {
+    if (model.gateway) {
+      return appendRetainedSavedEfforts(['none', 'minimal', 'low', 'medium', 'high', 'xhigh'], model);
+    }
+    const name = ((model.externalModelName || '').trim() || (model.name || '').trim())
+      .replace(/^models\//i, '')
+      .toLowerCase();
+    const version = name.match(/(?:^|\/)gemini-(\d+)(?:[.-]|$)/);
+    if (version && Number(version[1]) >= 3) {
+      const major = Number(version[1]);
+      const levels = (['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const).filter(
+        (effort) => resolveGoogleThinkingLevel(name, major, effort) === effort.toUpperCase(),
+      );
+      return appendRetainedSavedEfforts(levels, model);
+    }
+    return appendRetainedSavedEfforts(
+      dedupeEffortsByBudget(CANONICAL_BUDGET_DEDUPE_ORDER, (effort) => resolveGoogleNonV3Budget(name, effort)),
+      model,
+    );
+  }
+
+  if (isOpenRouterEndpoint(model)) {
+    return appendRetainedSavedEfforts(UI_EFFORT_ORDER, model);
+  }
+
+  return appendRetainedSavedEfforts(
+    UI_EFFORT_ORDER.filter((effort) => mapEffortForOpenAI(model, effort, false) === effort),
+    model,
+  );
 }

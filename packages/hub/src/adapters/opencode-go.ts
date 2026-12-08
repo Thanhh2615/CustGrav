@@ -13,7 +13,7 @@ import { getEffortForModel } from '../reasoning-effort.js';
  * re-sends session_id for context cache discounts.
  */
 
-import { OpenAICompatAdapter } from './openai.js';
+import { OpenAICompatAdapter, mapOpenAIToolChoice } from './openai.js';
 import { randomUUID } from 'crypto';
 import { getGoEndpoint } from '../providers/opencode-endpoints.js';
 import { GatewayMessagesAdapter } from './gateway-messages.js';
@@ -119,11 +119,7 @@ export class OpencodeGoAdapter extends OpenAICompatAdapter {
       yield* adapter.stream(model, messages, tools, config, signal, system);
       return;
     }
-    yield* streamWithThinkingRetry(
-      config,
-      (cfg) => super.stream(model, messages, tools, cfg, signal, system),
-      signal,
-    );
+    yield* streamWithThinkingRetry(config, (cfg) => super.stream(model, messages, tools, cfg, signal, system), signal);
   }
 
   protected buildRequest(
@@ -149,6 +145,8 @@ export class OpencodeGoAdapter extends OpenAICompatAdapter {
         type: 'function',
         function: { name, description: tool.description || '', parameters: tool.parameters || {} },
       }));
+      const toolChoice = mapOpenAIToolChoice(config);
+      if (toolChoice !== undefined) body.tool_choice = toolChoice;
     }
     if (config?.maxTokens) body.max_tokens = config.maxTokens;
     if (config?.temperature != null) body.temperature = config.temperature;

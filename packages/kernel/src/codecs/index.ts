@@ -43,15 +43,6 @@ export {
   type SanitizeAnthropicMessagesResult,
 } from './degraded-tools.js';
 
-export {
-  getGoogleApiUrl,
-  mapGeminiToGoogle,
-  mapGoogleChunkToGemini,
-  mapGoogleToGemini,
-} from './google.js';
+export { getGoogleApiUrl, mapGeminiToGoogle, mapGoogleChunkToGemini, mapGoogleToGemini } from './google.js';
 
-export {
-  normalizeOllamaApiUrl,
-  translateOllamaError,
-  type NormalizedOllamaUrl,
-} from './ollama.js';
+export { normalizeOllamaApiUrl, translateOllamaError, type NormalizedOllamaUrl } from './ollama.js';

@@ -14,7 +14,7 @@ import { getEffortForModel } from '../reasoning-effort.js';
  * Always runs maximum reasoning effort on every path.
  */
 
-import { OpenAICompatAdapter } from './openai.js';
+import { OpenAICompatAdapter, mapOpenAIToolChoice } from './openai.js';
 import { randomUUID } from 'crypto';
 import { getZenEndpoint, endpointError, type GatewayEndpoint } from '../providers/opencode-endpoints.js';
 import { GatewayMessagesAdapter } from './gateway-messages.js';
@@ -96,6 +96,8 @@ export class ZenAdapter extends OpenAICompatAdapter {
         type: 'function',
         function: { name, description: tool.description || '', parameters: tool.parameters || {} },
       }));
+      const toolChoice = mapOpenAIToolChoice(config);
+      if (toolChoice !== undefined) body.tool_choice = toolChoice;
     }
     if (config?.maxTokens) body.max_tokens = config.maxTokens;
     if (config?.temperature != null) body.temperature = config.temperature;

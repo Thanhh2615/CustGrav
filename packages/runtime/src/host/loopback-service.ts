@@ -2,7 +2,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type * as http from 'node:http';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { spawn } from 'node:child_process';
 
 export async function openBrowser(value: string): Promise<void> {
@@ -34,15 +34,16 @@ export interface ServiceOptions {
   instance: string;
   onStop?: () => void;
   bodyTimeoutMs?: number;
+  advertiseModelUrl?: boolean;
 }
 
 const DEFAULT_BODY_TIMEOUT_MS = 10_000;
 
 function equalSecret(actual: unknown, expected: string): boolean {
   if (typeof actual !== 'string') return false;
-  const bytes = Buffer.from(actual);
-  const wanted = Buffer.from(expected);
-  return bytes.length === wanted.length && timingSafeEqual(bytes, wanted);
+  const bytes = createHash('sha256').update(actual, 'utf8').digest();
+  const wanted = createHash('sha256').update(expected, 'utf8').digest();
+  return timingSafeEqual(bytes, wanted);
 }
 function equalToken(actual: unknown, expected: string): boolean {
   return equalSecret(actual, `Bearer ${expected}`);
@@ -115,7 +116,7 @@ const bridge={invoke:async(channel,...args)=>{
  const response=await fetch('/_addon/rpc',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(sessionStorage.getItem(key)||'')},body:JSON.stringify({channel,args})});
  const value=await response.json();if(!response.ok)throw new Error(value.error||'Management request failed');return value;
 }};
-ready.then(()=>{if(!sessionStorage.getItem(key))document.getElementById('connection-status').textContent='Run npm run proxy:start -- --open again to connect.';});
+ready.then(()=>{if(!sessionStorage.getItem(key))document.getElementById('connection-status').textContent='Run custgrav proxy start --open again to connect.';});
 `;
 
 export async function startStandaloneService(
@@ -124,13 +125,60 @@ export async function startStandaloneService(
   if (!/^[a-f0-9]{64}$/.test(options.token) || !/^[a-f0-9-]{36}$/.test(options.instance))
     throw new Error('Invalid service identity');
   codec.configureCredentialDirectory(options.dataDirectory);
-  const manager = createModelManager(options.dataDirectory, codec, openBrowser);
+  const manager = createModelManager(options.dataDirectory, codec, openBrowser, { hostMode: 'standalone' });
   const stop = async () => {
     manager.googleLoginCancel();
     await stopProxy();
   };
   const bodyTimeoutMs = options.bodyTimeoutMs ?? DEFAULT_BODY_TIMEOUT_MS;
-  const actions = createModelActions(manager);
+  let activePort = options.port;
+  const actions = createModelActions(manager, {
+    onRestartRuntime: () => {
+      loadCustomModels();
+      return { mode: 'proxy-reload', message: 'Proxy runtime and model catalog reloaded.' };
+    },
+    onApplyUpstreamUpdate: async ({ repoRoot, fromCommit, toCommit }) => {
+      const binPath = path.join(repoRoot, 'packages', 'cli', 'bin.mjs');
+      const hasValidPort = Number.isInteger(activePort) && activePort >= 1 && activePort <= 65535;
+      const hasValidDataDir =
+        typeof options.dataDirectory === 'string' &&
+        options.dataDirectory.trim().length > 0 &&
+        !/[\0\r\n]/.test(options.dataDirectory);
+      if (!fs.existsSync(binPath) || !hasValidPort || !hasValidDataDir) {
+        return {
+          mode: 'built',
+          message: `Built ${fromCommit} -> ${toCommit}. Restart the proxy with "custgrav proxy restart".`,
+        };
+      }
+      const restartArgs = [
+        binPath,
+        'proxy',
+        'restart',
+        '--port',
+        String(activePort),
+        '--data-dir',
+        options.dataDirectory,
+        ...(options.advertiseModelUrl ? ['--model-url'] : []),
+      ];
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn(process.execPath, restartArgs, {
+          cwd: repoRoot,
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        child.once('error', reject);
+        child.once('spawn', () => {
+          child.unref();
+          resolve();
+        });
+      });
+      return {
+        mode: 'standalone-restart',
+        message: `Updated ${fromCommit} -> ${toCommit}. Restarting local proxy…`,
+      };
+    },
+  });
   const handleDelegation = createModelDelegation(loadCustomModels, { bodyTimeoutMs });
   // "proxy:start -- --open" puts this on the browser command line instead of the token.
   let handoff: { code: string; expires: number } | undefined;
@@ -189,7 +237,7 @@ export async function startStandaloneService(
           if (pending && Date.now() < pending.expires && equalSecret(supplied, pending.code)) {
             handoff = undefined;
             respond(res, 200, { token: options.token });
-          } else respond(res, 401, { error: 'This sign-in code is not valid. Run proxy:start -- --open again.' });
+          } else respond(res, 401, { error: 'This sign-in code is not valid. Run custgrav proxy start --open again.' });
         })
         .catch(() => {
           if (!res.headersSent) respond(res, 400, { error: 'Management sign-in interrupted' });
@@ -198,7 +246,7 @@ export async function startStandaloneService(
       return true;
     }
     if (!equalToken(req.headers.authorization, options.token)) {
-      respond(res, 401, { error: 'Open the authenticated management URL from proxy:start' });
+      respond(res, 401, { error: 'Open the authenticated management URL from custgrav proxy start' });
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/_addon/handoff') {
@@ -212,14 +260,21 @@ export async function startStandaloneService(
         service: 'custgrav-proxy',
         instance: options.instance,
         pid: process.pid,
-        port: options.port,
+        port: activePort,
+        advertiseModelUrl: options.advertiseModelUrl === true,
       });
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/_addon/stop') {
       respond(res, 200, { success: true });
       setImmediate(() => {
-        void stop().then(() => options.onStop?.());
+        void stop()
+          .catch(() => {
+            /* prevent unhandled promise rejection on shutdown failure */
+          })
+          .finally(() => {
+            options.onStop?.();
+          });
       });
       return true;
     }
@@ -285,6 +340,8 @@ export async function startStandaloneService(
     handleManagement,
     shutdownGraceMs: 1500,
     ideCloudCodeRouting: true,
+    advertiseModelUrl: options.advertiseModelUrl === true,
   });
+  activePort = port;
   return { port, stop };
 }

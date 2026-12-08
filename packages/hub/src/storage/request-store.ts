@@ -63,21 +63,42 @@ class RequestStore extends EventEmitter {
     return db.getRequestsByDate(date) as RequestRecord[];
   }
 
-  search(q: string, page: number = 1, perPage: number = 50): { rows: RequestRecord[]; total: number } {
-    const offset = (page - 1) * perPage;
-    return db.searchRequests(q, perPage, offset) as any;
+  search(
+    q: string,
+    page: number = 1,
+    perPage: number = db.DEFAULT_PAGE_SIZE,
+  ): { rows: RequestRecord[]; total: number } {
+    const paging = db.parsePagination(page, perPage);
+    return db.searchRequests(q, paging.perPage, paging.offset) as any;
   }
 
-  searchAll(q: string, page: number = 1, perPage: number = 50): { requests: { rows: RequestRecord[]; total: number }; sessions: { rows: any[]; total: number }; logs: { rows: any[]; total: number } } {
-    const offset = (page - 1) * perPage;
+  searchAll(
+    q: string,
+    page: number = 1,
+    perPage: number = db.DEFAULT_PAGE_SIZE,
+  ): {
+    requests: { rows: RequestRecord[]; total: number };
+    sessions: { rows: any[]; total: number };
+    logs: { rows: any[]; total: number };
+  } {
+    const paging = db.parsePagination(page, perPage);
     return {
-      requests: db.searchRequests(q, perPage, offset) as any,
-      sessions: db.searchSessions(q, perPage, offset) as any,
-      logs: db.searchLogs(q, perPage, offset) as any,
+      requests: db.searchRequests(q, paging.perPage, paging.offset) as any,
+      sessions: db.searchSessions(q, paging.perPage, paging.offset) as any,
+      logs: db.searchLogs(q, paging.perPage, paging.offset) as any,
     };
   }
 
-  getStats(todayOnly?: boolean): { totalRequests: number; totalTokens: number; totalToolCalls: number; errors: number; total_cost: number; prompt_tokens: number; output_tokens: number; requests: number } {
+  getStats(todayOnly?: boolean): {
+    totalRequests: number;
+    totalTokens: number;
+    totalToolCalls: number;
+    errors: number;
+    total_cost: number;
+    prompt_tokens: number;
+    output_tokens: number;
+    requests: number;
+  } {
     return db.getStats(todayOnly);
   }
 

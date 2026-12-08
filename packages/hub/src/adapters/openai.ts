@@ -31,8 +31,7 @@ function isReasoningOrModernOpenAIModel(model: string): boolean {
   const isOSeries = /(?:^|\/)o[1-4](?:$|-)/i.test(lower);
   const isGpt5Plus = /(?:^|\/)gpt-[5-9](?:$|[.-])|(?:^|\/|-)codex(?:$|[.-])/i.test(lower);
   const isThinking =
-    !hasNoThinkPrefix(lower) &&
-    /(?:^|\/|-)(?:thinking|reasoning|reasoner)(?:$|-)|(?:^|\/|-)r[12](?:$|-)/i.test(lower);
+    !hasNoThinkPrefix(lower) && /(?:^|\/|-)(?:thinking|reasoning|reasoner)(?:$|-)|(?:^|\/|-)r[12](?:$|-)/i.test(lower);
   return isOSeries || isGpt5Plus || isThinking;
 }
 
@@ -100,6 +99,67 @@ export function extractOpenAIUsage(raw: unknown): StreamUsage | undefined {
     hasAny = true;
   }
   return hasAny ? usage : undefined;
+}
+
+function resolveToolChoiceSpec(
+  config?: Record<string, unknown>,
+): { kind: 'mode'; mode: 'auto' | 'none' | 'required' } | { kind: 'tool'; name: string } | undefined {
+  if (!config) return undefined;
+  const rawChoice = config.toolChoice ?? config.tool_choice;
+  if (typeof rawChoice === 'string') {
+    const mode = rawChoice.trim().toLowerCase();
+    if (mode === 'auto') return { kind: 'mode', mode: 'auto' };
+    if (mode === 'none') return { kind: 'mode', mode: 'none' };
+    if (mode === 'required' || mode === 'any') return { kind: 'mode', mode: 'required' };
+  } else if (isRecord(rawChoice)) {
+    const type = typeof rawChoice.type === 'string' ? rawChoice.type.trim().toLowerCase() : '';
+    if (type === 'auto') return { kind: 'mode', mode: 'auto' };
+    if (type === 'none') return { kind: 'mode', mode: 'none' };
+    if (type === 'required' || type === 'any') return { kind: 'mode', mode: 'required' };
+    if (type === 'function' || type === 'tool') {
+      const fn = isRecord(rawChoice.function) ? rawChoice.function : undefined;
+      const name =
+        (typeof fn?.name === 'string' && fn.name.trim()) ||
+        (typeof rawChoice.name === 'string' && rawChoice.name.trim()) ||
+        '';
+      if (name) return { kind: 'tool', name };
+    }
+  }
+  const toolConfig = isRecord(config.toolConfig) ? config.toolConfig : undefined;
+  const fcConfig = toolConfig
+    ? isRecord(toolConfig.functionCallingConfig)
+      ? toolConfig.functionCallingConfig
+      : isRecord(toolConfig.function_calling_config)
+        ? toolConfig.function_calling_config
+        : undefined
+    : undefined;
+  const mode = typeof fcConfig?.mode === 'string' ? fcConfig.mode.trim().toUpperCase() : '';
+  if (mode === 'AUTO') return { kind: 'mode', mode: 'auto' };
+  if (mode === 'NONE') return { kind: 'mode', mode: 'none' };
+  if (mode === 'ANY') {
+    const allowed = Array.isArray(fcConfig?.allowedFunctionNames)
+      ? fcConfig.allowedFunctionNames
+      : Array.isArray(fcConfig?.allowed_function_names)
+        ? fcConfig.allowed_function_names
+        : undefined;
+    if (allowed && allowed.length === 1 && typeof allowed[0] === 'string' && allowed[0].trim()) {
+      return { kind: 'tool', name: allowed[0].trim() };
+    }
+    return { kind: 'mode', mode: 'required' };
+  }
+  return undefined;
+}
+
+export function mapOpenAIToolChoice(config?: Record<string, unknown>): unknown {
+  const spec = resolveToolChoiceSpec(config);
+  if (!spec) return undefined;
+  return spec.kind === 'mode' ? spec.mode : { type: 'function', function: { name: spec.name } };
+}
+
+export function mapResponsesToolChoice(config?: Record<string, unknown>): unknown {
+  const spec = resolveToolChoiceSpec(config);
+  if (!spec) return undefined;
+  return spec.kind === 'mode' ? spec.mode : { type: 'function', name: spec.name };
 }
 
 function getExplicitReasoningEffort(config?: Record<string, unknown>): string | undefined {
@@ -366,7 +426,6 @@ function extractReasoning(obj: Record<string, unknown> | null | undefined): stri
   return null;
 }
 
-
 export class OpenAICompatAdapter implements ModelAdapter {
   provider: string;
   protected baseUrl: string;
@@ -394,9 +453,10 @@ export class OpenAICompatAdapter implements ModelAdapter {
     system?: string,
   ): AsyncGenerator<StreamChunk> {
     // If system instruction provided and no system message exists, prepend it
-    const finalMessages = system && !messages.some(m => m.role === 'system')
-      ? [{ role: 'system' as const, content: system }, ...messages]
-      : messages;
+    const finalMessages =
+      system && !messages.some((m) => m.role === 'system')
+        ? [{ role: 'system' as const, content: system }, ...messages]
+        : messages;
     const body = this.buildRequest(model, finalMessages, tools, config);
     const response = await this.fetchWithRetry(body, signal, config);
 
@@ -475,10 +535,7 @@ export class OpenAICompatAdapter implements ModelAdapter {
       lastToolCallIdx = undefined;
     };
 
-    const processDataLine = function* (
-      adapter: OpenAICompatAdapter,
-      rawLine: string,
-    ): Generator<StreamChunk, boolean> {
+    const processDataLine = function* (adapter: OpenAICompatAdapter, rawLine: string): Generator<StreamChunk, boolean> {
       const trimmed = rawLine.trim();
       const match = /^data:\s*(.*)$/.exec(trimmed);
       if (!match) return false;
@@ -502,7 +559,11 @@ export class OpenAICompatAdapter implements ModelAdapter {
         return true;
       }
       let parsed: unknown;
-      try { parsed = JSON.parse(data); } catch { return false; }
+      try {
+        parsed = JSON.parse(data);
+      } catch {
+        return false;
+      }
       if (!isRecord(parsed) || isKeepaliveChunk(parsed)) return false;
       const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
       const choice = isRecord(choices[0]) ? choices[0] : undefined;
@@ -553,7 +614,14 @@ export class OpenAICompatAdapter implements ModelAdapter {
           }
           if (typeof rawTc.id === 'string' && rawTc.id) buf.id = rawTc.id;
           const fn = isRecord(rawTc.function) ? rawTc.function : undefined;
-          if (typeof fn?.name === 'string' && fn.name) buf.name = fn.name;
+          if (typeof fn?.name === 'string' && fn.name) {
+            const hasArgs = buf.arguments.length > 0 || (typeof fn.arguments === 'string' && fn.arguments.length > 0);
+            if (!buf.name) {
+              buf.name = fn.name;
+            } else if (!(fn.name === buf.name && hasArgs)) {
+              buf.name += fn.name;
+            }
+          }
           if (typeof fn?.arguments === 'string' && fn.arguments) buf.arguments += fn.arguments;
         }
       }
@@ -618,7 +686,15 @@ export class OpenAICompatAdapter implements ModelAdapter {
 
   // Providers that support OpenAI-specific params like reasoning_effort
   // (kept for potential future per-provider guards; effort is now driven by model config)
-  private static REASONING_PROVIDERS = new Set(['openai', 'zen', 'opencode-go', 'nvidia', 'openrouter', 'groq', 'minimax']);
+  private static REASONING_PROVIDERS = new Set([
+    'openai',
+    'zen',
+    'opencode-go',
+    'nvidia',
+    'openrouter',
+    'groq',
+    'minimax',
+  ]);
 
   protected buildRequest(
     model: string,
@@ -644,6 +720,8 @@ export class OpenAICompatAdapter implements ModelAdapter {
           },
         };
       });
+      const toolChoice = mapOpenAIToolChoice(config);
+      if (toolChoice !== undefined) body.tool_choice = toolChoice;
     }
     const reasoningModel = isReasoningOrModernOpenAIModel(model);
     if (config?.maxTokens != null) {
@@ -664,22 +742,24 @@ export class OpenAICompatAdapter implements ModelAdapter {
     if (effort) body.reasoning_effort = effort;
     if (config?.compactionEffort && this.provider === 'openrouter') {
       delete body.reasoning_effort;
-      body.reasoning = config.compactionEffort === 'none'
-        ? { effort: 'none', enabled: false }
-        : { effort: config.compactionEffort, enabled: true };
+      body.reasoning =
+        config.compactionEffort === 'none'
+          ? { effort: 'none', enabled: false }
+          : { effort: config.compactionEffort, enabled: true };
     }
     // SiliconFlow's DeepSeek V3.1 endpoint requires thinking disabled with tools.
-    if (this.provider === 'siliconflow' && body.tools && /deepseek-v3\.1(?:$|[-/])/i.test(model)) body.enable_thinking = false;
+    if (this.provider === 'siliconflow' && body.tools && /deepseek-v3\.1(?:$|[-/])/i.test(model))
+      body.enable_thinking = false;
     return body;
   }
 
   protected serializeMessages(messages: OpenAIMessage[], model?: string): Record<string, unknown>[] {
     const isDeepSeek = this.provider === 'deepseek' || (typeof model === 'string' && /deepseek/i.test(model));
-    const hasHistoryReasoning = messages.some(msg => typeof msg.reasoning_content === 'string');
+    const hasHistoryReasoning = messages.some((msg) => typeof msg.reasoning_content === 'string');
     const needsDeepSeekToolReasoning =
       (typeof model === 'string' && isDeepSeekReasoningModel(model)) || (isDeepSeek && hasHistoryReasoning);
 
-    return messages.map(m => {
+    return messages.map((m) => {
       const out: Record<string, unknown> = { role: m.role };
       if (Array.isArray(m.content)) {
         const cleaned = m.content
@@ -723,11 +803,15 @@ export class OpenAICompatAdapter implements ModelAdapter {
   protected buildHeaders(config?: Record<string, unknown>): Record<string, string> {
     return {
       'Content-Type': 'application/json',
-      'Authorization': `Bearer ${this.apiKey}`,
+      Authorization: `Bearer ${this.apiKey}`,
     };
   }
 
-  protected async fetchWithRetry(body: Record<string, unknown>, signal?: AbortSignal, config?: Record<string, unknown>): Promise<Response> {
+  protected async fetchWithRetry(
+    body: Record<string, unknown>,
+    signal?: AbortSignal,
+    config?: Record<string, unknown>,
+  ): Promise<Response> {
     const cacheKey = compatOptOutKey(this.baseUrl, String(body['model'] ?? ''));
     const currentBody: Record<string, unknown> = { ...body };
     let retriedWithoutStreamOptions = false;
@@ -765,11 +849,7 @@ export class OpenAICompatAdapter implements ModelAdapter {
           retriedWithoutStreamOptions = true;
           stripped = true;
         }
-        if (
-          'stop' in currentBody &&
-          !retriedWithoutStop &&
-          /\bstop(?:_sequences)?\b/i.test(err)
-        ) {
+        if ('stop' in currentBody && !retriedWithoutStop && /\bstop(?:_sequences)?\b/i.test(err)) {
           delete currentBody.stop;
           retriedWithoutStop = true;
           stripped = true;
@@ -783,7 +863,7 @@ export class OpenAICompatAdapter implements ModelAdapter {
         model: currentBody['model'],
         stream: currentBody['stream'],
         messageCount: rawMessages.length,
-        roles: rawMessages.map(m => (isRecord(m) ? String(m['role'] ?? 'unknown') : 'unknown')),
+        roles: rawMessages.map((m) => (isRecord(m) ? String(m['role'] ?? 'unknown') : 'unknown')),
         toolCount: rawTools.length,
         bodyKeys: Object.keys(currentBody),
         bodyBytes: Buffer.byteLength(JSON.stringify(currentBody), 'utf8'),

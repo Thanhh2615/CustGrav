@@ -29,17 +29,37 @@ function createAdapterForType(type: 'openai' | 'anthropic' | 'google', cfg: Prov
   // Use provider-specific adapters for optimized behavior
   switch (cfg.id) {
     case 'groq':
-      return new GroqAdapter(cfg.id, cfg.baseUrl || BUILTIN_PROVIDERS.find(p => p.id === cfg.id)?.baseUrl || '', cfg.apiKey || '');
+      return new GroqAdapter(
+        cfg.id,
+        cfg.baseUrl || BUILTIN_PROVIDERS.find((p) => p.id === cfg.id)?.baseUrl || '',
+        cfg.apiKey || '',
+      );
     case 'zen':
-      return new ZenAdapter(cfg.id, cfg.baseUrl || BUILTIN_PROVIDERS.find(p => p.id === cfg.id)?.baseUrl || '', cfg.apiKey || '');
+      return new ZenAdapter(
+        cfg.id,
+        cfg.baseUrl || BUILTIN_PROVIDERS.find((p) => p.id === cfg.id)?.baseUrl || '',
+        cfg.apiKey || '',
+      );
     case 'opencode-go':
-      return new OpencodeGoAdapter(cfg.id, cfg.baseUrl || BUILTIN_PROVIDERS.find(p => p.id === cfg.id)?.baseUrl || '', cfg.apiKey || '');
+      return new OpencodeGoAdapter(
+        cfg.id,
+        cfg.baseUrl || BUILTIN_PROVIDERS.find((p) => p.id === cfg.id)?.baseUrl || '',
+        cfg.apiKey || '',
+      );
     case 'nvidia':
-      return new NvidiaAdapter(cfg.id, cfg.baseUrl || BUILTIN_PROVIDERS.find(p => p.id === cfg.id)?.baseUrl || '', cfg.apiKey || '');
+      return new NvidiaAdapter(
+        cfg.id,
+        cfg.baseUrl || BUILTIN_PROVIDERS.find((p) => p.id === cfg.id)?.baseUrl || '',
+        cfg.apiKey || '',
+      );
   }
   switch (type) {
     case 'openai':
-      return new OpenAICompatAdapter(cfg.id, cfg.baseUrl || BUILTIN_PROVIDERS.find(p => p.id === cfg.id)?.baseUrl || '', cfg.apiKey || '');
+      return new OpenAICompatAdapter(
+        cfg.id,
+        cfg.baseUrl || BUILTIN_PROVIDERS.find((p) => p.id === cfg.id)?.baseUrl || '',
+        cfg.apiKey || '',
+      );
     case 'anthropic':
       return new AnthropicAdapter(cfg.baseUrl || '', cfg.apiKey || '');
     case 'google':

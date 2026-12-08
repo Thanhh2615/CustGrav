@@ -13,13 +13,17 @@ import {
 } from '@custgrav/kernel';
 import {
   catalogDisplayNames,
+  extractEffortSlugGroup,
   mergeAICodeOrchestratorRoles,
   mergeCloudCodeCatalog,
   mergeOrchestratorModelRoles,
+  type MergeOrchestratorRolesResult,
   type OrchestratorRoleIds,
+  type OrchestratorRolesPolicy,
 } from './model-catalog';
 import { toProtoInt32 } from './protobuf-codec';
 import { forwardingHeaders } from './google-forwarder';
+import { decodeMetadataBuffer, DecompressedResponseLimitError } from './http-helpers';
 
 type ThinkingEffortKey = Exclude<NonNullable<CustomModel['reasoningEffort']>, 'none'>;
 
@@ -76,7 +80,7 @@ export function resolveFormatForCatalog(
     return 'anthropic';
   }
   if (model.provider === 'google' || model.provider === 'google-cloudcode') return 'google';
-  if (model.provider === 'openai-responses') return 'openai-responses';
+  if (model.provider === 'openai-responses' || model.provider === 'openai-codex') return 'openai-responses';
   return 'openai';
 }
 
@@ -170,6 +174,7 @@ export function resolveModelProviderForCatalog(model: CustomModel): string {
     !model.gateway &&
     (model.apiFormat === 'google' || (!model.apiFormat && ['google', 'google-cloudcode'].includes(model.provider)));
   const combined = `${model.name || ''} ${model.externalModelName || ''}`;
+  if (model.provider === 'openai-codex') return 'MODEL_PROVIDER_OPENAI';
   if (nativeGoogle || (format === 'google' && /\bgemini\b/i.test(combined))) return 'MODEL_PROVIDER_GOOGLE';
   if (model.provider === 'anthropic' || format === 'anthropic' || /\bclaude\b/i.test(combined)) {
     return 'MODEL_PROVIDER_ANTHROPIC';
@@ -208,6 +213,7 @@ export function buildCloudCodeCatalog(
   models: CustomModel[],
   identities: Map<string, ModelIdentity>,
   upstream: unknown = {},
+  options?: { advertiseModelUrl?: boolean },
 ): Record<string, unknown> {
   const labels = catalogDisplayNames(models, upstream);
   return mergeCloudCodeCatalog(
@@ -240,6 +246,7 @@ export function buildCloudCodeCatalog(
             model: identity.placeholderId,
             apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
             modelProvider: resolveModelProviderForCatalog(model),
+            ...(options?.advertiseModelUrl ? { modelUrl: `gemini-api://${slug}` } : {}),
             // IDE 2.5.5 otherwise summarizes custom chats with its built-in M50.
             // Use its per-model checkpoint configuration so the selected custom
             // model receives the native summary request and its effort override.
@@ -260,51 +267,156 @@ export function buildCloudCodeCatalog(
   );
 }
 
+export type OrchestratorRoleIdMode = 'exact' | 'group' | 'both';
+
+export interface RoleForwardOutcome {
+  source: 'cloudcode' | 'aicode';
+  statusCode: number;
+  changed: boolean;
+  synthesized?: boolean;
+  seedDrift?: boolean;
+  parseError?: boolean;
+  contentType?: string;
+  contentEncoding?: string;
+}
+
 export function collectOptedInOrchestratorRoleIds(
   models: CustomModel[],
   resolveIdentities: (models: CustomModel[]) => Map<string, ModelIdentity>,
+  options?: { roleIdMode?: OrchestratorRoleIdMode },
 ): OrchestratorRoleIds {
-  // The language server polls listExperiments; without an opted-in model, skip the identity
-  // allocation (a file lock and a write) and forward the response untouched.
-  if (!models.some((model) => Array.isArray(model.nativeRoles) && model.nativeRoles.length > 0)) {
+  const enabledModels = models.filter((model) => model.enabled !== false);
+  // The language server polls listExperiments; without an opted-in enabled model, skip the
+  // identity allocation (a file lock and a write) and forward the response untouched.
+  if (!enabledModels.some((model) => Array.isArray(model.nativeRoles) && model.nativeRoles.length > 0)) {
     return { orchestrators: [], executors: [] };
   }
+  const roleIdMode = options?.roleIdMode ?? 'exact';
   const identities = resolveIdentities(models);
+
+  const familySuffixes = new Map<string, Set<string>>();
+  if (roleIdMode === 'group' || roleIdMode === 'both') {
+    for (const model of enabledModels) {
+      const identity = identities.get(model.name);
+      if (!identity?.placeholderId || !identity.catalogId) continue;
+      const parsed =
+        typeof extractEffortSlugGroup === 'function' ? extractEffortSlugGroup(identity.catalogId) : undefined;
+      if (!parsed) continue;
+      let suffixes = familySuffixes.get(parsed.groupKey);
+      if (!suffixes) {
+        suffixes = new Set<string>();
+        familySuffixes.set(parsed.groupKey, suffixes);
+      }
+      suffixes.add(parsed.suffix);
+    }
+  }
+
   const orchestrators: string[] = [];
   const executors: string[] = [];
   const seenOrchestrators = new Set<string>();
   const seenExecutors = new Set<string>();
-  for (const model of models) {
+  const pushUnique = (target: string[], seen: Set<string>, id: string) => {
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    target.push(id);
+  };
+
+  for (const model of enabledModels) {
     const roles = model.nativeRoles;
     if (!Array.isArray(roles) || roles.length === 0) continue;
     const identity = identities.get(model.name);
     if (!identity?.placeholderId || !identity.catalogId) continue;
-    if (roles.includes('orchestrator') && !seenOrchestrators.has(identity.catalogId)) {
-      seenOrchestrators.add(identity.catalogId);
-      orchestrators.push(identity.catalogId);
-    }
-    if (roles.includes('executor') && !seenExecutors.has(identity.catalogId)) {
-      seenExecutors.add(identity.catalogId);
-      executors.push(identity.catalogId);
+    const exactId = identity.catalogId;
+    const parsed =
+      roleIdMode !== 'exact' && typeof extractEffortSlugGroup === 'function'
+        ? extractEffortSlugGroup(exactId)
+        : undefined;
+    const groupId = parsed && (familySuffixes.get(parsed.groupKey)?.size ?? 0) >= 2 ? parsed.groupKey : undefined;
+    const emittedIds =
+      roleIdMode === 'group'
+        ? [groupId ?? exactId]
+        : roleIdMode === 'both'
+          ? groupId
+            ? [exactId, groupId]
+            : [exactId]
+          : [exactId];
+
+    for (const id of emittedIds) {
+      if (roles.includes('orchestrator')) pushUnique(orchestrators, seenOrchestrators, id);
+      if (roles.includes('executor')) pushUnique(executors, seenExecutors, id);
     }
   }
   return { orchestrators, executors };
 }
 
+function readMendelFlagFromContainer(container: unknown): boolean | undefined {
+  if (Array.isArray(container)) {
+    const mendel = container.find(
+      (entry) =>
+        Boolean(entry) &&
+        typeof entry === 'object' &&
+        !Array.isArray(entry) &&
+        ((entry as Record<string, unknown>).name === 'use-aicode-mendel' ||
+          (entry as Record<string, unknown>).key === 'use-aicode-mendel'),
+    ) as Record<string, unknown> | undefined;
+    if (!mendel) return undefined;
+    return mendel.boolValue === true || mendel.bool_value === true;
+  }
+  if (container && typeof container === 'object') {
+    const map = container as Record<string, unknown>;
+    if (!Object.prototype.hasOwnProperty.call(map, 'use-aicode-mendel')) return undefined;
+    const entry = map['use-aicode-mendel'];
+    if (typeof entry === 'boolean') return entry;
+    if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      const obj = entry as Record<string, unknown>;
+      return obj.boolValue === true || obj.bool_value === true;
+    }
+  }
+  return undefined;
+}
+
 /** Read-only check for upstream `use-aicode-mendel` flag. Returns undefined when absent. */
 export function detectAicodeMendelFlag(upstream: unknown): boolean | undefined {
   if (!upstream || typeof upstream !== 'object' || Array.isArray(upstream)) return undefined;
-  const flags = (upstream as { flags?: unknown }).flags;
-  if (!Array.isArray(flags)) return undefined;
-  const mendel = flags.find(
-    (entry) =>
-      Boolean(entry) &&
-      typeof entry === 'object' &&
-      !Array.isArray(entry) &&
-      (entry as Record<string, unknown>).name === 'use-aicode-mendel',
-  ) as Record<string, unknown> | undefined;
-  if (!mendel) return undefined;
-  return mendel.boolValue === true || mendel.bool_value === true;
+  const root = upstream as Record<string, unknown>;
+  for (const key of ['flags', 'experimentFlags', 'experiment_flags'] as const) {
+    const detected = readMendelFlagFromContainer(root[key]);
+    if (detected !== undefined) return detected;
+  }
+  for (const cfgKey of ['experimentConfig', 'experiment_config'] as const) {
+    const cfg = root[cfgKey];
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
+    const cfgObj = cfg as Record<string, unknown>;
+    for (const key of ['experimentFlags', 'experiment_flags', 'flags'] as const) {
+      const detected = readMendelFlagFromContainer(cfgObj[key]);
+      if (detected !== undefined) return detected;
+    }
+  }
+  return undefined;
+}
+
+function headerToString(value: string | string[] | undefined): string | undefined {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.join(', ');
+  return undefined;
+}
+
+function prepareMetadataForwardHeaders(
+  req: http.IncomingMessage,
+  body: Buffer,
+  parsedUrl: URL,
+): http.OutgoingHttpHeaders {
+  const fwdHeaders = forwardingHeaders(req.headers);
+  fwdHeaders['host'] = parsedUrl.host;
+  delete fwdHeaders['accept-encoding'];
+  delete fwdHeaders['if-none-match'];
+  delete fwdHeaders['if-modified-since'];
+  if ((req.method === 'GET' || req.method === 'HEAD') && body.length === 0) {
+    delete fwdHeaders['content-length'];
+  } else {
+    fwdHeaders['content-length'] = String(body.length);
+  }
+  return fwdHeaders;
 }
 
 /** Forward the native model catalog and add saved models; any upstream failure lists saved models only. */
@@ -315,15 +427,18 @@ export function forwardCloudCodeCatalog(
   targetUrl: string,
   buildCatalog: (upstream: unknown) => Record<string, unknown>,
   deps: CatalogForwardDeps,
+  onUpstreamCatalog?: (upstream: unknown) => void,
 ): void {
   const parsedUrl = new URL(req.url!, targetUrl);
-  const fwdHeaders = forwardingHeaders(req.headers);
-  fwdHeaders['host'] = parsedUrl.host;
-  fwdHeaders['content-length'] = String(body.length);
-  delete fwdHeaders['accept-encoding'];
+  const fwdHeaders = prepareMetadataForwardHeaders(req, body, parsedUrl);
 
   let responded = false;
+  let googleReq: http.ClientRequest | undefined;
+  const onClose = () => {
+    if (!responded && !res.writableEnded) googleReq?.destroy();
+  };
   const reply = (catalog: unknown = {}, failure?: string) => {
+    res.removeListener?.('close', onClose);
     if (responded || res.headersSent || res.writableEnded || res.destroyed || res.socket?.destroyed) return;
     responded = true;
     // Log the reason: otherwise a missing native list only shows up as a picker with saved models.
@@ -335,7 +450,7 @@ export function forwardCloudCodeCatalog(
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(buildCatalog(catalog)));
   };
-  const googleReq = deps.httpsRequest(
+  googleReq = deps.httpsRequest(
     parsedUrl,
     { method: req.method, headers: fwdHeaders as Record<string, string> },
     (googleRes) => {
@@ -346,7 +461,7 @@ export function forwardCloudCodeCatalog(
         length += bytes.length;
         if (length > 8 * 1024 * 1024) {
           reply({}, 'response larger than 8 MB');
-          googleReq.destroy();
+          googleReq?.destroy();
           return;
         }
         chunks.push(bytes);
@@ -359,9 +474,26 @@ export function forwardCloudCodeCatalog(
           return;
         }
         try {
-          reply(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-        } catch {
-          reply({}, 'unreadable response');
+          const decoded = decodeMetadataBuffer(
+            Buffer.concat(chunks),
+            googleRes.headers?.['content-encoding'],
+            8 * 1024 * 1024,
+          );
+          const parsed = JSON.parse(decoded.toString('utf8'));
+          try {
+            onUpstreamCatalog?.(parsed);
+          } catch {
+            // Catalog observer errors must never break catalog forwarding.
+          }
+          reply(parsed);
+        } catch (error) {
+          if (error instanceof DecompressedResponseLimitError) {
+            reply({}, 'decompressed response larger than 8 MB');
+          } else if (error instanceof Error && /content-encoding/i.test(error.message)) {
+            reply({}, 'unsupported content-encoding');
+          } else {
+            reply({}, 'unreadable response');
+          }
         }
       });
     },
@@ -369,9 +501,10 @@ export function forwardCloudCodeCatalog(
   // Install before headers arrive: an upstream that never sends headers still gets a bounded fallback.
   googleReq.setTimeout(30_000, () => {
     reply({}, 'timed out');
-    googleReq.destroy();
+    googleReq?.destroy();
   });
   googleReq.on('error', (error) => reply({}, error.message));
+  res.once?.('close', onClose);
   deps.trackUpstream(googleReq);
 
   if (body.length > 0) googleReq.write(body);
@@ -385,18 +518,27 @@ function forwardRoleInjectedConfig(
   targetUrl: string,
   roleIds: OrchestratorRoleIds,
   label: string,
-  mergeRoles: (parsed: unknown, roles: OrchestratorRoleIds) => { changed: boolean; payload: unknown },
+  source: 'cloudcode' | 'aicode',
+  mergeRoles: (
+    parsed: unknown,
+    roles: OrchestratorRoleIds,
+    policy?: OrchestratorRolesPolicy,
+  ) => MergeOrchestratorRolesResult,
   inspectExperimentsFlags: (upstream: unknown) => void,
   deps: CatalogForwardDeps,
+  policy?: OrchestratorRolesPolicy,
+  onOutcome?: (outcome: RoleForwardOutcome) => void,
 ): void {
   const parsedUrl = new URL(req.url!, targetUrl);
-  const fwdHeaders = forwardingHeaders(req.headers);
-  fwdHeaders['host'] = parsedUrl.host;
-  fwdHeaders['content-length'] = String(body.length);
-  delete fwdHeaders['accept-encoding'];
+  const fwdHeaders = prepareMetadataForwardHeaders(req, body, parsedUrl);
 
   let responded = false;
+  let upstreamReq: http.ClientRequest | undefined;
+  const onClose = () => {
+    if (!responded && !res.writableEnded) upstreamReq?.destroy();
+  };
   const fail = (status: number, message: string) => {
+    res.removeListener?.('close', onClose);
     if (responded || deps.isStopping() || res.destroyed || res.writableEnded || res.socket?.destroyed) return;
     responded = true;
     if (res.headersSent) {
@@ -407,7 +549,7 @@ function forwardRoleInjectedConfig(
     res.end(JSON.stringify({ error: { message } }));
   };
 
-  const upstreamReq = deps.httpsRequest(
+  upstreamReq = deps.httpsRequest(
     parsedUrl,
     { method: req.method, headers: fwdHeaders as Record<string, string> },
     (upstreamRes) => {
@@ -421,7 +563,7 @@ function forwardRoleInjectedConfig(
         if (length > 8 * 1024 * 1024) {
           overflow = true;
           fail(502, `Upstream ${label} response exceeded 8 MB`);
-          upstreamReq.destroy();
+          upstreamReq?.destroy();
           return;
         }
         chunks.push(bytes);
@@ -429,40 +571,78 @@ function forwardRoleInjectedConfig(
       upstreamRes.on('error', () => fail(502, `Upstream ${label} response error`));
       upstreamRes.on('aborted', () => fail(502, `Upstream ${label} response aborted`));
       upstreamRes.on('end', () => {
+        res.removeListener?.('close', onClose);
         if (overflow || responded || deps.isStopping() || res.destroyed || res.writableEnded || res.socket?.destroyed) {
           return;
         }
         responded = true;
         const rawBody = Buffer.concat(chunks);
-        const resHeaders = forwardingHeaders(upstreamRes.headers);
+        const resHeaders = forwardingHeaders(upstreamRes.headers || {});
         let outBody = rawBody;
-        resHeaders['content-length'] = String(rawBody.length);
-        const encoding = upstreamRes.headers['content-encoding'];
-        const uncompressed = !encoding || String(encoding).toLowerCase() === 'identity';
-        if (upstreamRes.statusCode && upstreamRes.statusCode >= 200 && upstreamRes.statusCode < 300 && uncompressed) {
+        if (req.method !== 'HEAD') {
+          resHeaders['content-length'] = String(rawBody.length);
+        }
+        const statusCode = upstreamRes.statusCode || 502;
+        if (upstreamRes.statusCode === 200 && req.method !== 'HEAD') {
           try {
-            const parsed = JSON.parse(rawBody.toString('utf8'));
+            const decoded = decodeMetadataBuffer(rawBody, upstreamRes.headers?.['content-encoding'], 8 * 1024 * 1024);
+            const parsed = JSON.parse(decoded.toString('utf8'));
             inspectExperimentsFlags(parsed);
-            const merged = mergeRoles(parsed, roleIds);
+            const merged = mergeRoles(parsed, roleIds, policy);
             if (merged.changed) {
               outBody = Buffer.from(JSON.stringify(merged.payload), 'utf8');
               delete resHeaders['content-encoding'];
+              delete resHeaders['etag'];
+              delete resHeaders['content-md5'];
+              delete resHeaders['content-digest'];
+              delete resHeaders['digest'];
+              delete resHeaders['repr-digest'];
+              delete resHeaders['last-modified'];
               resHeaders['content-length'] = String(outBody.length);
             }
+            try {
+              onOutcome?.({
+                source,
+                statusCode: 200,
+                changed: merged.changed,
+                ...(merged.synthesized ? { synthesized: true } : {}),
+                ...(merged.seedDrift ? { seedDrift: true } : {}),
+              });
+            } catch {
+              // Telemetry callback must never fail response forwarding.
+            }
           } catch {
-            /* Malformed or non-JSON upstream responses pass through unchanged. */
+            try {
+              onOutcome?.({
+                source,
+                statusCode: 200,
+                changed: false,
+                parseError: true,
+                contentType: headerToString(upstreamRes.headers?.['content-type']),
+                contentEncoding: headerToString(upstreamRes.headers?.['content-encoding']),
+              });
+            } catch {
+              // Telemetry callback must never fail response forwarding.
+            }
+          }
+        } else {
+          try {
+            onOutcome?.({ source, statusCode, changed: false });
+          } catch {
+            // Telemetry callback must never fail response forwarding.
           }
         }
-        res.writeHead(upstreamRes.statusCode || 502, resHeaders);
+        res.writeHead(statusCode, resHeaders);
         res.end(outBody);
       });
     },
   );
   upstreamReq.setTimeout(30_000, () => {
     fail(502, `Upstream ${label} request timed out`);
-    upstreamReq.destroy();
+    upstreamReq?.destroy();
   });
   upstreamReq.on('error', (error) => fail(502, error.message));
+  res.once?.('close', onClose);
   deps.trackUpstream(upstreamReq);
 
   if (body.length > 0) upstreamReq.write(body);
@@ -478,6 +658,8 @@ export function forwardAICodeFetchConfig(
   roleIds: OrchestratorRoleIds,
   inspectExperimentsFlags: (upstream: unknown) => void,
   deps: CatalogForwardDeps,
+  policy?: OrchestratorRolesPolicy,
+  onOutcome?: (outcome: RoleForwardOutcome) => void,
 ): void {
   forwardRoleInjectedConfig(
     req,
@@ -486,9 +668,12 @@ export function forwardAICodeFetchConfig(
     targetUrl,
     roleIds,
     'AICode config',
+    'aicode',
     mergeAICodeOrchestratorRoles,
     inspectExperimentsFlags,
     deps,
+    policy,
+    onOutcome,
   );
 }
 
@@ -501,6 +686,8 @@ export function forwardCloudCodeExperiments(
   roleIds: OrchestratorRoleIds,
   inspectExperimentsFlags: (upstream: unknown) => void,
   deps: CatalogForwardDeps,
+  policy?: OrchestratorRolesPolicy,
+  onOutcome?: (outcome: RoleForwardOutcome) => void,
 ): void {
   forwardRoleInjectedConfig(
     req,
@@ -509,8 +696,11 @@ export function forwardCloudCodeExperiments(
     targetUrl,
     roleIds,
     'experiments',
+    'cloudcode',
     mergeOrchestratorModelRoles,
     inspectExperimentsFlags,
     deps,
+    policy,
+    onOutcome,
   );
 }

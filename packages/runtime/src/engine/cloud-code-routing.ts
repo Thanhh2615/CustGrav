@@ -89,7 +89,7 @@ interface CallerRoute {
   origin: string;
   expiresAt: number;
 }
-function callerKey(headers: IncomingHttpHeaders): string | undefined {
+export function callerKey(headers: IncomingHttpHeaders): string | undefined {
   const authorization = headers.authorization;
   if (typeof authorization !== 'string' || authorization.length > 16384) return undefined;
   const bearer = /^Bearer[\t ]+(\S+)[\t ]*$/i.exec(authorization);

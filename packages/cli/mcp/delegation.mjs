@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -14,6 +14,16 @@ const MAX_REQUEST_BYTES = 256 * 1024;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 120000;
 const MODE = 'text-only';
+function readPackageVersion() {
+  try {
+    const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'package.json');
+    const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    return typeof parsed?.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '2.0.0';
+  } catch {
+    return '2.0.0';
+  }
+}
+const PACKAGE_VERSION = readPackageVersion();
 class DelegationError extends Error {}
 const fail = (message) => new DelegationError(message);
 const textResult = (text, isError = false) => ({ content: [{ type: 'text', text }], ...(isError ? { isError } : {}) });
@@ -54,7 +64,7 @@ function readState(dataDirectory) {
     return value;
   } catch (error) {
     if (error instanceof DelegationError) throw error;
-    if (error?.code === 'ENOENT') throw fail('The owned proxy is not running. Start it with npm run proxy:start using the same data directory.');
+    if (error?.code === 'ENOENT') throw fail('The owned proxy is not running. Start it with custgrav proxy start using the same data directory.');
     throw fail('Cannot read valid proxy state.');
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
@@ -108,7 +118,7 @@ function requestJson(state, route, { signal, body, limit = MAX_RESPONSE_BYTES })
       response?.destroy(); req.destroy();
     };
     signal.addEventListener('abort', abort, { once: true });
-    req.on('error', () => finish(fail('Cannot reach the owned proxy. Start it with npm run proxy:start using the same data directory.')));
+    req.on('error', () => finish(fail('Cannot reach the owned proxy. Start it with custgrav proxy start using the same data directory.')));
     if (signal.aborted) abort(); else req.end(body === undefined ? undefined : JSON.stringify(body));
   });
 }
@@ -201,7 +211,7 @@ export const DELEGATION_TOOLS = [
 ];
 
 export function createDelegationServer(options, { timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
-  const server = new Server({ name: 'custgrav-delegation', version: '2.0.0' }, {
+  const server = new Server({ name: 'custgrav-delegation', version: PACKAGE_VERSION }, {
     capabilities: { tools: {} },
     instructions: 'Use saved custom models for independent text-only tasks. This server does not implement native IDE subagents or provide child tools/files. The owned model proxy must already be running.',
   });

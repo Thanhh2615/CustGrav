@@ -122,10 +122,7 @@ function localKey(create: boolean): Buffer {
     const dirBeforeCreate = assertSafeKeyDirectory(directory, trustedHomeBase);
     assertPathSegmentSafe(filename, 'file');
     const writeFlags =
-      (fsConstants.O_WRONLY ?? 1) |
-      (fsConstants.O_CREAT ?? 64) |
-      (fsConstants.O_EXCL ?? 128) |
-      noFollowFlag;
+      (fsConstants.O_WRONLY ?? 1) | (fsConstants.O_CREAT ?? 64) | (fsConstants.O_EXCL ?? 128) | noFollowFlag;
     let createFd: number | undefined;
     try {
       createFd = fs.openSync(filename, writeFlags, 0o600);
@@ -291,7 +288,7 @@ export function decryptString(encryptedText: string): string {
     try {
       const bytes = Buffer.from(encryptedText.slice(10), 'base64');
       if (bytes.length < 28) throw new Error('Truncated ciphertext');
-      const cipher = createDecipheriv('aes-256-gcm', localKey(false), bytes.subarray(0, 12));
+      const cipher = createDecipheriv('aes-256-gcm', localKey(false), bytes.subarray(0, 12), { authTagLength: 16 });
       cipher.setAuthTag(bytes.subarray(12, 28));
       return Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString('utf8');
     } catch (error) {

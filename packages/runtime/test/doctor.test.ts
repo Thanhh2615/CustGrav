@@ -65,6 +65,10 @@ describe('read-only diagnostics', () => {
     const report = await diagnose({ ...f, dist: path.join(f.directory, 'absent-build') });
     expect(report.healthy).toBe(false);
     expect(report.checks.find((check) => check.name === 'build').status).toBe('error');
+    const modelsCheck = report.checks.find((check) => check.name === 'models');
+    expect(modelsCheck.status).toBe('error');
+    expect(modelsCheck.message).not.toContain('JSON syntax');
+    expect(modelsCheck.message).toMatch(/missing from dist/i);
     expect(fs.readFileSync(f.models, 'utf8')).toBe(before);
   });
   it('validates configuration and warns about missing fallbacks without exposing credentials', async () => {
@@ -180,6 +184,54 @@ describe('read-only diagnostics', () => {
     expect(logCheck).toBeDefined();
     expect(logCheck.status).toBe('info');
     expect(logCheck.message).toContain('aicode.googleapis.com');
+    expect(logCheck.message).toContain('AICODE_ENDPOINT_URL');
+    expect(logCheck.message).toContain('custgrav up');
+    expect(logCheck.message).toContain('custgrav host');
+    expect(logCheck.message).toContain('ide apply');
+    expect(logCheck.message).toContain('zero-patch launch');
+
+    // When proxy /health reports orchestratorRoles.aicodeFetchConfigSeen=true and seedDrift=true
+    const seenServer = http.createServer((_req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          status: 'ok',
+          aicodeMendelActive: true,
+          orchestratorRoles: { aicodeFetchConfigSeen: true, seedDrift: true },
+        }),
+      );
+    });
+    servers.push(seenServer);
+    await new Promise<void>((resolve) => seenServer.listen(0, '127.0.0.1', resolve));
+    const seenUrl = `http://127.0.0.1:${(seenServer.address() as AddressInfo).port}`;
+
+    const viaSeen = await diagnose({ ...f, proxyUrl: seenUrl, gatewayUrl: seenUrl });
+    expect(viaSeen.healthy).toBe(true);
+    const okCheck = viaSeen.checks.find((check: { name: string }) => check.name === 'orchestrator roles');
+    expect(okCheck?.status).toBe('ok');
+    expect(okCheck?.message).toContain(':fetchConfig');
+    const driftCheck = viaSeen.checks.find((check: { name: string }) => check.name === 'orchestrator roles seed drift');
+    expect(driftCheck?.status).toBe('warning');
+
+    // Direct aicodeFetchConfigSeen=true without CCPA/log Mendel flags reports ok (:fetchConfig requests observed)
+    const seenOnlyServer = http.createServer((_req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          status: 'ok',
+          orchestratorRoles: { aicodeFetchConfigSeen: true, seedDrift: false },
+        }),
+      );
+    });
+    servers.push(seenOnlyServer);
+    await new Promise<void>((resolve) => seenOnlyServer.listen(0, '127.0.0.1', resolve));
+    const seenOnlyUrl = `http://127.0.0.1:${(seenOnlyServer.address() as AddressInfo).port}`;
+
+    const viaSeenOnly = await diagnose({ ...f, proxyUrl: seenOnlyUrl, gatewayUrl: seenOnlyUrl });
+    const seenOnlyCheck = viaSeenOnly.checks.find((check: { name: string }) => check.name === 'orchestrator roles');
+    expect(seenOnlyCheck?.status).toBe('ok');
+    expect(seenOnlyCheck?.message).toContain(':fetchConfig');
+    expect(seenOnlyCheck?.message).not.toContain('AICode Mendel (aicode.googleapis.com) is active');
   });
 
   it('warns about disabled and self-referencing fallbacks without exposing credentials', async () => {

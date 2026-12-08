@@ -14,8 +14,8 @@ function getLiteContextContent(): string | null {
 
   // Try to find agent-context-lite.md
   // Check env var first, then fall back to path relative to proxy/src (two levels up to repo root)
-  const litePath = process.env.AGENT_CONTEXT_LITE_PATH
-    || path.resolve(__dirname, '..', '..', 'templates', 'context-lite.md');
+  const litePath =
+    process.env.AGENT_CONTEXT_LITE_PATH || path.resolve(__dirname, '..', '..', 'templates', 'context-lite.md');
 
   if (fs.existsSync(litePath)) {
     _liteContextContent = fs.readFileSync(litePath, 'utf-8');
@@ -52,7 +52,7 @@ export function injectContext(mapped: MappedRequest, contextStripMode: string): 
   // Inject mapped.system as a real system-role message so it
   // reaches the model.
   if (mapped.system) {
-    if (!mapped.messages.some(msg => msg.role === 'system')) {
+    if (!mapped.messages.some((msg) => msg.role === 'system')) {
       mapped.messages.unshift({
         role: 'system' as const,
         content: mapped.system,

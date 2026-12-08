@@ -521,4 +521,78 @@ describe('AICode Mendel fetchConfig and generation boundaries', () => {
     expect(JSON.parse(result.body.toString('utf8'))).toEqual({ path: '/v1alpha:listSomething' });
     expect(proxy.forwarded[0].target).toBe('https://aicode.googleapis.com/v1alpha:listSomething');
   });
+
+  it('normalizes paths, routes GET/POST v1beta/v1main :fetchConfig to AICode, and blocks traversal or v1beta/models hijacking', async () => {
+    const normalizePathname = (googleForwarder as Record<string, unknown>).normalizeRequestPathname as (
+      rawUrl: string,
+    ) => string;
+    const isFetchConfig = (googleForwarder as Record<string, unknown>).isAICodeFetchConfigPath as (
+      pathname: string,
+      rawUrl?: string,
+    ) => boolean;
+
+    expect(typeof normalizePathname).toBe('function');
+    expect(typeof isFetchConfig).toBe('function');
+
+    expect(normalizePathname('/v1beta:fetchConfig?alt=json')).toBe('/v1beta:fetchConfig');
+    expect(normalizePathname('/v1alpha/../v1beta/models:fetchConfig')).toBe('/v1beta/models:fetchConfig');
+
+    expect(isFetchConfig('/v1alpha:fetchConfig', '/v1alpha:fetchConfig?x=1')).toBe(true);
+    expect(isFetchConfig('/v1beta:fetchConfig', '/v1beta:fetchConfig')).toBe(true);
+    expect(isFetchConfig('/v1main:fetchConfig', '/v1main:fetchConfig')).toBe(true);
+    expect(isFetchConfig('/v1alpha/projects/proj-1:fetchConfig', '/v1alpha/projects/proj-1:fetchConfig')).toBe(true);
+    expect(isFetchConfig('/v1beta/models:fetchConfig', '/v1beta/models:fetchConfig')).toBe(false);
+    expect(isFetchConfig('/v1beta/models/gemini:fetchConfig', '/v1beta/models/gemini:fetchConfig')).toBe(false);
+    expect(isFetchConfig('/v1beta:fetchConfig', '/v1alpha/../v1beta:fetchConfig')).toBe(false);
+    expect(isFetchConfig('/v1alpha/%2e%2e:fetchConfig', '/v1alpha/%2e%2e:fetchConfig')).toBe(false);
+    expect(isFetchConfig('/v1alpha/a..b:fetchConfig', '/v1alpha/a..b:fetchConfig')).toBe(false);
+
+    const upstream = await serve((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        if (req.url?.includes(':fetchConfig')) {
+          res.end(
+            JSON.stringify({
+              experimentConfig: {
+                experimentFlags: [
+                  {
+                    name: 'orchestrator-model-roles',
+                    stringValue: JSON.stringify({ orchestrators: ['gemini-4-neon'], executors: [] }),
+                  },
+                ],
+              },
+            }),
+          );
+          return;
+        }
+        res.end(JSON.stringify({ url: req.url, geminiPassthrough: 'https://generativelanguage.googleapis.com' }));
+      });
+    });
+    const proxy = await proxyFixture(upstream, [makeModel('models/planner', { nativeRoles: ['orchestrator'] })]);
+
+    const postBeta = await request(`${proxy.url}/v1beta:fetchConfig?next=v1internal`, {
+      method: 'POST',
+      body: Buffer.from('{}'),
+    });
+    expect(postBeta.status).toBe(200);
+    expect(proxy.forwarded[0].target).toBe('https://aicode.googleapis.com/v1beta:fetchConfig?next=v1internal');
+    const postBetaFlags = (
+      JSON.parse(postBeta.body.toString('utf8')) as { experimentConfig: { experimentFlags: { stringValue: string }[] } }
+    ).experimentConfig.experimentFlags;
+    expect(JSON.parse(postBetaFlags[0].stringValue).orchestrators).toHaveLength(2);
+
+    // Query parameter containing `v1internal` on a Gemini route must NOT route to Cloud Code or rewrite body URLs.
+    const geminiWithQuery = await request(`${proxy.url}/v1beta/models/gemini-2.5-pro:countTokens?x=v1internal`, {
+      method: 'POST',
+      body: Buffer.from('{}'),
+    });
+    expect(geminiWithQuery.status).toBe(200);
+    expect(proxy.forwarded[1].target).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:countTokens?x=v1internal',
+    );
+    expect(JSON.parse(geminiWithQuery.body.toString('utf8')).geminiPassthrough).toBe(
+      'https://generativelanguage.googleapis.com',
+    );
+  });
 });

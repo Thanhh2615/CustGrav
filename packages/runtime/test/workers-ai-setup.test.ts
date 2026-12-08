@@ -621,4 +621,14 @@ describe('Cloudflare transport and CLI boundaries', () => {
     expect(output).toContain('*');
     await expect(maskedPrompt('Secret: ', { isTTY: false }, { isTTY: false })).rejects.toThrow('environment variable');
   });
+
+  it('prints updated custgrav workers-ai usage and valid docs/guides/workers-ai.md link for --help', async () => {
+    const lines: string[] = [];
+    await runWorkersAiCli(['--help'], { write: (text: string) => lines.push(text) });
+    const help = lines.join('\n');
+    expect(help).toContain('custgrav workers-ai wizard');
+    expect(help).toContain('docs/guides/workers-ai.md');
+    expect(help).not.toContain('docs/workers-ai-setup.md');
+    expect(help).not.toContain('npm run workers-ai:setup');
+  });
 });

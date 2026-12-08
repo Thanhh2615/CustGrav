@@ -8,9 +8,11 @@ window.addEventListener('DOMContentLoaded', () => {
   const IGNORED_MUTATION_SELECTOR =
     '[data-agy-context-ring], [data-agy-powertools-root], .pt-tip-pop, [data-markdown-root], ' +
     '[data-testid="planner-response-text"], [contenteditable="true"], .agy-trigger-effort';
-  const composerSelector = '[data-testid="agent-input-box"], .no-focus-agent-input, ' +
+  const composerSelector =
+    '[data-testid="agent-input-box"], .no-focus-agent-input, ' +
     '[role="combobox"][contenteditable="true"][aria-label="Message input"]';
-  const triggerSelector = '[data-testid="model-selector-trigger"], button[aria-label*="Select model" i], ' +
+  const triggerSelector =
+    '[data-testid="model-selector-trigger"], button[aria-label*="Select model" i], ' +
     'button[aria-label*="Choose model" i], button[aria-label*="Switch model" i]';
   type Usage = {
     conversationId: string;
@@ -37,7 +39,8 @@ window.addEventListener('DOMContentLoaded', () => {
   const states = new Map<HTMLElement, State>();
   const toolbarParents = new Set<HTMLElement>();
   const style = document.createElement('style');
-  style.textContent = '[data-agy-context-toolbar]{display:inline-flex!important;align-items:center;gap:2px;max-width:100%}' +
+  style.textContent =
+    '[data-agy-context-toolbar]{display:inline-flex!important;align-items:center;gap:2px;max-width:100%}' +
     '[data-agy-context-toolbar]>[data-testid="model-selector-trigger"]{min-width:0;flex:0 1 auto}';
   document.head.append(style);
   const limits = new Map<string, { maxTokens: number; limitSource: Usage['limitSource']; expires: number }>();
@@ -60,14 +63,21 @@ window.addEventListener('DOMContentLoaded', () => {
     }
     return true;
   };
-  const cleanText = (raw: string) => raw.replace(/[▾▲▼◂▸◀▶]/g, '').replace(/\s+/g, ' ').trim();
+  const cleanText = (raw: string) =>
+    raw
+      .replace(/[▾▲▼◂▸◀▶]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
   const readFilteredText = (node: Node, includeOpacity70: boolean): string => {
     let out = '';
     for (const child of Array.from(node.childNodes)) {
       if (child.nodeType === 3) out += child.textContent || '';
       else if (child.nodeType === 1) {
         const el = child as Element;
-        if (el.classList?.contains('agy-trigger-effort') || (!includeOpacity70 && el.classList?.contains('opacity-70'))) {
+        if (
+          el.classList?.contains('agy-trigger-effort') ||
+          (!includeOpacity70 && el.classList?.contains('opacity-70'))
+        ) {
           continue;
         }
         out += readFilteredText(el, includeOpacity70);
@@ -77,7 +87,8 @@ window.addEventListener('DOMContentLoaded', () => {
   };
   const text = (element: HTMLElement) =>
     cleanText(readFilteredText(element, false)) || cleanText(readFilteredText(element, true));
-  const idFrom = (value: unknown): string | undefined => typeof value === 'string' && uuid.test(value) ? value : undefined;
+  const idFrom = (value: unknown): string | undefined =>
+    typeof value === 'string' && uuid.test(value) ? value : undefined;
   const titleFrom = (value: unknown): string | undefined => {
     if (typeof value !== 'string') return undefined;
     const trimmed = value.replace(/\s+/g, ' ').trim();
@@ -87,8 +98,10 @@ window.addEventListener('DOMContentLoaded', () => {
     // Native 2.23 also puts .no-focus-agent-input on the model toolbar itself.
     // A composer must contain an editor; a styling class alone is not an editor.
     const editorSelector = 'textarea, [role="combobox"][contenteditable="true"]';
-    const candidates = Array.from(document.querySelectorAll<HTMLElement>(composerSelector))
-      .filter((candidate) => visible(candidate) && (candidate.matches(editorSelector) || candidate.querySelector(editorSelector)));
+    const candidates = Array.from(document.querySelectorAll<HTMLElement>(composerSelector)).filter(
+      (candidate) =>
+        visible(candidate) && (candidate.matches(editorSelector) || candidate.querySelector(editorSelector)),
+    );
     return candidates
       .filter((candidate) => !candidates.some((other) => other !== candidate && candidate.contains(other)))
       .sort((a, b) => Number(b.matches(editorSelector)) - Number(a.matches(editorSelector)));
@@ -117,7 +130,11 @@ window.addEventListener('DOMContentLoaded', () => {
     // Standalone 2.23 uses a Lexical contenteditable. Its model toolbar is a sibling,
     // so stop at the closest container with one model control instead of searching the page.
     if (composer.matches('[data-lexical-editor], [contenteditable="true"]')) {
-      for (let depth = 0; !trigger && depth < 6 && scope.parentElement && scope.parentElement !== document.body; depth++) {
+      for (
+        let depth = 0;
+        !trigger && depth < 6 && scope.parentElement && scope.parentElement !== document.body;
+        depth++
+      ) {
         scope = scope.parentElement;
         const controls = Array.from(scope.querySelectorAll<HTMLElement>(triggerSelector)).filter(visible);
         if (controls.length > 1) break;
@@ -128,10 +145,17 @@ window.addEventListener('DOMContentLoaded', () => {
       trigger = Array.from(scope.querySelectorAll<HTMLElement>('button, [role="button"]')).find((button) => {
         if (button.hasAttribute('data-agy-context-ring') || !visible(button)) return false;
         const name = text(button);
-        if (!name || name.length > 120 || /attach|add context|mention|send|submit/i.test(button.getAttribute('aria-label') || '')) return false;
-        return customNames.includes(name.toLowerCase()) ||
+        if (
+          !name ||
+          name.length > 120 ||
+          /attach|add context|mention|send|submit/i.test(button.getAttribute('aria-label') || '')
+        )
+          return false;
+        return (
+          customNames.includes(name.toLowerCase()) ||
           (/\b(gemini|claude|sonnet|opus|haiku|gpt|deepseek|qwen|llama|mistral)\b/i.test(name) &&
-            !!button.querySelector('svg, .codicon-chevron-down'));
+            !!button.querySelector('svg, .codicon-chevron-down'))
+        );
       });
     }
     if (!trigger || !visible(trigger)) return undefined;
@@ -151,7 +175,10 @@ window.addEventListener('DOMContentLoaded', () => {
       conversationTitle(composer) ||
       conversationTitle(trigger) ||
       (panel ? conversationTitle(panel) : undefined) ||
-      titleFrom(panel?.querySelector<HTMLElement>('[data-testid="conversation-title"], [data-testid="cascade-title"]')?.textContent);
+      titleFrom(
+        panel?.querySelector<HTMLElement>('[data-testid="conversation-title"], [data-testid="cascade-title"]')
+          ?.textContent,
+      );
     return {
       trigger,
       modelName,
@@ -177,13 +204,15 @@ window.addEventListener('DOMContentLoaded', () => {
       : estimated
         ? `Visible transcript estimate: ~${count.toLocaleString('en-US')} tokens`
         : 'Context usage unavailable';
-    if (limit) description += ` / ${limit.toLocaleString('en-US')} context limit (${usage?.limitSource === 'configured' ? 'configured' : 'public catalog'})`;
+    if (limit)
+      description += ` / ${limit.toLocaleString('en-US')} context limit (${usage?.limitSource === 'configured' ? 'configured' : 'public catalog'})`;
     if (measured) {
       description += '. Measured from latest provider response.';
     } else {
       description += '. Hidden prompts, tool definitions and images are not included; actual usage can be higher.';
     }
-    if (!target.conversationId && !usage?.conversationId) description += ' The open conversation could not be identified.';
+    if (!target.conversationId && !usage?.conversationId)
+      description += ' The open conversation could not be identified.';
     if (!limit) description += ' Click to look up the model limit in the public catalog.';
     if (ring.title !== description) {
       ring.title = description;
@@ -245,10 +274,15 @@ window.addEventListener('DOMContentLoaded', () => {
       state.target = current;
       if (typeof usage.maxTokens === 'number' && Number.isSafeInteger(usage.maxTokens) && usage.maxTokens > 0) {
         if (usage.limitSource === 'public-catalog')
-          limits.set(requested.modelName, { maxTokens: usage.maxTokens, limitSource: usage.limitSource, expires: Date.now() + 300_000 });
+          limits.set(requested.modelName, {
+            maxTokens: usage.maxTokens,
+            limitSource: usage.limitSource,
+            expires: Date.now() + 300_000,
+          });
       } else {
         const cached = limits.get(requested.modelName);
-        if (cached && Date.now() < cached.expires) Object.assign(usage, { maxTokens: cached.maxTokens, limitSource: cached.limitSource });
+        if (cached && Date.now() < cached.expires)
+          Object.assign(usage, { maxTokens: cached.maxTokens, limitSource: cached.limitSource });
       }
       const hasValidCurrent =
         (usage.source === 'measured' || usage.source === 'estimated') &&
@@ -259,9 +293,7 @@ window.addEventListener('DOMContentLoaded', () => {
         typeof state.usage.currentTokens === 'number' &&
         Number.isFinite(state.usage.currentTokens);
       const sameConversation =
-        !usage.conversationId ||
-        !state.usage?.conversationId ||
-        usage.conversationId === state.usage.conversationId;
+        !usage.conversationId || !state.usage?.conversationId || usage.conversationId === state.usage.conversationId;
       if (!hasValidCurrent && hasValidPrevious && sameConversation) {
         state.usage = {
           ...state.usage!,
@@ -297,12 +329,22 @@ window.addEventListener('DOMContentLoaded', () => {
     if (!namesPending && Date.now() - namesAt > 30_000) {
       namesAt = Date.now();
       namesPending = true;
-      void ipcRenderer.invoke('storage:get-custom-models').then((models: { name?: string; displayName?: string }[]) => {
-        if (stopped || yielded) return;
-        customNames = Array.isArray(models) ? models.flatMap((model) => [model.displayName, model.name])
-          .filter((name): name is string => typeof name === 'string').map((name) => name.toLowerCase()) : [];
-        schedule();
-      }).catch(() => {}).finally(() => { namesPending = false; });
+      void ipcRenderer
+        .invoke('storage:get-custom-models')
+        .then((models: { name?: string; displayName?: string }[]) => {
+          if (stopped || yielded) return;
+          customNames = Array.isArray(models)
+            ? models
+                .flatMap((model) => [model.displayName, model.name])
+                .filter((name): name is string => typeof name === 'string')
+                .map((name) => name.toLowerCase())
+            : [];
+          schedule();
+        })
+        .catch(() => {})
+        .finally(() => {
+          namesPending = false;
+        });
     }
     // One trigger owns one ring, even if future native DOM changes provide
     // several plausible composer containers for the same model control.
@@ -331,7 +373,8 @@ window.addEventListener('DOMContentLoaded', () => {
         ring.type = 'button';
         ring.dataset.agyContextRing = '';
         ring.className = 'agy-context-usage';
-        ring.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;flex:none;background:transparent;border:0;color:inherit;opacity:.75;padding:3px;cursor:help;';
+        ring.style.cssText =
+          'display:inline-flex;align-items:center;justify-content:center;flex:none;background:transparent;border:0;color:inherit;opacity:.75;padding:3px;cursor:help;';
         state = { composer, target, ring, inFlight: false, queued: false, discover: false, lastRequest: 0 };
         const ownState = state;
         ring.addEventListener('click', (event) => {
@@ -356,7 +399,10 @@ window.addEventListener('DOMContentLoaded', () => {
 
   function schedule(): void {
     if (stopped || yielded || document.hidden || debounce) return;
-    debounce = setTimeout(() => { debounce = undefined; refresh(); }, 100);
+    debounce = setTimeout(() => {
+      debounce = undefined;
+      refresh();
+    }, 100);
   }
 
   const observer = new MutationObserver((records) => {
@@ -473,16 +519,20 @@ window.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('popstate', route);
   window.addEventListener('hashchange', route);
   document.addEventListener('visibilitychange', onVisibilityChange);
-  window.addEventListener('pagehide', () => {
-    stopped = true;
-    coexistenceObserver.disconnect();
-    teardownActiveRing();
-    window.removeEventListener('focus', focus);
-    window.removeEventListener('popstate', route);
-    window.removeEventListener('hashchange', route);
-    document.removeEventListener('visibilitychange', onVisibilityChange);
-    style.remove();
-  }, { once: true });
+  window.addEventListener(
+    'pagehide',
+    () => {
+      stopped = true;
+      coexistenceObserver.disconnect();
+      teardownActiveRing();
+      window.removeEventListener('focus', focus);
+      window.removeEventListener('popstate', route);
+      window.removeEventListener('hashchange', route);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      style.remove();
+    },
+    { once: true },
+  );
 
   if (isPowertoolsRingActive()) {
     yielded = true;

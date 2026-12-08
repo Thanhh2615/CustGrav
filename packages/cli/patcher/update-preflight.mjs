@@ -11,12 +11,27 @@ import { configureIde } from '../commands/ide.mjs';
 import { serviceCommand } from '../commands/proxy.mjs';
 
 const exec = promisify(execFile);
-const usage = 'Use update-preflight.mjs check|prepare --resources PATH [--settings FILE] [--data-dir DIR] [--json]';
+const usage = 'Use custgrav host update check|prepare --resources PATH [--settings FILE] [--data-dir DIR] [--json]';
+export const HOST_UPDATE_HELP_TEXT = [
+  'custgrav host update — Inspect or prepare a Windows Antigravity installation for an official update',
+  '',
+  `Usage: custgrav host update <check|prepare> --resources PATH [options]`,
+  '',
+  'Options:',
+  '  --resources <path>  Required Antigravity installation resources directory',
+  '  --settings <file>   Explicit IDE settings.json path',
+  '  --data-dir <dir>    CustGrav data/state directory',
+  '  --json              Print machine-readable JSON output',
+  '  -h, --help          Show this help message',
+].join('\n');
 const candidateName = /^(?:antigravity(?: ide)?|language_server(?:_[a-z0-9_]+)?)\.exe$/i;
 const mutexName = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
 function fail(code, message) { throw Object.assign(new Error(`${code}: ${message}`), { code }); }
 
 export function parseUpdateArgs(args) {
+  if (args.includes('--help') || args.includes('-h')) {
+    return { help: true };
+  }
   const options = { command: args[0] || 'check' };
   if (!['check', 'prepare'].includes(options.command)) fail('USAGE', usage);
   const flags = { '--resources': 'resources', '--settings': 'settings', '--data-dir': 'dataDirectory' };
@@ -143,7 +158,7 @@ function requireNoBlockers(snapshot) {
     (snapshot.mutexes.items.some(item => item.status !== 'absent')
       ? 'An IDE or installer mutex is present or unverifiable. Close the app or finish/cancel the existing official installer normally; do not forcibly release its mutex.'
       : 'Close the listed app/language-server processes, including other installations that may hold a shared updater mutex; unknown executable identities must be resolved manually.');
-  fail('PREPARE_BLOCKED', `${reason} Run update-preflight.mjs check --resources PATH --json for details. No files changed and no proxy was stopped.`);
+  fail('PREPARE_BLOCKED', `${reason} Run custgrav host update check --resources PATH --json for details. No files changed and no proxy was stopped.`);
 }
 
 /** Enumerate executable identity only; command lines may contain credentials. */
@@ -231,8 +246,12 @@ export async function updatePreflight(options, hooks = {}) {
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   try {
     const options = parseUpdateArgs(process.argv.slice(2));
-    const result = await updatePreflight(options);
-    console.log(JSON.stringify(result, null, 2));
-    if (!result.readyForPreparation) process.exitCode = 1;
+    if (options.help) {
+      console.log(HOST_UPDATE_HELP_TEXT);
+    } else {
+      const result = await updatePreflight(options);
+      console.log(JSON.stringify(result, null, 2));
+      if (!result.readyForPreparation) process.exitCode = 1;
+    }
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

@@ -6,7 +6,7 @@ import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createModelManager } from '../src/catalog/model-management';
 import { clearDiagnostics, getDiagnostics } from '../src/engine/diagnostics';
-import { getGooglePoolStatus, resetGoogleAccountState } from '../src/fleet/google-accounts';
+import { getGooglePoolStatus, resetGoogleAccountState, setGoogleLoopbackHttpForTests } from '../src/fleet/google-accounts';
 
 const directories: string[] = [];
 const servers: http.Server[] = [];
@@ -29,8 +29,12 @@ async function fixture(reply: (req: http.IncomingMessage, res: http.ServerRespon
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
-beforeEach(clearDiagnostics);
+beforeEach(() => {
+  clearDiagnostics();
+  setGoogleLoopbackHttpForTests(true);
+});
 afterEach(async () => {
+  setGoogleLoopbackHttpForTests(false);
   resetGoogleAccountState();
   for (const server of servers.splice(0))
     await new Promise<void>((resolve) => {

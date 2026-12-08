@@ -38,8 +38,18 @@ const pendingTranscripts = new Map<string, Promise<{ result: ChatContextUsage; m
 const validLimit = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 const label = (value?: string) =>
-  typeof value === 'string' ? value.trim().replace(/[▾▲▼◂▸◀▶]/g, '').replace(/\s+/g, ' ').trim().toLowerCase() : '';
-const modelKey = (value?: string) => label(value).replace(/^models\//, '').replace(/[^a-z0-9]/g, '');
+  typeof value === 'string'
+    ? value
+        .trim()
+        .replace(/[▾▲▼◂▸◀▶]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase()
+    : '';
+const modelKey = (value?: string) =>
+  label(value)
+    .replace(/^models\//, '')
+    .replace(/[^a-z0-9]/g, '');
 
 function matchesDisambiguatedLabel(model: ContextModel, base: string, slug: string, models: ContextModel[]): boolean {
   const baseMatches = [model.displayName, model.externalModelName, model.name?.replace(/^models\//, '')].some(
@@ -52,7 +62,11 @@ function matchesDisambiguatedLabel(model: ContextModel, base: string, slug: stri
     model.externalModelName,
     ...(model.name
       ? [
-          localModelSlug({ name: model.name, externalModelName: model.externalModelName, displayName: model.displayName }),
+          localModelSlug({
+            name: model.name,
+            externalModelName: model.externalModelName,
+            displayName: model.displayName,
+          }),
           catalogModelSlug(
             { name: model.name, externalModelName: model.externalModelName, displayName: model.displayName },
             models as CatalogIdentity[],
@@ -75,7 +89,10 @@ export function findContextModel(name: string | undefined, models: ContextModel[
   const disambiguated = nameLabel.match(/^(.+?)\s+\(([^()]+)\)$/);
   if (disambiguated) {
     const base = disambiguated[1].trim();
-    const slug = disambiguated[2].trim().replace(/\s+#\d+$/, '').trim();
+    const slug = disambiguated[2]
+      .trim()
+      .replace(/\s+#\d+$/, '')
+      .trim();
     if (base && slug) {
       const matches = models.filter((model) => matchesDisambiguatedLabel(model, base, slug, models));
       if (matches.length === 1) return matches[0];
@@ -84,7 +101,8 @@ export function findContextModel(name: string | undefined, models: ContextModel[
   }
   const key = modelKey(name);
   const matches = models.filter((model) =>
-    [model.displayName, model.name, model.externalModelName].some((value) => value && modelKey(value) === key));
+    [model.displayName, model.name, model.externalModelName].some((value) => value && modelKey(value) === key),
+  );
   return matches.length === 1 ? matches[0] : undefined;
 }
 
@@ -99,7 +117,8 @@ export function findConversationIdByTitle(title: unknown, dataDirectory: string)
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(filename, { readOnly: true });
     try {
-      const rows = db.prepare('SELECT conversation_id FROM conversation_summaries WHERE title = ? LIMIT 2')
+      const rows = db
+        .prepare('SELECT conversation_id FROM conversation_summaries WHERE title = ? LIMIT 2')
         .all(title.trim()) as { conversation_id: string }[];
       return rows.length === 1 && UUID.test(rows[0].conversation_id) ? rows[0].conversation_id : undefined;
     } finally {
@@ -141,8 +160,12 @@ async function readChatContextUsage(
           if (!line.trim()) continue;
           try {
             const entry = JSON.parse(line);
-            if (!entry || typeof entry !== 'object' || typeof entry.type !== 'string' ||
-                typeof entry.source !== 'string') {
+            if (
+              !entry ||
+              typeof entry !== 'object' ||
+              typeof entry.type !== 'string' ||
+              typeof entry.source !== 'string'
+            ) {
               malformed = true;
               continue;
             }
@@ -184,10 +207,7 @@ async function readChatContextUsage(
   }
 }
 
-export async function getChatContextUsage(
-  conversationId: unknown,
-  dataDirectory: string,
-): Promise<ChatContextUsage> {
+export async function getChatContextUsage(conversationId: unknown, dataDirectory: string): Promise<ChatContextUsage> {
   return (await readChatContextUsage(conversationId, dataDirectory)).result;
 }
 
@@ -241,7 +261,7 @@ export async function discoverContextLimit(modelName: string, provider?: string)
   if (!key) return undefined;
   const data = await publicCatalog();
   if (!data) return undefined;
-  const preferred = provider && data[provider]?.models ? [[provider, data[provider]]] as const : Object.entries(data);
+  const preferred = provider && data[provider]?.models ? ([[provider, data[provider]]] as const) : Object.entries(data);
   const limits = new Set<number>();
   for (const [, entry] of preferred) {
     if (!entry || typeof entry !== 'object' || !entry.models || typeof entry.models !== 'object') continue;
@@ -266,7 +286,7 @@ function matchesMeasuredModel(
   }
   return Boolean(
     requestedName &&
-      (label(requestedName) === label(measuredModel) || modelKey(requestedName) === modelKey(measuredModel)),
+    (label(requestedName) === label(measuredModel) || modelKey(requestedName) === modelKey(measuredModel)),
   );
 }
 
@@ -313,13 +333,25 @@ export async function getContextInformation(
       result.source = 'measured';
       result.currentTokens = measured.inputTokens;
       result.inputTokens = measured.inputTokens;
-      if (typeof measured.outputTokens === 'number' && Number.isSafeInteger(measured.outputTokens) && measured.outputTokens >= 0) {
+      if (
+        typeof measured.outputTokens === 'number' &&
+        Number.isSafeInteger(measured.outputTokens) &&
+        measured.outputTokens >= 0
+      ) {
         result.outputTokens = measured.outputTokens;
       }
-      if (typeof measured.cachedTokens === 'number' && Number.isSafeInteger(measured.cachedTokens) && measured.cachedTokens >= 0) {
+      if (
+        typeof measured.cachedTokens === 'number' &&
+        Number.isSafeInteger(measured.cachedTokens) &&
+        measured.cachedTokens >= 0
+      ) {
         result.cachedTokens = measured.cachedTokens;
       }
-      if (typeof measured.thoughtTokens === 'number' && Number.isSafeInteger(measured.thoughtTokens) && measured.thoughtTokens >= 0) {
+      if (
+        typeof measured.thoughtTokens === 'number' &&
+        Number.isSafeInteger(measured.thoughtTokens) &&
+        measured.thoughtTokens >= 0
+      ) {
         result.thoughtTokens = measured.thoughtTokens;
       }
     }

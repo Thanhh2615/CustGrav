@@ -10,7 +10,17 @@ import {
   GOOGLE_CLOUD_CODE_USER_AGENT,
 } from '../fleet/google-accounts';
 import { classifyGoogleRateLimit } from '../fleet/google-pool-policy';
-import { beginDiagnosticRequest } from './diagnostics';
+import {
+  CODEX_PINNED_API_URL,
+  buildCodexRequestHeaders,
+  getCodexAuth,
+  isCodexLocalModel,
+  isPinnedCodexApiUrl,
+  resetCodexAuthCache,
+  type CodexLocalAuth,
+} from '../fleet/codex-auth';
+import { beginDiagnosticRequest, setOrchestratorRolesDiagnostics } from './diagnostics';
+export { setOrchestratorRolesDiagnostics };
 import * as registry from './registry';
 import { CircuitBreaker, type CircuitPermit } from './circuit-breaker';
 import {
@@ -18,6 +28,7 @@ import {
   applyRequestOptions,
   GeminiBody,
   isAntigravityCompactionRequest,
+  resolveBackgroundGuardEffort,
   trimContext,
 } from './request-options';
 import { activeStreamContexts, modelToolCallIds, stateTimestamps } from './shared';
@@ -51,6 +62,7 @@ import {
   deriveOpenAIPromptCacheKey,
   getLabelCascadeId,
   hasAnthropicCacheControlTtl,
+  isPlainRecord,
   nonBlankString,
   nonEmptyTrimmedString,
   stripAnthropicCacheControl,
@@ -80,9 +92,56 @@ const proxyStartedAt = Date.now();
 const controllers = new Set<AbortController>();
 const streamUsageOptOut = new CompatOptOutCache();
 const promptCacheKeyOptOut = new CompatOptOutCache();
+const reasoningSummaryOptOut = new CompatOptOutCache();
 const anthropicBetaOptOut = new CompatOptOutCache();
 const anthropicCacheTtlOptOut = new CompatOptOutCache();
 const stopSequencesOptOut = new CompatOptOutCache();
+
+function isReasoningSummaryUnsupportedError(errorBody: string): boolean {
+  return (
+    /\breasoning\.summary\b|reasoning summar(?:y|ies)|(?:organization|org)\s+must\s+be\s+verified[^.\n]*summar|verify\s+your\s+organization[^.\n]*summar/i.test(
+      errorBody,
+    ) ||
+    (isUnknownParameterErrorBody(errorBody) && /\breasoning\.summary\b|['"`]summary['"`]/i.test(errorBody))
+  );
+}
+
+function isUnnamedUnknownParameterOrMentions(errorBody: string, targetPattern: RegExp): boolean {
+  if (!isUnknownParameterErrorBody(errorBody)) return false;
+  if (targetPattern.test(errorBody)) return true;
+  const namedParam = errorBody.match(
+    /(?:unknown|unsupported|unexpected|unrecognized)\s+(?:parameter|property|field)\s*[:=\s'"]+([a-z0-9_.-]+)/i,
+  );
+  return namedParam === null;
+}
+
+function buildScopedOptOutKey(apiUrl: string, externalName: string, format: ApiFormat, credentialTag: string): string {
+  return `${format}|${compatOptOutKey(apiUrl, externalName)}|${credentialTag}`;
+}
+
+function computeCredentialTag(
+  model: CustomModel,
+  accountLease?: GoogleAccountLease,
+  codexAuth?: CodexLocalAuth,
+): string {
+  if (accountLease) return `google:${accountLease.account.id}`;
+  if (codexAuth) return `codex:${codexAuth.credentialKey}`;
+  if (isCodexLocalModel(model)) return 'codex:none';
+  const customHeaders = model.customHeaders || {};
+  let authHeader = '';
+  let xApiKey = '';
+  let xGoogKey = '';
+  for (const [k, v] of Object.entries(customHeaders)) {
+    const lower = k.toLowerCase();
+    if (lower === 'authorization') authHeader = v;
+    else if (lower === 'x-api-key') xApiKey = v;
+    else if (lower === 'x-goog-api-key') xGoogKey = v;
+  }
+  return createHash('sha256')
+    .update(JSON.stringify([model.apiKey || '', authHeader, xApiKey, xGoogKey]))
+    .digest('hex')
+    .slice(0, 16);
+}
 const counts = {
   requests: 0,
   active: 0,
@@ -96,7 +155,12 @@ const counts = {
   accountSwitches: 0,
 };
 export function getProxyMetrics() {
-  return { ...counts, circuits: circuits.snapshot(), uptimeSec: getProxyUptimeSec(), circuitDetails: circuits.details() };
+  return {
+    ...counts,
+    circuits: circuits.snapshot(),
+    uptimeSec: getProxyUptimeSec(),
+    circuitDetails: circuits.details(),
+  };
 }
 export function getProxyUptimeSec(): number {
   return Math.max(0, Math.floor((Date.now() - proxyStartedAt) / 1000));
@@ -104,15 +168,20 @@ export function getProxyUptimeSec(): number {
 export function getCircuitDetails(): ReturnType<CircuitBreaker['details']> {
   return circuits.details();
 }
-export function resetCircuitBreakers(): { reset: number; circuits: { tracked: number; open: number; probing: number } } {
+export function resetCircuitBreakers(): {
+  reset: number;
+  circuits: { tracked: number; open: number; probing: number };
+} {
   const reset = circuits.reset();
   return { reset, circuits: circuits.snapshot() };
 }
 export function stopCustomRequests(): void {
   for (const controller of controllers) controller.abort();
   reasoningReplayCache.clear();
+  resetCodexAuthCache();
   streamUsageOptOut.clear();
   promptCacheKeyOptOut.clear();
+  reasoningSummaryOptOut.clear();
   anthropicBetaOptOut.clear();
   anthropicCacheTtlOptOut.clear();
   stopSequencesOptOut.clear();
@@ -203,7 +272,8 @@ export async function runCustomModelRequest(
   }
   // Resolve once before trimming/translating; retries and fallback providers
   // must preserve the primary model's choice for this compaction operation.
-  const compactionEffort = isAntigravityCompactionRequest(originalBody) ? primary.compactionReasoningEffort : undefined;
+  const isCompaction = isAntigravityCompactionRequest(originalBody);
+  const compactionEffort = isCompaction ? primary.compactionReasoningEffort : undefined;
   const toolSchemas = collectToolSchemas(originalBody);
   const artifactContext = collectArtifactContext(originalBody, toolSchemas);
   const controller = new AbortController();
@@ -227,7 +297,9 @@ export async function runCustomModelRequest(
       : 0;
   const hasRetryOrFallback = primaryRetries > 0 || chain.length > 1 || primaryAccounts > 1;
   const baseAttemptTimeout = resolveAttemptTimeoutMs(primary, isThinkingRequestModel(primary));
-  const defaultBudgetMs = hasRetryOrFallback ? Math.max(baseAttemptTimeout * 2, 240_000) : Math.max(baseAttemptTimeout, 120_000);
+  const defaultBudgetMs = hasRetryOrFallback
+    ? Math.max(baseAttemptTimeout * 2, 240_000)
+    : Math.max(baseAttemptTimeout, 120_000);
   const deadline = Date.now() + (primary.retryBudgetMs ?? defaultBudgetMs);
   let failure = new UpstreamError('No configured model is currently available.', 503);
   let effectiveModel = primary;
@@ -290,7 +362,12 @@ export async function runCustomModelRequest(
       const isThought = Reflect.get(part, 'thought') === true;
       if (isThought && typeof text === 'string') {
         state.reasoning += text;
-      } else if (fmt === 'openai-responses' && !state.outputTextOverflow && typeof text === 'string' && text.length > 0) {
+      } else if (
+        fmt === 'openai-responses' &&
+        !state.outputTextOverflow &&
+        typeof text === 'string' &&
+        text.length > 0
+      ) {
         const chunkBytes = Buffer.byteLength(text, 'utf8');
         if (
           state.outputText.length + text.length > MAX_REPLAY_TEXT_BOUND ||
@@ -339,7 +416,8 @@ export async function runCustomModelRequest(
         let modelFailed = false;
         const retries = isProbe ? 0 : Math.min(5, Math.max(0, model.maxRetries ?? 3));
         const cloudCode = model.provider === 'google-cloudcode';
-        const opencode = !cloudCode && isOpencodeEndpoint(model.apiUrl, model.provider);
+        const codexLocal = !cloudCode && isCodexLocalModel(model);
+        const opencode = !cloudCode && !codexLocal && isOpencodeEndpoint(model.apiUrl, model.provider);
         const accountCount =
           cloudCode && !isProbe
             ? (model.googleAccounts || []).filter((account) => account.enabled !== false).length
@@ -347,8 +425,10 @@ export async function runCustomModelRequest(
         let accountSwitches = 0;
         let retryCount = 0;
         const maxIterations = retries + Math.max(0, accountCount - 1) + 1;
+        let retriedCodexAuth = false;
         let retriedWithoutStreamOptions = false;
         let retriedWithoutPromptCacheKey = false;
+        let retriedWithoutReasoningSummary = false;
         let retriedWithoutAnthropicCacheControl = false;
         let retriedWithoutAnthropicBeta = false;
         let retriedWithoutCacheTtl = false;
@@ -366,10 +446,7 @@ export async function runCustomModelRequest(
             overflow: false,
           };
           let replayEncryptedItems: Record<string, unknown>[] | undefined;
-          const writeCandidate = (
-            candidate: unknown,
-            outerMeta?: Record<string, unknown> | StreamResponseMetadata,
-          ) => {
+          const writeCandidate = (candidate: unknown, outerMeta?: Record<string, unknown> | StreamResponseMetadata) => {
             if (signal.aborted || res.destroyed) throw new Error('Cancelled');
             prepared.context.modelName = effectiveModel.name;
             const routed = subagentRouting.rewriteCandidate(candidate, prepared.context, resolveSubagent);
@@ -404,6 +481,7 @@ export async function runCustomModelRequest(
           let request: http.ClientRequest | undefined;
           let upstreamRef: http.IncomingMessage | undefined;
           let accountLease: GoogleAccountLease | undefined;
+          let codexAuth: CodexLocalAuth | undefined;
           let totalTimer: ReturnType<typeof setTimeout> | undefined;
           let headerLatencyMs: number | undefined;
           let timeoutFailure: UpstreamError | undefined;
@@ -419,54 +497,6 @@ export async function runCustomModelRequest(
             const format = resolveApiFormat(model.provider, model.apiFormat);
             currentFormat = format;
             const externalName = model.externalModelName || model.name.replace(/^models\//, '');
-            const optOutKey = compatOptOutKey(model.apiUrl, externalName);
-            const userSetStreamOptions =
-              model.extraBody !== undefined && Object.prototype.hasOwnProperty.call(model.extraBody, 'stream_options');
-            const userSetPromptCacheKey =
-              model.extraBody !== undefined && Object.prototype.hasOwnProperty.call(model.extraBody, 'prompt_cache_key');
-            const shouldInjectStreamUsage =
-              format === 'openai' &&
-              isStream &&
-              !userSetStreamOptions &&
-              !retriedWithoutStreamOptions &&
-              !streamUsageOptOut.has(optOutKey);
-            const derivedPromptCacheKey =
-              format === 'openai' &&
-              !isProbe &&
-              !userSetPromptCacheKey &&
-              !retriedWithoutPromptCacheKey &&
-              !promptCacheKeyOptOut.has(optOutKey)
-                ? deriveOpenAIPromptCacheKey(originalBody, model.apiUrl, externalName)
-                : undefined;
-            const shouldInjectPromptCacheKey = derivedPromptCacheKey !== undefined;
-            const hasConfiguredBetaList =
-              format === 'anthropic' &&
-              Array.isArray(model.anthropicBetas) &&
-              model.anthropicBetas.some((token) => typeof token === 'string' && token.trim().length > 0);
-            const modelRequestsAnthropicBeta =
-              format === 'anthropic' && (hasConfiguredBetaList || model.anthropicCacheTtl === '1h');
-            const skipAnthropicBeta =
-              modelRequestsAnthropicBeta &&
-              (retriedWithoutAnthropicBeta || anthropicBetaOptOut.has(optOutKey));
-            const skipAnthropicCacheTtl =
-              format === 'anthropic' &&
-              model.anthropicCacheTtl === '1h' &&
-              (retriedWithoutCacheTtl || anthropicCacheTtlOptOut.has(optOutKey));
-            const suppressAutoCacheTtlBeta = skipAnthropicCacheTtl || retriedWithoutAnthropicCacheControl;
-            const effectiveCacheTtl: registry.AnthropicCacheTtl | undefined =
-              format === 'anthropic' &&
-              model.anthropicCacheTtl === '1h' &&
-              !skipAnthropicCacheTtl &&
-              !skipAnthropicBeta
-                ? '1h'
-                : undefined;
-            const hasAutoOrConfiguredAnthropicBeta =
-              format === 'anthropic' &&
-              !skipAnthropicBeta &&
-              (hasConfiguredBetaList || (model.anthropicCacheTtl === '1h' && !suppressAutoCacheTtlBeta));
-            let sentConfiguredAnthropicBeta = false;
-            let sentAnthropicCacheTtl = false;
-            let sentStopSequences = false;
             if (cloudCode) {
               const identity =
                 nonBlankString(originalBody.sessionId) ??
@@ -481,7 +511,86 @@ export async function runCustomModelRequest(
                 model.apiUrl,
               );
               if (signal.aborted) break;
+            } else if (codexLocal) {
+              if (format !== 'openai-responses') {
+                throw new UpstreamError(
+                  'Invalid model configuration: authMode "codex-local" requires apiFormat "openai-responses".',
+                  400,
+                  false,
+                  0,
+                  false,
+                );
+              }
+              if (!isPinnedCodexApiUrl(model.apiUrl)) {
+                throw new UpstreamError(
+                  `Invalid model configuration: authMode "codex-local" must use ${CODEX_PINNED_API_URL}.`,
+                  400,
+                  false,
+                  0,
+                  false,
+                );
+              }
+              try {
+                codexAuth = getCodexAuth({ forceReload: retriedCodexAuth });
+              } catch (error) {
+                throw new UpstreamError((error as Error).message, 401, false, 0, false);
+              }
             }
+            const effectiveApiUrl = codexLocal ? CODEX_PINNED_API_URL : model.apiUrl;
+            const optOutKey = buildScopedOptOutKey(
+              effectiveApiUrl,
+              externalName,
+              format,
+              computeCredentialTag(model, accountLease, codexAuth),
+            );
+            const userSetStreamOptions =
+              model.extraBody !== undefined && Object.prototype.hasOwnProperty.call(model.extraBody, 'stream_options');
+            const userSetPromptCacheKey =
+              model.extraBody !== undefined &&
+              Object.prototype.hasOwnProperty.call(model.extraBody, 'prompt_cache_key');
+            const shouldInjectStreamUsage =
+              format === 'openai' &&
+              isStream &&
+              !userSetStreamOptions &&
+              !retriedWithoutStreamOptions &&
+              !streamUsageOptOut.has(optOutKey);
+            const derivedPromptCacheKey =
+              (format === 'openai' || format === 'openai-responses') &&
+              !isProbe &&
+              !userSetPromptCacheKey &&
+              !retriedWithoutPromptCacheKey &&
+              !promptCacheKeyOptOut.has(optOutKey)
+                ? deriveOpenAIPromptCacheKey(originalBody, effectiveApiUrl, externalName)
+                : undefined;
+            const shouldInjectPromptCacheKey = derivedPromptCacheKey !== undefined;
+            const userSetReasoningSummary =
+              isPlainRecord(model.extraBody?.reasoning) &&
+              Object.prototype.hasOwnProperty.call(model.extraBody.reasoning, 'summary');
+            const hasConfiguredBetaList =
+              format === 'anthropic' &&
+              Array.isArray(model.anthropicBetas) &&
+              model.anthropicBetas.some((token) => typeof token === 'string' && token.trim().length > 0);
+            const modelRequestsAnthropicBeta =
+              format === 'anthropic' && (hasConfiguredBetaList || model.anthropicCacheTtl === '1h');
+            const skipAnthropicBeta =
+              modelRequestsAnthropicBeta && (retriedWithoutAnthropicBeta || anthropicBetaOptOut.has(optOutKey));
+            const skipAnthropicCacheTtl =
+              format === 'anthropic' &&
+              model.anthropicCacheTtl === '1h' &&
+              (retriedWithoutCacheTtl || anthropicCacheTtlOptOut.has(optOutKey));
+            const suppressAutoCacheTtlBeta = skipAnthropicCacheTtl || retriedWithoutAnthropicCacheControl;
+            const effectiveCacheTtl: registry.AnthropicCacheTtl | undefined =
+              format === 'anthropic' && model.anthropicCacheTtl === '1h' && !skipAnthropicCacheTtl && !skipAnthropicBeta
+                ? '1h'
+                : undefined;
+            const hasAutoOrConfiguredAnthropicBeta =
+              format === 'anthropic' &&
+              !skipAnthropicBeta &&
+              (hasConfiguredBetaList || (model.anthropicCacheTtl === '1h' && !suppressAutoCacheTtlBeta));
+            let sentConfiguredAnthropicBeta = false;
+            let sentAnthropicCacheTtl = false;
+            let sentStopSequences = false;
+            let sentAutoReasoningSummary = false;
             let payload: Record<string, unknown>;
             let url: URL;
             let headers: registry.ProviderHeaders;
@@ -511,7 +620,7 @@ export async function runCustomModelRequest(
               const outputBudget =
                 callerMaxOutput !== undefined && configuredOrDefaultMax > 0
                   ? Math.min(configuredOrDefaultMax, callerMaxOutput)
-                  : callerMaxOutput ?? configuredOrDefaultMax;
+                  : (callerMaxOutput ?? configuredOrDefaultMax);
 
               // The IDE can omit thought parts when replaying completed tool calls.
               // Recover only this conversation/provider's matching turn before budgeting.
@@ -524,14 +633,24 @@ export async function runCustomModelRequest(
               // Each attempt uses its own model's prompt, so a fallback never inherits the
               // primary's. Added before trimming so the context budget counts it.
               const prompted = appendModelSystemPrompt(history, model.systemPrompt);
+              const backgroundGuardEffort = resolveBackgroundGuardEffort(prompted, model, format, {
+                isProbe,
+                isCompaction,
+              });
+              const allowAutoReasoningSummary =
+                format === 'openai-responses' &&
+                !isProbe &&
+                compactionEffort === undefined &&
+                backgroundGuardEffort === undefined &&
+                !userSetReasoningSummary &&
+                !retriedWithoutReasoningSummary &&
+                !reasoningSummaryOptOut.has(optOutKey);
               // A text-only provider fails the whole request when it receives an image,
               // so strip tool-result media the model cannot use before trimming and
               // translating. Google's native format already carried nested tool media,
               // so it keeps its bytes to stay identical to the pre-fix behaviour.
               const guardedBody =
-                format === 'google'
-                  ? prompted
-                  : omitUnsupportedToolImages(prompted, capabilities.supportsImages);
+                format === 'google' ? prompted : omitUnsupportedToolImages(prompted, capabilities.supportsImages);
               const body = trimContext(guardedBody, model.contextWindow, outputBudget);
               const effectiveBudgetModel = outputBudget ? { ...model, maxOutputTokens: outputBudget } : model;
               const translateOptions: registry.TranslateRequestOptions | undefined =
@@ -540,7 +659,9 @@ export async function runCustomModelRequest(
                       ...(retriedWithoutAnthropicCacheControl ? { skipCacheControl: true } : {}),
                       ...(effectiveCacheTtl ? { cacheTtl: effectiveCacheTtl } : {}),
                     }
-                  : undefined;
+                  : format === 'openai-responses' && codexLocal
+                    ? { codexBackend: true }
+                    : undefined;
               payload = applyRequestOptions(
                 registry.translateRequest(
                   model.provider,
@@ -549,16 +670,21 @@ export async function runCustomModelRequest(
                   format,
                   stateKey,
                   translateOptions,
-                ) as Record<
-                  string,
-                  unknown
-                >,
+                ) as Record<string, unknown>,
                 effectiveBudgetModel,
                 format,
                 isStream,
                 compactionEffort,
-                { includeStreamUsage: shouldInjectStreamUsage, promptCacheKey: derivedPromptCacheKey },
+                {
+                  includeStreamUsage: shouldInjectStreamUsage,
+                  promptCacheKey: derivedPromptCacheKey,
+                  includeReasoningSummary: allowAutoReasoningSummary,
+                  backgroundGuardEffort,
+                  codexBackend: codexLocal,
+                },
               );
+              sentAutoReasoningSummary =
+                allowAutoReasoningSummary && isPlainRecord(payload.reasoning) && payload.reasoning.summary === 'auto';
               if (format === 'anthropic' && retriedWithoutAnthropicCacheControl) {
                 payload = stripAnthropicCacheControl(payload);
               }
@@ -579,8 +705,9 @@ export async function runCustomModelRequest(
               if (format === 'google') {
                 payload = sanitizeGoogleRequestObject(payload).value;
               }
-              const target =
-                cloudCode || model.rawUrl
+              const target = codexLocal
+                ? CODEX_PINNED_API_URL
+                : cloudCode || model.rawUrl
                   ? model.apiUrl
                   : registry.getProviderUrl(
                       model.apiUrl,
@@ -596,12 +723,14 @@ export async function runCustomModelRequest(
                   throw new Error('Reserved HTTP header');
                 if (cloudCode && /^authorization$/i.test(key))
                   throw new Error('Google pool authorization comes from the selected account');
+                if (codexLocal && /^(authorization|chatgpt-account-id)$/i.test(key))
+                  throw new Error('Codex local OAuth authorization headers are managed from ~/.codex/auth.json');
                 http.validateHeaderName(key);
                 http.validateHeaderValue(key, value);
               }
               headers = registry.getProviderHeaders(
                 model.provider,
-                cloudCode ? '' : model.apiKey,
+                cloudCode || codexLocal ? '' : model.apiKey,
                 format,
                 model.apiUrl,
                 modelRequestsAnthropicBeta
@@ -631,6 +760,8 @@ export async function runCustomModelRequest(
                 headers['User-Agent'] = GOOGLE_CLOUD_CODE_USER_AGENT;
                 const project = accountLease.account.project || model.googleProject;
                 payload = { model: externalName, ...(project ? { project } : {}), request: payload };
+              } else if (codexAuth) {
+                Object.assign(headers, buildCodexRequestHeaders(codexAuth));
               }
               if (opencode) {
                 const identity =
@@ -667,6 +798,12 @@ export async function runCustomModelRequest(
                 }
                 headers[key] = value;
               }
+              if (codexAuth) {
+                for (const existingKey of Object.keys(headers)) {
+                  if (existingKey.toLowerCase() === 'accept') delete headers[existingKey];
+                }
+                headers.Accept = 'text/event-stream';
+              }
             } catch (error) {
               const msg = (error as Error).message || '';
               if (isContextOverflowText(msg, [])) {
@@ -693,7 +830,7 @@ export async function runCustomModelRequest(
             const upstream = await new Promise<http.IncomingMessage>((resolve, reject) => {
               request = (url.protocol === 'https:' ? https : http).request(
                 url,
-                { method: 'POST', headers, rejectUnauthorized: !model.allowUnauthorized },
+                { method: 'POST', headers, rejectUnauthorized: codexLocal ? true : !model.allowUnauthorized },
                 resolve,
               );
               request.once('error', reject);
@@ -718,20 +855,32 @@ export async function runCustomModelRequest(
             lastHeaderLatencyMs = headerLatencyMs;
             const status = upstream.statusCode || 502;
             if (status < 200 || status >= 300) {
-              const shouldReadBody =
-                [400, 401, 403, 404, 413, 422, 429, 529].includes(status) || status >= 500;
+              const shouldReadBody = [400, 401, 403, 404, 413, 422, 429, 529].includes(status) || status >= 500;
               const errorBody = shouldReadBody ? await boundedErrorBody(upstream) : '';
               const errorFields = errorBody ? extractErrorFields(errorBody) : undefined;
               const isOverflowError =
                 errorFields !== undefined &&
-                isContextOverflowText([...errorFields.texts, errorFields.rawText].join(' '), errorFields.safeIdentifiers);
-              if (
-                format === 'anthropic' &&
-                status === 400 &&
-                !res.headersSent &&
-                !upstreamOutput &&
-                !isOverflowError
-              ) {
+                isContextOverflowText(
+                  [...errorFields.texts, errorFields.rawText].join(' '),
+                  errorFields.safeIdentifiers,
+                );
+              if (codexLocal && status === 401 && !retriedCodexAuth && !res.headersSent && !upstreamOutput) {
+                retriedCodexAuth = true;
+                upstream.destroy();
+                iter -= 1;
+                continue;
+              }
+              if (codexLocal && status === 401) {
+                upstream.destroy();
+                throw new UpstreamError(
+                  'Codex local OAuth token was rejected (HTTP 401). Run `codex login` to refresh ~/.codex/auth.json; CustGrav reads it in read-only mode.',
+                  401,
+                  false,
+                  0,
+                  false,
+                );
+              }
+              if (format === 'anthropic' && status === 400 && !res.headersSent && !upstreamOutput && !isOverflowError) {
                 const mentionsExtendedCacheTtlBeta = errorBody
                   .toLowerCase()
                   .includes(registry.ANTHROPIC_EXTENDED_CACHE_TTL_BETA.toLowerCase());
@@ -784,6 +933,20 @@ export async function runCustomModelRequest(
                 continue;
               }
               if (
+                (status === 400 || status === 403 || status === 422) &&
+                sentAutoReasoningSummary &&
+                !retriedWithoutReasoningSummary &&
+                !res.headersSent &&
+                !upstreamOutput &&
+                !isOverflowError &&
+                isReasoningSummaryUnsupportedError(errorBody)
+              ) {
+                retriedWithoutReasoningSummary = true;
+                upstream.destroy();
+                iter -= 1;
+                continue;
+              }
+              if (
                 (status === 400 || status === 422) &&
                 (shouldInjectStreamUsage || shouldInjectPromptCacheKey) &&
                 !res.headersSent &&
@@ -813,7 +976,7 @@ export async function runCustomModelRequest(
                 } else if (
                   shouldInjectPromptCacheKey &&
                   !mentionsStreamOptions &&
-                  isUnknownParameterErrorBody(errorBody)
+                  isUnnamedUnknownParameterOrMentions(errorBody, /\bprompt_cache_key\b/i)
                 ) {
                   retriedWithoutPromptCacheKey = true;
                   strippedCompatField = true;
@@ -842,22 +1005,6 @@ export async function runCustomModelRequest(
                 retryAfterMs: retryAfter,
               });
             }
-            if (retriedWithoutStreamOptions) {
-              streamUsageOptOut.mark(optOutKey);
-            }
-            if (retriedWithoutPromptCacheKey) {
-              promptCacheKeyOptOut.mark(optOutKey);
-            }
-            if (retriedWithoutAnthropicBeta) {
-              anthropicBetaOptOut.mark(optOutKey);
-            }
-            if (retriedWithoutCacheTtl) {
-              anthropicCacheTtlOptOut.mark(optOutKey);
-            }
-            if (retriedWithoutStopSequences) {
-              stopSequencesOptOut.mark(optOutKey);
-            }
-
             const createUpstreamError = (
               message: string,
               errStatus?: number,
@@ -915,6 +1062,14 @@ export async function runCustomModelRequest(
             } else {
               await consumeJsonUpstream(pipelineParams);
             }
+            if (!signal.aborted) {
+              if (retriedWithoutStreamOptions) streamUsageOptOut.mark(optOutKey);
+              if (retriedWithoutPromptCacheKey) promptCacheKeyOptOut.mark(optOutKey);
+              if (retriedWithoutReasoningSummary) reasoningSummaryOptOut.mark(optOutKey);
+              if (retriedWithoutAnthropicBeta) anthropicBetaOptOut.mark(optOutKey);
+              if (retriedWithoutCacheTtl) anthropicCacheTtlOptOut.mark(optOutKey);
+              if (retriedWithoutStopSequences) stopSequencesOptOut.mark(optOutKey);
+            }
             // Do not retain partial, failed, cancelled, or retried output. This cache
             // outlives the per-attempt translator state, but never the proxy service.
             if (supportsReasoningReplay(format) && !replayState.overflow && !signal.aborted) {
@@ -949,7 +1104,7 @@ export async function runCustomModelRequest(
             res.end();
             return;
           } catch (error) {
-            failure = signal.aborted ? asUpstreamError(error) : timeoutFailure ?? asUpstreamError(error);
+            failure = signal.aborted ? asUpstreamError(error) : (timeoutFailure ?? asUpstreamError(error));
             const willSwitchAccount =
               !signal.aborted &&
               !res.headersSent &&
@@ -1049,13 +1204,7 @@ export async function runCustomModelRequest(
     res.removeListener('close', onClose);
     controllers.delete(controller);
     counts.active -= 1;
-    const routeReason = fallbackUsed
-      ? 'fallback'
-      : subagentRouted
-        ? 'subagent'
-        : isProbe
-          ? kind
-          : 'explicit';
+    const routeReason = fallbackUsed ? 'fallback' : subagentRouted ? 'subagent' : isProbe ? kind : 'explicit';
     diagnostic.finish({
       outcome: signal.aborted ? 'cancelled' : completed ? 'succeeded' : 'failed',
       status: signal.aborted ? undefined : completed ? 200 : failure.status,

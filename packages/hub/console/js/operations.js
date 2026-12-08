@@ -9,7 +9,8 @@ function appendLog(e, skipScroll) {
   const fl = document.getElementById('logLevelFilter').value;
   if (fl!=='all'&&fl!==e.level) return;
   const d = document.createElement('div'); d.className = 'log-e';
-  d.innerHTML = `<span class="ts">${(e.timestamp||'').slice(11,19)}</span><span class="lvl ${e.level.toUpperCase()}">${e.level.toUpperCase()}</span>${esc(e.msg)}`;
+  const lvlText = esc(String(e.level || '').toUpperCase());
+  d.innerHTML = `<span class="ts">${esc((e.timestamp||'').slice(11,19))}</span><span class="lvl ${lvlText}">${lvlText}</span>${esc(e.msg)}`;
   out.appendChild(d);
   if (skipScroll || document.getElementById('logAutoScroll').checked) requestAnimationFrame(() => { out.scrollTop = out.scrollHeight; });
 }
@@ -36,7 +37,7 @@ function connectSSE() {
 }
 
 function attrArg(value) { return esc(JSON.stringify(String(value))); }
-function esc(s) { if (!s) return ''; return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function esc(s) { if (s === null || s === undefined || s === '') return ''; return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 
 function safeJsonParse(s) { try { return JSON.parse(s); } catch { return null; } }
 
@@ -96,7 +97,7 @@ function renderFailoverTimeline(events) {
   if (!events || events.length === 0) return '';
   let html = '<div style="margin-top:10px;padding:10px 12px;background:var(--surface2);border-radius:8px;border:1px solid var(--border2)"><h4 style="margin-bottom:8px;font-size:12px">Failover Timeline</h4><div style="display:flex;flex-direction:column;gap:4px">';
   for (const ev of events) {
-    const label = ev.status === 'trying' ? '→ Trying' : ev.status === 'retrying' ? '↻ Retry #'+ev.attempt : ev.status === 'failover' ? '⇢ Failover to next' : '✕ Failed';
+    const label = ev.status === 'trying' ? '→ Trying' : ev.status === 'retrying' ? '↻ Retry #'+(Number(ev.attempt)||0) : ev.status === 'failover' ? '⇢ Failover to next' : '✕ Failed';
     const color = ev.status === 'failed' ? 'var(--red)' : ev.status === 'failover' ? 'var(--yellow)' : ev.status === 'retrying' ? 'var(--accent)' : 'var(--text2)';
     html += `<div style="display:flex;align-items:center;gap:8px;font-size:11px"><span style="width:8px;height:8px;border-radius:50%;background:${color};flex-shrink:0"></span><span style="color:${color}">${label}</span><span style="color:var(--text3)">${esc(ev.provider||'')}</span><span style="color:var(--text3);font-family:var(--mono);font-size:10px">${esc(ev.model||'')}</span></div>`;
   }
@@ -146,7 +147,7 @@ async function loadSessions() {
                 <div style="font-size:10px;color:var(--text3)">requests</div>
               </div>
               <div style="text-align:right;min-width:50px">
-                <div style="font-size:12px;color:var(--text2)">${s.duration||'—'}</div>
+                <div style="font-size:12px;color:var(--text2)">${esc(s.duration||'—')}</div>
                 <div style="font-size:10px;color:var(--text3)">duration</div>
               </div>
             </div>

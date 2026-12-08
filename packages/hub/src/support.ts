@@ -7,7 +7,7 @@ export interface ErrorResponse {
 
 export function formatErrorResponse(error: Error | string): ErrorResponse {
   const message = error instanceof Error ? error.message : String(error);
-  const code = error instanceof Error ? ((error as { code?: string }).code || 'INTERNAL_ERROR') : 'INTERNAL_ERROR';
+  const code = error instanceof Error ? (error as { code?: string }).code || 'INTERNAL_ERROR' : 'INTERNAL_ERROR';
   return { error: { message, code } };
 }
 
@@ -28,6 +28,27 @@ export function safeWrite(res: WritableResponse, data: string): boolean {
   }
 }
 
+const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+export function isForbiddenKey(key: string): boolean {
+  return FORBIDDEN_OBJECT_KEYS.has(key);
+}
+
+export function hasForbiddenKey(obj: Record<string, unknown>): boolean {
+  return Object.getOwnPropertyNames(obj).some((key) => FORBIDDEN_OBJECT_KEYS.has(key));
+}
+
+export function isLoopbackHost(host: string): boolean {
+  const normalized = host.replace(/^\[|\]$/g, '').toLowerCase();
+  return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1';
+}
+
 /** Preserve provider-specific prefixes such as /inference/v1 and /openai/v1. */
 export function providerUrl(value: string): URL {
   const url = new URL(value);
@@ -35,6 +56,20 @@ export function providerUrl(value: string): URL {
     throw new Error('Provider URL must use HTTP(S) without embedded credentials');
   }
   url.hash = '';
+  return url;
+}
+
+/** Require https: for remote endpoints; allow http: only on loopback hosts. */
+export function validateProviderBaseUrl(value: string, label = 'Base URL'): URL {
+  let url: URL;
+  try {
+    url = providerUrl(value);
+  } catch {
+    throw new Error(`${label} must be a valid URL without embedded credentials`);
+  }
+  if (url.protocol === 'http:' && !isLoopbackHost(url.hostname)) {
+    throw new Error(`${label} must use https:// for non-loopback hosts`);
+  }
   return url;
 }
 
@@ -51,7 +86,9 @@ export function workersAIBaseUrl(baseUrl: string): URL {
   const url = providerUrl(baseUrl);
   const pathname = url.pathname.replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
   if (!/^\/client\/v4\/accounts\/[a-f0-9]{32}\/ai\/v1$/i.test(pathname)) {
-    throw new Error('Set WORKERS_AI_BASE_URL to https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/v1 with your actual account ID.');
+    throw new Error(
+      'Set WORKERS_AI_BASE_URL to https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/v1 with your actual account ID.',
+    );
   }
   url.pathname = pathname;
   return url;

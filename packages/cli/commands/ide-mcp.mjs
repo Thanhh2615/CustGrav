@@ -134,7 +134,7 @@ function loadState(config, names) {
 
 export function configureIdeMcp(options = {}) {
   const action = options.action || 'status';
-  if (!['apply', 'status', 'restore'].includes(action)) fail('INVALID_ARGUMENT', 'Use ide-mcp apply|status|restore.');
+  if (!['apply', 'status', 'restore'].includes(action)) fail('INVALID_ARGUMENT', 'Use custgrav ide mcp apply|status|restore.');
   const config = path.resolve(options.config || path.join(os.homedir(), '.gemini', 'config', 'mcp_config.json'));
   const dataDir = path.resolve(options.dataDir || path.join(os.homedir(), '.gemini', 'antigravity'));
   const directory = `${config}.custgrav-models`;
@@ -195,18 +195,38 @@ export function configureIdeMcp(options = {}) {
   } finally { fs.closeSync(lock); fs.unlinkSync(names.lock); }
 }
 
+export const IDE_MCP_HELP_TEXT = [
+  'custgrav ide mcp — Register or remove the CustGrav delegation MCP server in the IDE',
+  '',
+  'Usage:',
+  '  custgrav ide mcp <apply|status|restore> [options]',
+  '',
+  'Options:',
+  '  --config <path>    Explicit IDE mcp_config.json path',
+  '  --data-dir <path>  CustGrav data/state directory',
+  '  -h, --help         Show this help message',
+].join('\n');
+
 export function parseIdeMcpArgs(args) {
-  const options = { action: args[0] && !args[0].startsWith('--') ? args.shift() : 'status' };
+  const input = [...args];
+  if (input.includes('--help') || input.includes('-h')) {
+    return { help: true };
+  }
+  const options = { action: input[0] && !input[0].startsWith('--') ? input.shift() : 'status' };
   const flags = { '--config': 'config', '--data-dir': 'dataDir' };
-  if (!['apply', 'status', 'restore'].includes(options.action)) fail('INVALID_ARGUMENT', 'Use ide-mcp apply|status|restore.');
-  for (let i = 0; i < args.length; i++) {
-    const key = flags[args[i]];
-    if (!key || key in options || !args[i + 1] || args[i + 1].startsWith('--')) fail('INVALID_ARGUMENT', `Unknown, repeated or missing argument: ${args[i]}`);
-    options[key] = args[++i];
+  if (!['apply', 'status', 'restore'].includes(options.action)) fail('INVALID_ARGUMENT', 'Use custgrav ide mcp apply|status|restore.');
+  for (let i = 0; i < input.length; i++) {
+    const key = flags[input[i]];
+    if (!key || key in options || !input[i + 1] || input[i + 1].startsWith('--')) fail('INVALID_ARGUMENT', `Unknown, repeated or missing argument: ${input[i]}`);
+    options[key] = input[++i];
   }
   return options;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  try { console.log(JSON.stringify(configureIdeMcp(parseIdeMcpArgs(process.argv.slice(2))), null, 2)); }
+  try {
+    const options = parseIdeMcpArgs(process.argv.slice(2));
+    if (options.help) console.log(IDE_MCP_HELP_TEXT);
+    else console.log(JSON.stringify(configureIdeMcp(options), null, 2));
+  }
   catch (error) { console.error(error.message); process.exitCode = 1; }
 }

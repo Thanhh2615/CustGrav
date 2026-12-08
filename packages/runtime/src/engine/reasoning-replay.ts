@@ -18,8 +18,7 @@ type JsonObject = Record<string, unknown>;
 type EncryptedReasoningItem = Record<string, unknown>;
 
 export type SignedThoughtReplayPart =
-  | { text: string; thought: true; thoughtSignature: string }
-  | { thought: true; redactedThinking: string };
+  { text: string; thought: true; thoughtSignature: string } | { thought: true; redactedThinking: string };
 
 export interface SignedThoughtAccumulator {
   parts: SignedThoughtReplayPart[];
@@ -42,10 +41,7 @@ interface Entry {
 function normalizeEncryptedItems(value: unknown): EncryptedReasoningItem[] | undefined {
   if (!Array.isArray(value) || value.length === 0) return undefined;
   const items = value
-    .filter(
-      (item): item is EncryptedReasoningItem =>
-        Boolean(item) && typeof item === 'object' && !Array.isArray(item),
-    )
+    .filter((item): item is EncryptedReasoningItem => Boolean(item) && typeof item === 'object' && !Array.isArray(item))
     .slice(0, 256)
     .map((item) => ({ ...item }));
   return items.length ? items : undefined;
@@ -237,7 +233,9 @@ function extractSignedThoughtParts(parts: readonly unknown[]): {
 
 function sameSignedPartIdentity(left: SignedThoughtReplayPart, right: SignedThoughtReplayPart): boolean {
   if ('redactedThinking' in left || 'redactedThinking' in right) {
-    return 'redactedThinking' in left && 'redactedThinking' in right && left.redactedThinking === right.redactedThinking;
+    return (
+      'redactedThinking' in left && 'redactedThinking' in right && left.redactedThinking === right.redactedThinking
+    );
   }
   return left.thoughtSignature === right.thoughtSignature;
 }
@@ -410,9 +408,7 @@ export class ReasoningReplayCache {
   }
 
   private recordAnthropic(key: string, parts: readonly unknown[], reusedHistoryGroup: boolean): void {
-    const extracted = reusedHistoryGroup
-      ? { parts: [], size: 0, overflow: false }
-      : extractSignedThoughtParts(parts);
+    const extracted = reusedHistoryGroup ? { parts: [], size: 0, overflow: false } : extractSignedThoughtParts(parts);
     const candidateSigned = extracted.overflow || extracted.parts.length === 0 ? null : extracted.parts;
     const existing = this.entries.get(key);
     if (existing) {
@@ -458,8 +454,7 @@ export class ReasoningReplayCache {
       if (
         existing.encryptedBlocked ||
         encrypted === undefined ||
-        (existing.encryptedItems !== undefined &&
-          JSON.stringify(existing.encryptedItems) !== JSON.stringify(encrypted))
+        (existing.encryptedItems !== undefined && JSON.stringify(existing.encryptedItems) !== JSON.stringify(encrypted))
       ) {
         existing.encryptedItems = undefined;
         existing.encryptedBlocked = true;

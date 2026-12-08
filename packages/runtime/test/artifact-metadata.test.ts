@@ -266,4 +266,154 @@ describe('request-scoped native artifact context', () => {
       expect(collectArtifactContext(body(), new Map([['write_to_file', value]]))).toBeUndefined();
     expect(collectArtifactContext(body(), new Map([['custom_write', base]]))).toBeUndefined();
   });
+
+  it('supports Antigravity 2.x write_file/edit_file schemas and <user_information> context while rejecting ambiguous blocks', () => {
+    const v2System = [
+      '<artifacts>',
+      'All artifacts should be written to the artifact directory: `<appDataDir>\\brain\\<conversation-id>`.',
+      '</artifacts>',
+      '<user_information>',
+      "The USER's OS version is windows.",
+      'Active Workspaces:',
+      '- d:\\projects\\sample-repo',
+      '- d:\\other-repo',
+      'Command Working Directory: d:\\projects\\sample-repo',
+      'App Data Directory: C:\\Users\\example\\.gemini\\antigravity',
+      'Artifact Directory Path: C:\\Users\\example\\.gemini\\antigravity\\brain\\conv-123',
+      '</user_information>',
+    ].join('\n');
+    const v2Tools = [
+      {
+        name: 'write_file',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            Path: { type: 'STRING' },
+            Content: { type: 'STRING' },
+            ArtifactMetadata: {
+              type: 'OBJECT',
+              description:
+                'Metadata that defines artifact properties. ONLY provide when creating an artifact file in the artifact directory. Omit this field when creating non-artifact files.',
+              properties: {
+                Summary: { type: 'STRING' },
+                UserFacing: { type: 'BOOLEAN' },
+                RequestFeedback: { type: 'BOOLEAN' },
+              },
+              required: ['Summary', 'UserFacing', 'RequestFeedback'],
+            },
+          },
+          required: ['Path', 'Content'],
+        },
+      },
+      {
+        name: 'edit_file',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            Path: { type: 'STRING' },
+            Target: { type: 'STRING' },
+            Replacement: { type: 'STRING' },
+            Edits: { type: 'ARRAY' },
+            ArtifactMetadata: {
+              type: 'OBJECT',
+              description:
+                'Metadata updates if updating an artifact file in the artifact directory. Omit this field when editing non-artifact files. Should be updated if the content is changing meaningfully.',
+              properties: {
+                Summary: { type: 'STRING' },
+                UserFacing: { type: 'BOOLEAN' },
+                RequestFeedback: { type: 'BOOLEAN' },
+              },
+              required: ['Summary', 'UserFacing', 'RequestFeedback'],
+            },
+          },
+          required: ['Path'],
+        },
+      },
+    ];
+    const req = { systemInstruction: { parts: [{ text: v2System }] }, tools: [{ functionDeclarations: v2Tools }] };
+    const ctx = collectArtifactContext(req, collectToolSchemas(req));
+    expect(ctx).toBeDefined();
+
+    const wsWrite = {
+      index: 0,
+      finishReason: 'STOP',
+      content: {
+        role: 'model',
+        parts: [
+          {
+            functionCall: {
+              id: 'c-w',
+              name: 'write_file',
+              args: {
+                Path: 'D:/projects/sample-repo/src/foo.ts',
+                Content: 'export const x = 1;',
+                ArtifactMetadata: { ...metadata },
+              },
+            },
+          },
+        ],
+      },
+    };
+    const strippedWrite = normalizeArtifactCandidate(wsWrite, ctx) as typeof wsWrite;
+    expect(strippedWrite).not.toBe(wsWrite);
+    expect(strippedWrite.content.parts[0].functionCall.args).not.toHaveProperty('ArtifactMetadata');
+    expect(wsWrite.content.parts[0].functionCall.args).toHaveProperty('ArtifactMetadata');
+
+    const wsEdit = {
+      index: 0,
+      finishReason: 'STOP',
+      content: {
+        role: 'model',
+        parts: [
+          {
+            functionCall: {
+              id: 'c-e',
+              name: 'edit_file',
+              args: {
+                Path: 'd:\\other-repo\\index.ts',
+                Target: 'a',
+                Replacement: 'b',
+                ArtifactMetadata: { ...metadata },
+              },
+            },
+          },
+        ],
+      },
+    };
+    const strippedEdit = normalizeArtifactCandidate(wsEdit, ctx) as typeof wsEdit;
+    expect(strippedEdit.content.parts[0].functionCall.args).not.toHaveProperty('ArtifactMetadata');
+
+    // Artifact directory file preserves ArtifactMetadata
+    const artWrite = {
+      index: 0,
+      finishReason: 'STOP',
+      content: {
+        role: 'model',
+        parts: [
+          {
+            functionCall: {
+              id: 'c-a',
+              name: 'write_file',
+              args: {
+                Path: 'C:\\Users\\example\\.gemini\\antigravity\\brain\\conv-123\\plan.md',
+                Content: '# Plan',
+                ArtifactMetadata: { ...metadata },
+              },
+            },
+          },
+        ],
+      },
+    };
+    expect(normalizeArtifactCandidate(artWrite, ctx)).toBe(artWrite);
+
+    // Duplicate <user_information> or mismatched style or empty workspaces are rejected
+    for (const badText of [
+      `${v2System}\n<user_information>\nArtifact Directory Path: C:\\other\n</user_information>`,
+      v2System.replace('- d:\\projects\\sample-repo\n- d:\\other-repo\n', ''),
+      v2System.replace('- d:\\other-repo', '- /posix/repo'),
+    ]) {
+      const badReq = { systemInstruction: { parts: [{ text: badText }] }, tools: [{ functionDeclarations: v2Tools }] };
+      expect(collectArtifactContext(badReq, collectToolSchemas(badReq))).toBeUndefined();
+    }
+  });
 });

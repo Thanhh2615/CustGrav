@@ -100,7 +100,10 @@ function reclaimLockFileAtomically(lockPath: string): boolean {
   }
 }
 
-function acquireReclaimGuard(lockPath: string, corruptGraceMs: number): { guardPath: string; guardToken: string } | undefined {
+function acquireReclaimGuard(
+  lockPath: string,
+  corruptGraceMs: number,
+): { guardPath: string; guardToken: string } | undefined {
   const guardPath = `${lockPath}.reclaiming`;
   const guardToken = randomUUID();
   try {

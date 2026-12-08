@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as http from 'node:http';
 import {
   acquireGoogleAccount,
@@ -9,12 +9,15 @@ import {
   getGooglePoolStatus,
   refreshGoogleAccount,
   resetGoogleAccountState,
+  setGoogleLoopbackHttpForTests,
   type GooglePoolOptions,
   type GoogleAccount,
 } from '../src/fleet/google-accounts';
 
 const servers: http.Server[] = [];
+beforeEach(() => setGoogleLoopbackHttpForTests(true));
 afterEach(async () => {
+  setGoogleLoopbackHttpForTests(false);
   vi.restoreAllMocks();
   configureGoogleAccountPersistence(undefined);
   resetGoogleAccountState();

@@ -13,8 +13,7 @@ export const ANTIGRAVITY_CONTEXT = {
    *  installer in index.ts:main()), then falls back to the default
    *  relative path from the proxy directory. */
   get path(): string {
-    return process.env.AGENT_CONTEXT_PATH
-      || path.resolve(__dirname, '..', '..', 'templates', 'context-full.md');
+    return process.env.AGENT_CONTEXT_PATH || path.resolve(__dirname, '..', '..', 'templates', 'context-full.md');
   },
 
   get exists(): boolean {
@@ -250,7 +249,7 @@ call_mcp_tool(ServerName: string, ToolName: string, Arguments?: object)
 
 **Don't use for:** Simple answers, asking questions, very short content.
 
-**Create with:** write_to_file with ArtifactMetadata={Summary, UserFacing, RequestFeedback}.
+**Create with:** write_file (or legacy write_to_file) with ArtifactMetadata={Summary, UserFacing, RequestFeedback}.
 
 ## Skills & Plugins
 

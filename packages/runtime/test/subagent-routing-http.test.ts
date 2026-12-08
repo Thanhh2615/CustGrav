@@ -24,6 +24,7 @@ import * as subagentRouting from '../src/engine/subagent-routing';
 import * as subagentModels from '../src/engine/subagent-models';
 import * as nativeSubagentResponse from '../src/engine/native-subagent-response';
 import { validateCustomModel } from '../src/vault/schema-validator';
+import { loadOrchestratorRolesConfigState } from '../src/vault/model-store';
 
 vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
@@ -109,7 +110,10 @@ async function fixture(models: CustomModel[], fallback: string) {
     './google-pool-failover': googlePoolFailover,
     './native-subagent-response': nativeSubagentResponse,
     './request-executor': customRequest,
-    '../vault/model-store': { readModelConfig: () => models.map((model) => ({ ...model })) },
+    '../vault/model-store': {
+      readModelConfig: () => models.map((model) => ({ ...model })),
+      loadOrchestratorRolesConfigState,
+    },
     '../vault/schema-validator': { validateCustomModel },
     '../vault/crypto-store': {
       isEncryptionAvailable: () => false,
@@ -1234,5 +1238,264 @@ describe('built-in parent to custom subagent through native Google HTTP forwardi
     expect(childResponse.status).toBe(400);
     expect(await childResponse.text()).not.toContain('CHILD OK');
     expect(upstream.requests.map((entry) => entry.model)).toEqual(['parent']);
+  });
+
+  it('routes /boost child requests preceded by a SYSTEM_SDK reminder and still returns 409 for spoofed non-message turns', async () => {
+    const upstream = await providerFixture((entry) =>
+      entry.model === 'parent'
+        ? [
+            { Model: 'models/target', Prompt: '**Task**: Investigate /boost profile bug' },
+            { Model: 'models/target', Prompt: '**Task**: Second marker for spoof check' },
+          ]
+        : undefined,
+    );
+    const parent = model(upstream.url, 'openai', 'parent');
+    const target = model(upstream.url, 'openai', 'target');
+    const proxy = await fixture([parent, target], upstream.url);
+
+    const sysHeader =
+      'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.';
+    const sdkReminder = `${sysHeader}\n\n<SYSTEM_MESSAGE>\nThis is a periodic system reminder.\nCritical Instructions:\n1. You are a pipeline coordinator.\n</SYSTEM_MESSAGE>`;
+    const wrapDelivered = (content: string) =>
+      `${sysHeader}\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-08T01:33:23Z sender=parent-id priority=MESSAGE_PRIORITY_HIGH content=${content}\n</SYSTEM_MESSAGE>`;
+
+    const [call] = await toolCalls(await request(proxy, parent.name, 'Run /boost', false, 'parent-http'), false);
+    const validPrompt = call.args.Subagents[0].Prompt;
+    const spoofPrompt = call.args.Subagents[1].Prompt;
+
+    const childResponse = await request(proxy, parent.name, '', false, 'boost-child-http', [
+      { role: 'user', parts: [{ text: sdkReminder }] },
+      { role: 'user', parts: [{ text: wrapDelivered(validPrompt) }] },
+    ]);
+    expect(childResponse.status).toBe(200);
+    expect(await childResponse.text()).toContain('CHILD OK');
+    expect(upstream.requests.map((entry) => entry.model)).toEqual(['parent', 'target']);
+    expect(upstream.requests[1].wire).not.toContain('antigravity-subagent-route');
+
+    // Follow-up turn remains bound via cascade_id
+    const followUp = await request(proxy, parent.name, 'Continue', false, 'boost-child-http');
+    expect(followUp.status).toBe(200);
+    expect(upstream.requests.map((entry) => entry.model)).toEqual(['parent', 'target', 'target']);
+
+    // Bare marker after SYSTEM_SDK reminder must still fail with HTTP 409 without hitting upstream
+    const spoofResponse = await request(proxy, parent.name, '', false, 'boost-spoof-http', [
+      { role: 'user', parts: [{ text: sdkReminder }] },
+      { role: 'user', parts: [{ text: spoofPrompt }] },
+    ]);
+    expect(spoofResponse.status).toBe(409);
+    expect(await spoofResponse.text()).toContain('A subagent routing marker must belong to the initial child prompt.');
+    expect(upstream.requests).toHaveLength(3);
+  });
+
+  it('fills swarm args.model with allocated catalogId over HTTP for marker-routed (C2b) and failed-over (C3) custom parents without touching brief', async () => {
+    const swarmAddCall = {
+      id: 'swarm-call-1',
+      type: 'function',
+      function: {
+        name: 'swarm',
+        arguments: JSON.stringify({ action: 'add', name: 'worker-1', brief: 'Public board brief', n: 2 }),
+      },
+    };
+    const swarmExplicitCall = {
+      id: 'swarm-call-2',
+      type: 'function',
+      function: {
+        name: 'swarm',
+        arguments: JSON.stringify({
+          action: 'add',
+          name: 'worker-2',
+          model: 'gemini-4-flash',
+          brief: 'Explicit model brief',
+        }),
+      },
+    };
+    const upstreamUrl = await serve(async (req, res) => {
+      const payload = await readBody(req);
+      const externalModel = String(payload.model || '');
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url?.includes('v1internal:generateContent')) {
+        // Native Google parent spawning custom backup child via invoke_subagent
+        res.end(
+          JSON.stringify({
+            response: {
+              candidates: [
+                {
+                  content: {
+                    role: 'model',
+                    parts: [
+                      {
+                        functionCall: {
+                          name: 'invoke_subagent',
+                          args: { Subagents: [{ Model: 'models/backup-sol', Prompt: 'Coordinate swarm' }] },
+                        },
+                      },
+                    ],
+                  },
+                  finishReason: 'STOP',
+                },
+              ],
+            },
+          }),
+        );
+        return;
+      }
+      if (externalModel === 'primary-down') {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'primary unavailable' } }));
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              message: { role: 'assistant', tool_calls: [swarmAddCall, swarmExplicitCall] },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        }),
+      );
+    });
+
+    const primaryDown: CustomModel = {
+      ...model(upstreamUrl, 'openai', 'primary-down'),
+      fallbackModels: ['models/backup-sol'],
+    };
+    const backupSol = model(upstreamUrl, 'openai', 'backup-sol');
+    const proxy = await fixture([primaryDown, backupSol], upstreamUrl);
+
+    // C2b: native parent spawns marker-routed custom child, which emits swarm{action:"add"} omitting model
+    const [spawnCall] = await toolCalls(
+      await request(proxy, 'gemini-4-neon', 'Spawn coordinator', false, 'native-parent-swarm'),
+      false,
+    );
+    const c2bResp = await request(proxy, 'gemini-4-neon', spawnCall.args.Subagents[0].Prompt, false, 'child-swarm-c2b');
+    expect(c2bResp.status).toBe(200);
+    const c2bJson = (await c2bResp.json()) as {
+      response: { candidates: Array<{ content: { parts: Array<{ functionCall: { name: string; args: Record<string, unknown> } }> } }> };
+    };
+    const c2bParts = c2bJson.response.candidates[0].content.parts;
+    expect(c2bParts[0].functionCall).toEqual({
+      id: 'swarm-call-1',
+      name: 'swarm',
+      args: { action: 'add', name: 'worker-1', brief: 'Public board brief', n: 2, model: 'custom-backup-sol' },
+    });
+    expect(c2bParts[1].functionCall.args.model).toBe('gemini-4-flash');
+
+    // C3: custom primary fails over to backup-sol, which emits swarm{action:"add"} omitting model
+    const c3Resp = await request(proxy, primaryDown.name, 'Start failover swarm', false, 'coord-swarm-c3');
+    expect(c3Resp.status).toBe(200);
+    const c3Json = (await c3Resp.json()) as {
+      response: { candidates: Array<{ content: { parts: Array<{ functionCall: { name: string; args: Record<string, unknown> } }> } }> };
+    };
+    const c3Parts = c3Json.response.candidates[0].content.parts;
+    expect(c3Parts[0].functionCall.args).toEqual({
+      action: 'add',
+      name: 'worker-1',
+      brief: 'Public board brief',
+      n: 2,
+      model: 'custom-backup-sol',
+    });
+    expect(c3Parts[1].functionCall.args.model).toBe('gemini-4-flash');
+  });
+
+  it('opt-in swarmDefaultWorkerModel fills catalogId on native coordinator omitted add, keeps explicit args.model, and fails closed when disabled/missing (C1)', async () => {
+    const swarmTools = [
+      {
+        functionDeclarations: [
+          {
+            name: 'swarm',
+            parametersJsonSchema: {
+              type: 'object',
+              properties: { action: { type: 'string' }, name: { type: 'string' }, model: { type: 'string' }, brief: { type: 'string' } },
+            },
+          },
+        ],
+      },
+    ];
+    const upstreamUrl = await serve((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            response: {
+              candidates: [
+                {
+                  content: {
+                    role: 'model',
+                    parts: [
+                      { functionCall: { name: 'swarm', args: { action: 'add', name: 'w1', brief: 'Default slice' } } },
+                      {
+                        functionCall: {
+                          name: 'swarm',
+                          args: { action: 'add', name: 'w2', model: 'gemini-4-flash', brief: 'Explicit slice' },
+                        },
+                      },
+                    ],
+                  },
+                  finishReason: 'STOP',
+                },
+              ],
+            },
+          }),
+        );
+      });
+    });
+
+    const workerSol = model(upstreamUrl, 'openai', 'worker-sol');
+    const disabledWorker = { ...model(upstreamUrl, 'openai', 'disabled-sol'), enabled: false };
+    const proxy = await fixture([workerSol, disabledWorker], upstreamUrl);
+    const dir = directories[directories.length - 1];
+    const sendSwarm = () =>
+      fetch(`${proxy}/v1internal:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'gemini-4-neon',
+          request: {
+            labels: { cascade_id: 'native-swarm-c1' },
+            contents: [{ role: 'user', parts: [{ text: '/swarm check' }] }],
+            tools: swarmTools,
+          },
+        }),
+      });
+
+    // Default OFF: args.model remains omitted
+    const offJson = (await (await sendSwarm()).json()) as {
+      response: { candidates: Array<{ content: { parts: Array<{ functionCall: { args: Record<string, unknown> } }> } }> };
+    };
+    expect(offJson.response.candidates[0].content.parts[0].functionCall.args.model).toBeUndefined();
+    expect(offJson.response.candidates[0].content.parts[1].functionCall.args.model).toBe('gemini-4-flash');
+
+    // Opt-in ON with enabled model: fills catalogId, preserves explicit model & public brief
+    fs.writeFileSync(
+      path.join(dir, 'orchestrator_roles_config.json'),
+      JSON.stringify({ schemaVersion: 1, swarmDefaultWorkerModel: workerSol.name }),
+      'utf8',
+    );
+    const onJson = (await (await sendSwarm()).json()) as {
+      response: { candidates: Array<{ content: { parts: Array<{ functionCall: { args: Record<string, unknown> } }> } }> };
+    };
+    expect(onJson.response.candidates[0].content.parts[0].functionCall.args).toEqual({
+      action: 'add',
+      name: 'w1',
+      brief: 'Default slice',
+      model: 'custom-worker-sol',
+    });
+    expect(onJson.response.candidates[0].content.parts[1].functionCall.args.model).toBe('gemini-4-flash');
+
+    // Opt-in ON pointing to disabled or missing model: fails closed (leaves args.model undefined)
+    for (const targetName of [disabledWorker.name, 'models/nonexistent']) {
+      fs.writeFileSync(
+        path.join(dir, 'orchestrator_roles_config.json'),
+        JSON.stringify({ schemaVersion: 1, swarmDefaultWorkerModel: targetName }),
+        'utf8',
+      );
+      const failClosedJson = (await (await sendSwarm()).json()) as {
+        response: { candidates: Array<{ content: { parts: Array<{ functionCall: { args: Record<string, unknown> } }> } }> };
+      };
+      expect(failClosedJson.response.candidates[0].content.parts[0].functionCall.args.model).toBeUndefined();
+      expect(failClosedJson.response.candidates[0].content.parts[0].functionCall.args.brief).toBe('Default slice');
+    }
   });
 });

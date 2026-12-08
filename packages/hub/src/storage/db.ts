@@ -54,63 +54,163 @@ export function init(): void {
   `);
 
   // Migration: add failover_events and finish_reason columns if missing
-  try { db.exec("ALTER TABLE requests ADD COLUMN failover_events TEXT"); } catch { /* already exists */ }
-  try { db.exec("ALTER TABLE requests ADD COLUMN finish_reason TEXT"); } catch { /* already exists */ }
+  try {
+    db.exec('ALTER TABLE requests ADD COLUMN failover_events TEXT');
+  } catch {
+    /* already exists */
+  }
+  try {
+    db.exec('ALTER TABLE requests ADD COLUMN finish_reason TEXT');
+  } catch {
+    /* already exists */
+  }
 }
 
 export function insertRequest(r: {
-  id: string; sessionId?: string; timestamp: string; model: string;
-  resolvedModel: string; provider: string; direction: string;
-  type: string; content: string; promptTokens?: number;
-  outputTokens?: number; toolCalls?: string; error?: string;
-  durationMs?: number; attempts?: number; cost?: number; failoverEvents?: string;
+  id: string;
+  sessionId?: string;
+  timestamp: string;
+  model: string;
+  resolvedModel: string;
+  provider: string;
+  direction: string;
+  type: string;
+  content: string;
+  promptTokens?: number;
+  outputTokens?: number;
+  toolCalls?: string;
+  error?: string;
+  durationMs?: number;
+  attempts?: number;
+  cost?: number;
+  failoverEvents?: string;
   finishReason?: string;
 }): void {
   const stmt = db.prepare(`
     INSERT OR REPLACE INTO requests (id, session_id, timestamp, model, resolved_model, provider, direction, type, content, prompt_tokens, output_tokens, tool_calls, error, duration_ms, attempts, cost, failover_events, finish_reason)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  stmt.run(r.id, r.sessionId || null, r.timestamp, r.model, r.resolvedModel, r.provider, r.direction, r.type, r.content, r.promptTokens || 0, r.outputTokens || 0, r.toolCalls || null, r.error || null, r.durationMs || null, r.attempts || 1, r.cost || 0, r.failoverEvents || null, r.finishReason || null);
+  stmt.run(
+    r.id,
+    r.sessionId || null,
+    r.timestamp,
+    r.model,
+    r.resolvedModel,
+    r.provider,
+    r.direction,
+    r.type,
+    r.content,
+    r.promptTokens || 0,
+    r.outputTokens || 0,
+    r.toolCalls || null,
+    r.error || null,
+    r.durationMs || null,
+    r.attempts || 1,
+    r.cost || 0,
+    r.failoverEvents || null,
+    r.finishReason || null,
+  );
+}
+
+export const DEFAULT_PAGE_SIZE = 20;
+export const MAX_PAGE_SIZE = 50;
+
+export function clampLimit(limit: unknown, fallback = DEFAULT_PAGE_SIZE, max = MAX_PAGE_SIZE): number {
+  const n = typeof limit === 'number' ? Math.trunc(limit) : Number.parseInt(String(limit ?? ''), 10);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(n, max);
+}
+
+export function clampOffset(offset: unknown): number {
+  const n = typeof offset === 'number' ? Math.trunc(offset) : Number.parseInt(String(offset ?? ''), 10);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return n;
+}
+
+export function parsePagination(
+  rawPage: unknown,
+  rawPerPage: unknown,
+  defaultPerPage = DEFAULT_PAGE_SIZE,
+  maxPerPage = MAX_PAGE_SIZE,
+): { page: number; perPage: number; offset: number } {
+  const parsedPage = typeof rawPage === 'number' ? Math.trunc(rawPage) : Number.parseInt(String(rawPage ?? ''), 10);
+  const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
+  const perPage = clampLimit(rawPerPage, defaultPerPage, maxPerPage);
+  const offset = (page - 1) * perPage;
+  return { page, perPage, offset: Number.isSafeInteger(offset) && offset >= 0 ? offset : 0 };
 }
 
 export function getAllRequests(limit = 500, offset = 0): any[] {
-  return db.prepare('SELECT * FROM requests ORDER BY timestamp DESC LIMIT ? OFFSET ?').all(limit, offset);
+  const safeLimit = clampLimit(limit, 500, 1000);
+  const safeOffset = clampOffset(offset);
+  return db
+    .prepare('SELECT * FROM requests ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?')
+    .all(safeLimit, safeOffset);
 }
 
 export function saveRequestSnapshot(requestId: string, input: unknown): void {
-  db.prepare('INSERT OR REPLACE INTO request_snapshots (request_id, input_json) VALUES (?, ?)').run(requestId, JSON.stringify(input));
+  db.prepare('INSERT OR REPLACE INTO request_snapshots (request_id, input_json) VALUES (?, ?)').run(
+    requestId,
+    JSON.stringify(input),
+  );
 }
 
 export function getReplayRequest(requestId: string): { model: string; input: Record<string, unknown> } | null {
   const selected = db.prepare('SELECT id FROM requests WHERE id = ?').get(requestId);
   if (!selected) return null;
   const incomingId = requestId.replace(/:(in|out)$/, '') + ':in';
-  const row = db.prepare('SELECT r.model, s.input_json FROM request_snapshots s JOIN requests r ON r.id = s.request_id WHERE r.id = ?').get(incomingId) as any;
+  const row = db
+    .prepare(
+      'SELECT r.model, s.input_json FROM request_snapshots s JOIN requests r ON r.id = s.request_id WHERE r.id = ?',
+    )
+    .get(incomingId) as any;
   return row ? { model: row.model, input: JSON.parse(row.input_json) } : null;
 }
 
 export function getRequestsByDate(date: string): any[] {
-  return db.prepare("SELECT * FROM requests WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp DESC").all(date + 'T00:00:00', date + 'T23:59:59');
+  return db
+    .prepare('SELECT * FROM requests WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp DESC')
+    .all(date + 'T00:00:00', date + 'T23:59:59');
 }
 
-export function searchRequests(q: string, limit = 50, offset = 0): { rows: any[]; total: number } {
+export function searchRequests(q: string, limit = DEFAULT_PAGE_SIZE, offset = 0): { rows: any[]; total: number } {
+  const safeLimit = clampLimit(limit);
+  const safeOffset = clampOffset(offset);
   const pattern = `%${q}%`;
-  const countRow = db.prepare("SELECT COUNT(*) as total FROM requests WHERE model LIKE ? OR resolved_model LIKE ? OR provider LIKE ? OR type LIKE ? OR content LIKE ?").get(pattern, pattern, pattern, pattern, pattern) as any;
-  const rows = db.prepare("SELECT * FROM requests WHERE model LIKE ? OR resolved_model LIKE ? OR provider LIKE ? OR type LIKE ? OR content LIKE ? ORDER BY timestamp DESC LIMIT ? OFFSET ?").all(pattern, pattern, pattern, pattern, pattern, limit, offset);
+  const countRow = db
+    .prepare(
+      'SELECT COUNT(*) as total FROM requests WHERE model LIKE ? OR resolved_model LIKE ? OR provider LIKE ? OR type LIKE ? OR content LIKE ?',
+    )
+    .get(pattern, pattern, pattern, pattern, pattern) as any;
+  const rows = db
+    .prepare(
+      'SELECT * FROM requests WHERE model LIKE ? OR resolved_model LIKE ? OR provider LIKE ? OR type LIKE ? OR content LIKE ? ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?',
+    )
+    .all(pattern, pattern, pattern, pattern, pattern, safeLimit, safeOffset);
   return { rows, total: countRow.total };
 }
 
-export function searchSessions(q: string, limit = 50, offset = 0): { rows: any[]; total: number } {
+export function searchSessions(q: string, limit = DEFAULT_PAGE_SIZE, offset = 0): { rows: any[]; total: number } {
+  const safeLimit = clampLimit(limit);
+  const safeOffset = clampOffset(offset);
   const pattern = `%${q}%`;
-  const countRow = db.prepare("SELECT COUNT(*) as total FROM sessions WHERE id LIKE ?").get(pattern) as any;
-  const rows = db.prepare("SELECT * FROM sessions WHERE id LIKE ? ORDER BY started_at DESC LIMIT ? OFFSET ?").all(pattern, limit, offset);
+  const countRow = db.prepare('SELECT COUNT(*) as total FROM sessions WHERE id LIKE ?').get(pattern) as any;
+  const rows = db
+    .prepare('SELECT * FROM sessions WHERE id LIKE ? ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?')
+    .all(pattern, safeLimit, safeOffset);
   return { rows, total: countRow.total };
 }
 
-export function searchLogs(q: string, limit = 50, offset = 0): { rows: any[]; total: number } {
+export function searchLogs(q: string, limit = DEFAULT_PAGE_SIZE, offset = 0): { rows: any[]; total: number } {
+  const safeLimit = clampLimit(limit);
+  const safeOffset = clampOffset(offset);
   const pattern = `%${q}%`;
-  const countRow = db.prepare("SELECT COUNT(*) as total FROM logs WHERE msg LIKE ? OR meta LIKE ?").get(pattern, pattern) as any;
-  const rows = db.prepare("SELECT * FROM logs WHERE msg LIKE ? OR meta LIKE ? ORDER BY timestamp DESC LIMIT ? OFFSET ?").all(pattern, pattern, limit, offset);
+  const countRow = db
+    .prepare('SELECT COUNT(*) as total FROM logs WHERE msg LIKE ? OR meta LIKE ?')
+    .get(pattern, pattern) as any;
+  const rows = db
+    .prepare('SELECT * FROM logs WHERE msg LIKE ? OR meta LIKE ? ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?')
+    .all(pattern, pattern, safeLimit, safeOffset);
   return { rows, total: countRow.total };
 }
 
@@ -120,7 +220,9 @@ export function clearRequests(): void {
 }
 
 export function getRequestDates(): { date: string; count: number }[] {
-  return db.prepare("SELECT substr(timestamp,1,10) as date, COUNT(*) as count FROM requests GROUP BY date ORDER BY date DESC").all() as any[];
+  return db
+    .prepare('SELECT substr(timestamp,1,10) as date, COUNT(*) as count FROM requests GROUP BY date ORDER BY date DESC')
+    .all() as any[];
 }
 
 export function insertLog(entry: { timestamp: string; level: string; msg: string; meta?: string }): number {
@@ -129,7 +231,8 @@ export function insertLog(entry: { timestamp: string; level: string; msg: string
 }
 
 export function getRecentLogs(count = 200): any[] {
-  return db.prepare('SELECT * FROM logs ORDER BY id DESC LIMIT ?').all(count);
+  const safeCount = clampLimit(count, 200, 1000);
+  return db.prepare('SELECT * FROM logs ORDER BY id DESC LIMIT ?').all(safeCount);
 }
 
 export function clearLogs(): void {
@@ -141,23 +244,38 @@ export function upsertSession(id: string, data: { startedAt?: string; endedAt?: 
   if (existing) {
     const updates: string[] = [];
     const params: any[] = [];
-    if (data.endedAt) { updates.push('ended_at = ?'); params.push(data.endedAt); }
-    if (data.requestCount !== undefined) { updates.push('request_count = ?'); params.push(data.requestCount); }
+    if (data.endedAt) {
+      updates.push('ended_at = ?');
+      params.push(data.endedAt);
+    }
+    if (data.requestCount !== undefined) {
+      updates.push('request_count = ?');
+      params.push(data.requestCount);
+    }
     if (updates.length > 0) {
       params.push(id);
       db.prepare(`UPDATE sessions SET ${updates.join(', ')} WHERE id = ?`).run(...params);
     }
   } else {
-    db.prepare('INSERT OR IGNORE INTO sessions (id, started_at, ended_at, request_count) VALUES (?, ?, ?, ?)').run(id, data.startedAt || new Date().toISOString(), data.endedAt || null, data.requestCount || 0);
+    db.prepare('INSERT OR IGNORE INTO sessions (id, started_at, ended_at, request_count) VALUES (?, ?, ?, ?)').run(
+      id,
+      data.startedAt || new Date().toISOString(),
+      data.endedAt || null,
+      data.requestCount || 0,
+    );
   }
 }
 
 export function getSessionDates(): { date: string; count: number }[] {
-  return db.prepare("SELECT substr(started_at,1,10) as date, COUNT(*) as count FROM sessions GROUP BY date ORDER BY date DESC").all() as any[];
+  return db
+    .prepare('SELECT substr(started_at,1,10) as date, COUNT(*) as count FROM sessions GROUP BY date ORDER BY date DESC')
+    .all() as any[];
 }
 
 export function getSessionsForDate(date: string): any[] {
-  return db.prepare("SELECT * FROM sessions WHERE started_at >= ? AND started_at < ? ORDER BY started_at DESC").all(date + 'T00:00:00', date + 'T23:59:59');
+  return db
+    .prepare('SELECT * FROM sessions WHERE started_at >= ? AND started_at < ? ORDER BY started_at DESC')
+    .all(date + 'T00:00:00', date + 'T23:59:59');
 }
 
 export function getSessionContent(sessionId: string): any[] {
@@ -166,27 +284,44 @@ export function getSessionContent(sessionId: string): any[] {
 
 export function getRequestsByTimeRange(startTime: string, endTime?: string): any[] {
   if (endTime) {
-    return db.prepare('SELECT * FROM requests WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp ASC').all(startTime, endTime);
+    return db
+      .prepare('SELECT * FROM requests WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp ASC')
+      .all(startTime, endTime);
   }
   return db.prepare('SELECT * FROM requests WHERE timestamp >= ? ORDER BY timestamp ASC').all(startTime);
 }
 
 export function deleteSession(sessionId: string): void {
-  db.prepare('DELETE FROM request_snapshots WHERE request_id IN (SELECT id FROM requests WHERE session_id = ?)').run(sessionId);
+  db.prepare('DELETE FROM request_snapshots WHERE request_id IN (SELECT id FROM requests WHERE session_id = ?)').run(
+    sessionId,
+  );
   db.prepare('DELETE FROM requests WHERE session_id = ?').run(sessionId);
   db.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
 }
 
 export function getCostAggregation(period: 'day' | 'model' | 'provider', todayOnly?: boolean): any[] {
-  const groupBy = period === 'day' ? "substr(timestamp,1,10)" : period === 'model' ? 'model' : 'provider';
+  const groupBy = period === 'day' ? 'substr(timestamp,1,10)' : period === 'model' ? 'model' : 'provider';
   const dateFilter = todayOnly ? " AND date(timestamp) = date('now')" : '';
-  return db.prepare(`SELECT ${groupBy} as key, COUNT(*) as requests, SUM(prompt_tokens) as prompt_tokens, SUM(output_tokens) as output_tokens, SUM(cost) as total_cost FROM requests WHERE direction = 'outgoing' AND cost IS NOT NULL${dateFilter} GROUP BY ${groupBy} ORDER BY total_cost DESC`).all();
+  return db
+    .prepare(
+      `SELECT ${groupBy} as key, COUNT(*) as requests, SUM(prompt_tokens) as prompt_tokens, SUM(output_tokens) as output_tokens, SUM(cost) as total_cost FROM requests WHERE direction = 'outgoing' AND cost IS NOT NULL${dateFilter} GROUP BY ${groupBy} ORDER BY total_cost DESC`,
+    )
+    .all();
 }
 
-export function getCostForDate(date: string): { requests: number; totalTokens: number; prompt_tokens: number; output_tokens: number; total_cost: number; errors: number } {
+export function getCostForDate(date: string): {
+  requests: number;
+  totalTokens: number;
+  prompt_tokens: number;
+  output_tokens: number;
+  total_cost: number;
+  errors: number;
+} {
   const start = date + 'T00:00:00';
   const end = date + 'T23:59:59.999';
-  const row = db.prepare(`
+  const row = db
+    .prepare(
+      `
     SELECT COUNT(*) as requests,
            COALESCE(SUM(prompt_tokens + output_tokens),0) as totalTokens,
            COALESCE(SUM(prompt_tokens),0) as prompt_tokens,
@@ -195,47 +330,73 @@ export function getCostForDate(date: string): { requests: number; totalTokens: n
            COALESCE(SUM(cost),0) as total_cost
     FROM requests
     WHERE direction = 'outgoing' AND timestamp >= ? AND timestamp <= ?
-  `).get(start, end) as any;
+  `,
+    )
+    .get(start, end) as any;
   return row;
 }
 
 export function getCostByProviderForDate(date: string): any[] {
   const start = date + 'T00:00:00';
   const end = date + 'T23:59:59.999';
-  return db.prepare(`
+  return db
+    .prepare(
+      `
     SELECT provider as key, COUNT(*) as requests, SUM(prompt_tokens) as prompt_tokens, SUM(output_tokens) as output_tokens, SUM(cost) as total_cost
     FROM requests
     WHERE direction = 'outgoing' AND timestamp >= ? AND timestamp <= ?
     GROUP BY provider
     ORDER BY total_cost DESC
-  `).all(start, end);
+  `,
+    )
+    .all(start, end);
 }
 
 export function getCostByModelForDate(date: string): any[] {
   const start = date + 'T00:00:00';
   const end = date + 'T23:59:59.999';
-  return db.prepare(`
+  return db
+    .prepare(
+      `
     SELECT model as key, COUNT(*) as requests, SUM(prompt_tokens) as prompt_tokens, SUM(output_tokens) as output_tokens, SUM(cost) as total_cost
     FROM requests
     WHERE direction = 'outgoing' AND timestamp >= ? AND timestamp <= ?
     GROUP BY model
     ORDER BY total_cost DESC
-  `).all(start, end);
+  `,
+    )
+    .all(start, end);
 }
 
 export function getCostByDay(limit = 90): any[] {
-  return db.prepare(`
+  const safeLimit = clampLimit(limit, 90, 365);
+  return db
+    .prepare(
+      `
     SELECT substr(timestamp,1,10) as key, COUNT(*) as requests, SUM(prompt_tokens) as prompt_tokens, SUM(output_tokens) as output_tokens, SUM(cost) as total_cost
     FROM requests WHERE direction = 'outgoing'
     GROUP BY key
     ORDER BY key DESC
     LIMIT ?
-  `).all(limit);
+  `,
+    )
+    .all(safeLimit);
 }
 
-export function getStats(todayOnly?: boolean): { totalRequests: number; totalTokens: number; totalToolCalls: number; errors: number; total_cost: number; prompt_tokens: number; output_tokens: number; requests: number } {
+export function getStats(todayOnly?: boolean): {
+  totalRequests: number;
+  totalTokens: number;
+  totalToolCalls: number;
+  errors: number;
+  total_cost: number;
+  prompt_tokens: number;
+  output_tokens: number;
+  requests: number;
+} {
   const dateFilter = todayOnly ? " AND date(timestamp) = date('now')" : '';
-  const row = db.prepare(`
+  const row = db
+    .prepare(
+      `
     SELECT COUNT(*) as totalRequests,
            COALESCE(SUM(prompt_tokens + output_tokens),0) as totalTokens,
            COALESCE(SUM(prompt_tokens),0) as prompt_tokens,
@@ -244,7 +405,9 @@ export function getStats(todayOnly?: boolean): { totalRequests: number; totalTok
            COALESCE(SUM(CASE WHEN type = 'error' THEN 1 ELSE 0 END),0) as errors,
            COALESCE(SUM(cost),0) as total_cost
     FROM requests WHERE direction = 'outgoing'${dateFilter}
-  `).get() as any;
+  `,
+    )
+    .get() as any;
   row.requests = row.totalRequests;
   return row;
 }
@@ -286,10 +449,16 @@ function isSmallModelName(name: string): boolean {
 
 export function getModelFlags(): ModelFlagInfo[] {
   // Pinned flags live in a small KV table
-  try { db.exec(`CREATE TABLE IF NOT EXISTS model_flags (model TEXT PRIMARY KEY, pinned INTEGER NOT NULL, note TEXT, updated_at TEXT)`); } catch {}
+  try {
+    db.exec(
+      `CREATE TABLE IF NOT EXISTS model_flags (model TEXT PRIMARY KEY, pinned INTEGER NOT NULL, note TEXT, updated_at TEXT)`,
+    );
+  } catch {}
 
   // Aggregate per-model stats
-  const rows = db.prepare(`
+  const rows = db
+    .prepare(
+      `
     SELECT model,
            COUNT(*) as requests,
            COALESCE(AVG(output_tokens), 0) as avg_output,
@@ -299,7 +468,9 @@ export function getModelFlags(): ModelFlagInfo[] {
     FROM requests
     WHERE direction = 'outgoing' AND model IS NOT NULL AND model != ''
     GROUP BY model
-  `).all() as any[];
+  `,
+    )
+    .all() as any[];
 
   const pinned = new Map<string, { pinned: boolean; note: string }>();
   try {
@@ -308,51 +479,64 @@ export function getModelFlags(): ModelFlagInfo[] {
     }
   } catch {}
 
-  return rows.map(r => {
-    const requests = Number(r.requests) || 0;
-    const avgOutput = Number(r.avg_output) || 0;
-    const avgPrompt = Number(r.avg_prompt) || 0;
-    const avgCost = Number(r.avg_cost) || 0;
-    const hasToolCalls = (Number(r.tool_call_count) || 0) > 0;
-    const smallName = isSmallModelName(r.model);
+  return rows
+    .map((r) => {
+      const requests = Number(r.requests) || 0;
+      const avgOutput = Number(r.avg_output) || 0;
+      const avgPrompt = Number(r.avg_prompt) || 0;
+      const avgCost = Number(r.avg_cost) || 0;
+      const hasToolCalls = (Number(r.tool_call_count) || 0) > 0;
+      const smallName = isSmallModelName(r.model);
 
-    // Heuristic: short outputs, cheap, small-model name, no tool calls
-    const likelyTitleGen = requests >= 3
-      && avgOutput > 0 && avgOutput < 100
-      && avgCost < 0.001
-      && avgPrompt < 1500
-      && !hasToolCalls
-      && smallName;
+      // Heuristic: short outputs, cheap, small-model name, no tool calls
+      const likelyTitleGen =
+        requests >= 3 &&
+        avgOutput > 0 &&
+        avgOutput < 100 &&
+        avgCost < 0.001 &&
+        avgPrompt < 1500 &&
+        !hasToolCalls &&
+        smallName;
 
-    const pin = pinned.get(r.model);
-    const pinnedFlag = pin ? pin.pinned : false;
-    let reason = '';
-    if (pinnedFlag) reason = 'Pinned by user';
-    else if (likelyTitleGen) reason = `Auto: avg ${Math.round(avgOutput)} tok out, ~$${avgCost.toFixed(5)}/req, no tools`;
-    else if (smallName && hasToolCalls) reason = 'Small model but uses tools';
-    else reason = 'Not detected';
+      const pin = pinned.get(r.model);
+      const pinnedFlag = pin ? pin.pinned : false;
+      let reason = '';
+      if (pinnedFlag) reason = 'Pinned by user';
+      else if (likelyTitleGen)
+        reason = `Auto: avg ${Math.round(avgOutput)} tok out, ~$${avgCost.toFixed(5)}/req, no tools`;
+      else if (smallName && hasToolCalls) reason = 'Small model but uses tools';
+      else reason = 'Not detected';
 
-    return {
-      model: r.model,
-      requests,
-      median_output: Math.round(avgOutput),
-      median_prompt: Math.round(avgPrompt),
-      median_cost: avgCost,
-      has_tool_calls: hasToolCalls,
-      likelyTitleGen: pinnedFlag || likelyTitleGen,
-      pinned: pinnedFlag,
-      reason,
-    };
-  }).sort((a, b) => b.requests - a.requests);
+      return {
+        model: r.model,
+        requests,
+        median_output: Math.round(avgOutput),
+        median_prompt: Math.round(avgPrompt),
+        median_cost: avgCost,
+        has_tool_calls: hasToolCalls,
+        likelyTitleGen: pinnedFlag || likelyTitleGen,
+        pinned: pinnedFlag,
+        reason,
+      };
+    })
+    .sort((a, b) => b.requests - a.requests);
 }
 
 export function setModelFlag(model: string, pinned: boolean, note = ''): void {
-  try { db.exec(`CREATE TABLE IF NOT EXISTS model_flags (model TEXT PRIMARY KEY, pinned INTEGER NOT NULL, note TEXT, updated_at TEXT)`); } catch {}
-  db.prepare(`INSERT OR REPLACE INTO model_flags (model, pinned, note, updated_at) VALUES (?, ?, ?, ?)`)
-    .run(model, pinned ? 1 : 0, note, new Date().toISOString());
+  try {
+    db.exec(
+      `CREATE TABLE IF NOT EXISTS model_flags (model TEXT PRIMARY KEY, pinned INTEGER NOT NULL, note TEXT, updated_at TEXT)`,
+    );
+  } catch {}
+  db.prepare(`INSERT OR REPLACE INTO model_flags (model, pinned, note, updated_at) VALUES (?, ?, ?, ?)`).run(
+    model,
+    pinned ? 1 : 0,
+    note,
+    new Date().toISOString(),
+  );
 }
 
-
-
 init();
-export function close(): void { db.close(); }
+export function close(): void {
+  db.close();
+}

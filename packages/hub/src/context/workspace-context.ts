@@ -169,4 +169,6 @@ export function isWorkspaceContextFile(requestedPath: string, contextPath: strin
   }
 }
 
-export function getEnvelopeMode(): EnvelopeMode { return getMode(); }
+export function getEnvelopeMode(): EnvelopeMode {
+  return getMode();
+}

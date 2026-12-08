@@ -13,6 +13,14 @@ import log from 'electron-log';
 // ─── Types ────────────────────────────────────────────────────────────────
 
 type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+export type { ModelAuthMode } from '../fleet/codex-auth';
+export type BackgroundGuardEffort = 'minimal' | 'low' | 'medium';
+
+export interface BackgroundGuardOptions {
+  enabled: boolean;
+  effort?: BackgroundGuardEffort;
+  maxApproxTokens?: number;
+}
 
 export interface CustomModel {
   name: string;
@@ -30,12 +38,14 @@ export interface CustomModel {
   enabled?: boolean;
   nativeRoles?: import('./model-catalog').NativeModelRole[];
   apiFormat?: import('../catalog/providers').ApiFormat;
+  authMode?: import('../fleet/codex-auth').ModelAuthMode;
   fallbackModels?: string[];
   reasoningEffort?: ReasoningEffort;
   defaultReasoningEffort?: ReasoningEffort;
   supportedReasoningEfforts?: ReasoningEffort[];
   compactionReasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
   compactionThresholdPercent?: number;
+  backgroundGuard?: BackgroundGuardOptions;
   thinkingBudget?: number;
   maxOutputTokens?: number;
   contextWindow?: number;
@@ -92,6 +102,7 @@ let serviceDataDirectory: string | undefined;
 const DEFAULT_SHUTDOWN_GRACE_MS = 1500;
 let shutdownGraceMs = DEFAULT_SHUTDOWN_GRACE_MS;
 let cloudCodeRouting: CloudCodeRouting | undefined;
+let advertiseModelUrlEnabled = false;
 const upstreamRequests = new Set<http.ClientRequest>();
 
 function trackUpstream(request: http.ClientRequest): void {
@@ -127,6 +138,8 @@ export interface ProxyStartOptions {
   ideCloudCodeRouting?: boolean;
   /** Override the AICode upstream origin for local fixtures; defaults to aicode.googleapis.com. */
   aicodeOrigin?: string;
+  /** Opt-in zero-patch catalog advertisement adding `modelUrl: gemini-api://<slug>`; default false. */
+  advertiseModelUrl?: boolean;
 }
 
 // Shared cross-turn state
@@ -147,12 +160,15 @@ import {
   invalidateCustomModelsCache,
   type FileFingerprint,
 } from './model-cache';
-import { CloudCodeRouting } from './cloud-code-routing';
+import { CloudCodeRouting, callerKey } from './cloud-code-routing';
 import {
   catalogModelSlug,
+  extractNativeCatalogIds,
   fallbackModelDisplayName,
+  hasActiveNativePolicy,
   localModelSlug,
   type OrchestratorRoleIds,
+  type OrchestratorRolesPolicy,
 } from './model-catalog';
 import { allocateModelIdentities, isOwnedCustomPlaceholder, ModelIdentity } from '../catalog/model-identity';
 import {
@@ -175,19 +191,27 @@ import {
   forwardCloudCodeExperiments as forwardCloudCodeExperimentsImpl,
   mapListedCustomModel,
   resolveModelProviderForCatalog,
+  type RoleForwardOutcome,
 } from './catalog-injector';
 import {
   LS_FORWARDED_HEADERS,
   MAX_BUFFERED_GOOGLE_RESPONSE_BYTES,
   forwardingHeaders,
+  isAICodeFetchConfigPath,
   isAICodePath,
   proxyToGoogle as proxyToGoogleImpl,
 } from './google-forwarder';
 
 // Custom request transport and model storage
-import { runCustomModelRequest, getProxyMetrics, stopCustomRequests } from './request-executor';
+import {
+  runCustomModelRequest,
+  getProxyMetrics,
+  stopCustomRequests,
+  setOrchestratorRolesDiagnostics,
+} from './request-executor';
 import type { GeminiBody } from './request-options';
 import {
+  loadOrchestratorRolesConfigState,
   readModelConfig,
   syncCustomModelCatalogFromDisk,
   writeCustomModelCatalog,
@@ -237,11 +261,15 @@ function currentLanguageServerPort(): number | undefined {
 
 import * as cryptoStore from '../vault/crypto-store';
 import {
+  decodeMetadataBuffer,
   decompressBuffer as decompressResponseBuffer,
   estimateCustomModelTokens,
+  installLogRedactionHook,
+  sanitizeUrlForLog,
   sendJsonErrorResponse,
 } from './http-helpers';
-import { resolveRequestFileData } from './file-resolver';
+installLogRedactionHook(log);
+import { extractActiveWorkspaceDirsFromSystemInstruction, resolveRequestFileData } from './file-resolver';
 
 function decompressBuffer(
   buffer: Buffer,
@@ -349,7 +377,7 @@ function isReservedCustomSelector(
 function customCloudCodeCatalog(upstream: unknown = {}): Record<string, unknown> {
   const models = loadCustomModels();
   const identities = modelIdentities(models, upstream);
-  return buildCloudCodeCatalog(models, identities, upstream);
+  return buildCloudCodeCatalog(models, identities, upstream, { advertiseModelUrl: advertiseModelUrlEnabled });
 }
 
 /** Configuration files whose leftover backup has already been looked at in this process. */
@@ -408,8 +436,7 @@ function loadCustomModelsUncached(
 } {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { validateCustomModel } = require('../vault/schema-validator');
-  const captureFp = () =>
-    typeof captureFileFingerprint === 'function' ? captureFileFingerprint(filePath) : undefined;
+  const captureFp = () => (typeof captureFileFingerprint === 'function' ? captureFileFingerprint(filePath) : undefined);
 
   if (!fs.existsSync(filePath)) {
     const defaultModels = {
@@ -445,12 +472,11 @@ function loadCustomModelsUncached(
     let createdDefault = false;
     let writtenFingerprint: FileFingerprint | undefined;
     try {
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
       (defaultModels.models as CustomModel[]).forEach((m) => {
         (m as unknown as Record<string, unknown>).encrypted = false;
       });
       const encrypted = cryptoStore.encryptModels(defaultModels.models);
-      fs.writeFileSync(filePath, JSON.stringify({ models: encrypted }, null, 2), 'utf-8');
+      writeJsonAtomic(filePath, { models: encrypted });
       createdDefault = true;
       writtenFingerprint = captureFp();
     } catch (e) {
@@ -476,8 +502,7 @@ function loadCustomModelsUncached(
     const unprotected = (value: unknown) =>
       typeof value === 'string' && value && value !== 'none' && !/^(enc:|fallback:|local-gcm:)/.test(value);
     const retired = (value: unknown) => typeof value === 'string' && value.startsWith('fallback:');
-    const encryptedPrefix = (value: unknown) =>
-      typeof value === 'string' && /^(enc:|fallback:|local-gcm:)/.test(value);
+    const encryptedPrefix = (value: unknown) => typeof value === 'string' && /^(enc:|fallback:|local-gcm:)/.test(value);
     const accountSecrets = (m: CustomModel) =>
       (m.googleAccounts || []).flatMap((account) => [account.accessToken, account.refreshToken, account.clientSecret]);
     const needsMigration = models.some(
@@ -648,17 +673,35 @@ function loadCustomModelsUncached(
 
 // ─── Google Proxy ─────────────────────────────────────────────────────────
 
-function hasSubagentTool(body: GeminiRequestBody): boolean {
+function hasSubagentTool(body: GeminiRequestBody, includeSwarm = false): boolean {
+  const matches = (name: string | undefined) => name === 'invoke_subagent' || (includeSwarm && name === 'swarm');
   return (
     body.tools?.some((group) => {
       const declarations = (group as { functionDeclarations?: { name?: string }[] })?.functionDeclarations;
-      return Array.isArray(declarations) && declarations.some((tool) => tool?.name === 'invoke_subagent');
+      return Array.isArray(declarations) && declarations.some((tool) => matches(tool?.name));
     }) ||
     body.contents?.some((content) =>
-      content.parts?.some((part) => (part.functionCall as { name?: string })?.name === 'invoke_subagent'),
+      content.parts?.some((part) => matches((part.functionCall as { name?: string })?.name)),
     ) ||
     false
   );
+}
+
+function attachSwarmRoutingConfig(
+  context: import('./subagent-routing').SubagentRoutingContext,
+  allConfiguredModels: CustomModel[],
+  swarmDefaultWorkerModel?: string,
+): void {
+  let cachedIdentities: Map<string, ModelIdentity> | undefined;
+  context.resolveSwarmIdentity = (targetModelName: string) => {
+    const resolved = resolveConfiguredSubagentModel(allConfiguredModels, targetModelName);
+    if (!resolved) return undefined;
+    cachedIdentities ??= modelIdentities(allConfiguredModels);
+    return cachedIdentities.get(resolved.name);
+  };
+  if (typeof swarmDefaultWorkerModel === 'string' && swarmDefaultWorkerModel.trim()) {
+    context.swarmDefaultWorkerModel = swarmDefaultWorkerModel.trim();
+  }
 }
 
 function catalogForwardDeps() {
@@ -670,25 +713,290 @@ function catalogForwardDeps() {
   };
 }
 
+const NATIVE_CATALOG_MAX_CALLERS = 128;
+const NATIVE_CATALOG_TTL_MS = 3_600_000;
+const MAX_ROLE_LOG_SIGNATURES = 128;
+const nativeCatalogByCaller = new Map<string, { ids: Set<string>; expiresAt: number }>();
+const seedDriftByCaller = new Map<string, boolean>();
+
+const FALLBACK_ORCHESTRATOR_ROLES_CONFIG: import('../vault/schema-validator').OrchestratorRolesConfig = {
+  schemaVersion: 1,
+  fallbackSynthesis: 'auto',
+  mode: 'merge',
+  customPlacement: 'append',
+  filterByUpstreamCatalog: true,
+  roleIdMode: 'exact',
+};
+
+interface RoleTelemetryState {
+  aicodeFetchConfigSeen: boolean;
+  seedDrift: boolean;
+  lastEvent?: string;
+  lastLoggedSignatures: Set<string>;
+  counters: {
+    cloudCodeMerged: number;
+    aicodeMerged: number;
+    synthesized: number;
+    seedDrift: number;
+    parseWarnings: number;
+    unchanged: number;
+  };
+}
+
+function createInitialRoleTelemetry(): RoleTelemetryState {
+  return {
+    aicodeFetchConfigSeen: false,
+    seedDrift: false,
+    lastEvent: undefined,
+    lastLoggedSignatures: new Set<string>(),
+    counters: {
+      cloudCodeMerged: 0,
+      aicodeMerged: 0,
+      synthesized: 0,
+      seedDrift: 0,
+      parseWarnings: 0,
+      unchanged: 0,
+    },
+  };
+}
+
+let roleTelemetry = createInitialRoleTelemetry();
+
+function syncOrchestratorRolesDiagnostics(): void {
+  if (typeof setOrchestratorRolesDiagnostics !== 'function') return;
+  setOrchestratorRolesDiagnostics({
+    aicodeMendelActive,
+    aicodeFetchConfigSeen: roleTelemetry.aicodeFetchConfigSeen,
+    seedDrift: roleTelemetry.seedDrift,
+    lastEvent: roleTelemetry.lastEvent ?? null,
+    counters: { ...roleTelemetry.counters },
+  });
+}
+
+function resetOrchestratorRolesState(): void {
+  nativeCatalogByCaller.clear();
+  seedDriftByCaller.clear();
+  aicodeMendelActive = false;
+  roleTelemetry = createInitialRoleTelemetry();
+  syncOrchestratorRolesDiagnostics();
+}
+
+function resolveCallerScopeKey(headers: http.IncomingHttpHeaders): string {
+  const digest = typeof callerKey === 'function' ? callerKey(headers) : undefined;
+  return digest || 'default';
+}
+
+function pruneExpiredNativeCatalogs(now = Date.now()): void {
+  for (const [key, entry] of nativeCatalogByCaller) {
+    if (entry.expiresAt <= now) nativeCatalogByCaller.delete(key);
+  }
+}
+
+function recordObservedNativeCatalog(headers: http.IncomingHttpHeaders, upstream: unknown): void {
+  if (typeof extractNativeCatalogIds !== 'function') return;
+  const ids = extractNativeCatalogIds(upstream);
+  if (ids.size === 0) return;
+  const now = Date.now();
+  pruneExpiredNativeCatalogs(now);
+  const key = resolveCallerScopeKey(headers);
+  nativeCatalogByCaller.delete(key);
+  nativeCatalogByCaller.set(key, { ids, expiresAt: now + NATIVE_CATALOG_TTL_MS });
+  while (nativeCatalogByCaller.size > NATIVE_CATALOG_MAX_CALLERS) {
+    const oldest = nativeCatalogByCaller.keys().next().value;
+    if (oldest === undefined) break;
+    nativeCatalogByCaller.delete(oldest);
+  }
+}
+
+function getObservedNativeCatalog(headers: http.IncomingHttpHeaders): Set<string> | undefined {
+  const now = Date.now();
+  pruneExpiredNativeCatalogs(now);
+  const key = resolveCallerScopeKey(headers);
+  const entry = nativeCatalogByCaller.get(key);
+  if (!entry) return undefined;
+  nativeCatalogByCaller.delete(key);
+  nativeCatalogByCaller.set(key, entry);
+  return entry.ids;
+}
+
+function readSafeRolesConfigState(dataDirectory?: string): {
+  config: import('../vault/schema-validator').OrchestratorRolesConfig;
+  source: 'default' | 'file' | 'corrupt-fallback';
+} {
+  if (dataDirectory && typeof loadOrchestratorRolesConfigState === 'function') {
+    return loadOrchestratorRolesConfigState(dataDirectory, {
+      onWarn: (message: string) => log.warn(message),
+    });
+  }
+  return { config: { ...FALLBACK_ORCHESTRATOR_ROLES_CONFIG }, source: 'default' };
+}
+
+function buildRolesPolicy(
+  config: import('../vault/schema-validator').OrchestratorRolesConfig,
+  observedCatalogIds?: ReadonlySet<string>,
+): OrchestratorRolesPolicy {
+  return {
+    synthesizeWhenMissing: config.fallbackSynthesis === 'auto',
+    mode: config.mode,
+    customPlacement: config.customPlacement,
+    filterByUpstreamCatalog: config.filterByUpstreamCatalog,
+    nativeCatalogIds: observedCatalogIds ?? null,
+    ...(config.nativeSeeds ? { nativeSeeds: config.nativeSeeds } : {}),
+    ...(config.pinned ? { pinned: config.pinned } : {}),
+    ...(config.exclude ? { exclude: config.exclude } : {}),
+  };
+}
+
+function resolveRolesInterception(
+  headers: http.IncomingHttpHeaders,
+  dataDirectory: string,
+): {
+  active: boolean;
+  roleIds: OrchestratorRoleIds;
+  policy: OrchestratorRolesPolicy;
+} {
+  const { config } = readSafeRolesConfigState(dataDirectory);
+  const models = loadCustomModels();
+  const hasOptedInModel = models.some(
+    (model) => model.enabled !== false && Array.isArray(model.nativeRoles) && model.nativeRoles.length > 0,
+  );
+  const observedIds = getObservedNativeCatalog(headers);
+  const policy = buildRolesPolicy(config, observedIds);
+  const policyActive = typeof hasActiveNativePolicy === 'function' ? hasActiveNativePolicy(policy) : false;
+  const includeSwarmSuggested = config.includeCustomInSwarmSuggestedModels === true;
+  if (!hasOptedInModel && !policyActive && !includeSwarmSuggested) {
+    return { active: false, roleIds: { orchestrators: [], executors: [] }, policy };
+  }
+  const roleIds =
+    hasOptedInModel || policyActive
+      ? collectOptedInOrchestratorRoleIds(models, modelIdentities, { roleIdMode: config.roleIdMode })
+      : { orchestrators: [], executors: [] };
+  if (includeSwarmSuggested) {
+    const enabledModels = models.filter((model) => model.enabled !== false);
+    if (enabledModels.length > 0) {
+      const identities = modelIdentities(enabledModels);
+      const suggested: string[] = [];
+      const seen = new Set<string>();
+      for (const model of enabledModels) {
+        const identity = identities.get(model.name);
+        if (!identity?.placeholderId || !identity.catalogId || seen.has(identity.catalogId)) continue;
+        seen.add(identity.catalogId);
+        suggested.push(identity.catalogId);
+      }
+      if (suggested.length > 0) {
+        policy.includeCustomInSwarmSuggestedModels = true;
+        policy.swarmSuggestedCatalogIds = suggested;
+      }
+    }
+  }
+  if (!hasOptedInModel && !policyActive && !policy.includeCustomInSwarmSuggestedModels) {
+    return { active: false, roleIds: { orchestrators: [], executors: [] }, policy };
+  }
+  return { active: true, roleIds, policy };
+}
+
+function logEdgeTriggered(
+  signature: string,
+  level: 'info' | 'warn',
+  message: string,
+  detail?: Record<string, unknown>,
+): void {
+  if (roleTelemetry.lastLoggedSignatures.has(signature)) return;
+  if (roleTelemetry.lastLoggedSignatures.size >= MAX_ROLE_LOG_SIGNATURES) {
+    const oldest = roleTelemetry.lastLoggedSignatures.values().next().value;
+    if (oldest !== undefined) roleTelemetry.lastLoggedSignatures.delete(oldest);
+  }
+  roleTelemetry.lastLoggedSignatures.add(signature);
+  if (detail) log[level](message, detail);
+  else log[level](message);
+}
+
+function updateCallerSeedDrift(scopeKey: string, hasDrift: boolean): void {
+  seedDriftByCaller.delete(scopeKey);
+  if (hasDrift) {
+    seedDriftByCaller.set(scopeKey, true);
+    while (seedDriftByCaller.size > NATIVE_CATALOG_MAX_CALLERS) {
+      const oldest = seedDriftByCaller.keys().next().value;
+      if (oldest === undefined) break;
+      seedDriftByCaller.delete(oldest);
+    }
+  }
+  roleTelemetry.seedDrift = seedDriftByCaller.size > 0;
+}
+
+function handleRoleForwardOutcome(outcome: RoleForwardOutcome, headers?: http.IncomingHttpHeaders): void {
+  if (outcome.source === 'aicode') {
+    roleTelemetry.aicodeFetchConfigSeen = true;
+  }
+  if (outcome.parseError) {
+    roleTelemetry.counters.parseWarnings += 1;
+    roleTelemetry.lastEvent = 'parse-error';
+    logEdgeTriggered(
+      `parse-error:${outcome.source}:${outcome.contentType || ''}:${outcome.contentEncoding || ''}`,
+      'warn',
+      `[Proxy] Upstream ${outcome.source} role config HTTP ${outcome.statusCode} was unreadable JSON`,
+      {
+        contentType: outcome.contentType || 'unknown',
+        contentEncoding: outcome.contentEncoding || 'identity',
+      },
+    );
+    syncOrchestratorRolesDiagnostics();
+    return;
+  }
+  const scopeKey = headers ? resolveCallerScopeKey(headers) : 'default';
+  if (outcome.seedDrift) {
+    updateCallerSeedDrift(scopeKey, true);
+    roleTelemetry.counters.seedDrift += 1;
+    logEdgeTriggered(
+      `seed-drift:${outcome.source}`,
+      'warn',
+      '[Proxy] Default native orchestrator/executor seed models were not found in observed upstream catalog; using fallback seeds',
+    );
+  } else if (outcome.synthesized || outcome.changed) {
+    updateCallerSeedDrift(scopeKey, false);
+  }
+  if (outcome.synthesized) {
+    roleTelemetry.counters.synthesized += 1;
+    roleTelemetry.lastEvent = outcome.seedDrift ? 'synthesized-seed-drift' : 'synthesized';
+    logEdgeTriggered(
+      `synthesized:${outcome.source}`,
+      'info',
+      `[Proxy] Synthesized orchestrator-model-roles flag on ${outcome.source} response`,
+    );
+  }
+  if (outcome.changed) {
+    if (outcome.source === 'aicode') roleTelemetry.counters.aicodeMerged += 1;
+    else roleTelemetry.counters.cloudCodeMerged += 1;
+    if (!outcome.synthesized) {
+      roleTelemetry.lastEvent = 'merged';
+    }
+  } else {
+    roleTelemetry.counters.unchanged += 1;
+    roleTelemetry.lastEvent =
+      outcome.statusCode >= 200 && outcome.statusCode < 300 ? 'unchanged' : `http-${outcome.statusCode}`;
+  }
+  syncOrchestratorRolesDiagnostics();
+}
+
 function forwardCloudCodeCatalog(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   body: Buffer,
   targetUrl: string,
 ): void {
-  forwardCloudCodeCatalogImpl(req, res, body, targetUrl, customCloudCodeCatalog, catalogForwardDeps());
-}
-
-function optedInOrchestratorRoleIds(): OrchestratorRoleIds {
-  return collectOptedInOrchestratorRoleIds(loadCustomModels(), modelIdentities);
+  forwardCloudCodeCatalogImpl(req, res, body, targetUrl, customCloudCodeCatalog, catalogForwardDeps(), (upstream) =>
+    recordObservedNativeCatalog(req.headers, upstream),
+  );
 }
 
 /** Inspect upstream `use-aicode-mendel` read-only so diagnostics can explain why Cloud Code experiments are bypassed. */
 function inspectUpstreamExperimentsFlags(upstream: unknown): void {
   const active = detectAicodeMendelFlag(upstream);
   if (active === undefined) return;
+  const wasActive = aicodeMendelActive;
   aicodeMendelActive = active;
-  if (active) {
+  syncOrchestratorRolesDiagnostics();
+  if (active && !wasActive) {
     log.info(
       '[Proxy] Upstream listExperiments enables use-aicode-mendel; Antigravity loads Orchestrator/Executor roles directly from AICode FetchConfig',
     );
@@ -701,8 +1009,19 @@ function forwardAICodeFetchConfig(
   body: Buffer,
   targetUrl: string,
   roleIds: OrchestratorRoleIds,
+  policy: OrchestratorRolesPolicy,
 ): void {
-  forwardAICodeFetchConfigImpl(req, res, body, targetUrl, roleIds, inspectUpstreamExperimentsFlags, catalogForwardDeps());
+  forwardAICodeFetchConfigImpl(
+    req,
+    res,
+    body,
+    targetUrl,
+    roleIds,
+    inspectUpstreamExperimentsFlags,
+    catalogForwardDeps(),
+    policy,
+    (outcome) => handleRoleForwardOutcome(outcome, req.headers),
+  );
 }
 
 function forwardCloudCodeExperiments(
@@ -711,6 +1030,7 @@ function forwardCloudCodeExperiments(
   body: Buffer,
   targetUrl: string,
   roleIds: OrchestratorRoleIds,
+  policy: OrchestratorRolesPolicy,
 ): void {
   forwardCloudCodeExperimentsImpl(
     req,
@@ -720,6 +1040,8 @@ function forwardCloudCodeExperiments(
     roleIds,
     inspectUpstreamExperimentsFlags,
     catalogForwardDeps(),
+    policy,
+    (outcome) => handleRoleForwardOutcome(outcome, req.headers),
   );
 }
 
@@ -756,6 +1078,7 @@ export async function resolveFileData(
   reqHeaders: Record<string, string | string[] | undefined>,
   downstream: http.ServerResponse,
 ): Promise<void> {
+  const workspaceDirs = extractActiveWorkspaceDirsFromSystemInstruction(body);
   return resolveRequestFileData(body, reqHeaders, downstream, {
     fs,
     https,
@@ -764,6 +1087,7 @@ export async function resolveFileData(
     trackUpstream,
     localFilePath,
     authenticatedGoogleFileUrl,
+    extraAllowedFileDirs: workspaceDirs,
   });
 }
 
@@ -981,6 +1305,14 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
   // Health check
   if (req.method === 'GET' && (req.url === '/health' || req.url === '/healthz')) {
     const memUsage = process.memoryUsage();
+    pruneExpiredNativeCatalogs();
+    let healthDataDir: string | undefined;
+    try {
+      healthDataDir = path.dirname(getCustomModelsPath());
+    } catch {
+      healthDataDir = undefined;
+    }
+    const rolesConfigState = readSafeRolesConfigState(healthDataDir);
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(
       JSON.stringify({
@@ -988,6 +1320,16 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
         uptime: process.uptime(),
         port: proxyPort,
         aicodeMendelActive,
+        orchestratorRoles: {
+          configSource: rolesConfigState.source,
+          fallbackSynthesis: rolesConfigState.config.fallbackSynthesis,
+          mode: rolesConfigState.config.mode,
+          roleIdMode: rolesConfigState.config.roleIdMode,
+          aicodeFetchConfigSeen: roleTelemetry.aicodeFetchConfigSeen,
+          seedDrift: roleTelemetry.seedDrift,
+          observedCallers: nativeCatalogByCaller.size,
+          lastEvent: roleTelemetry.lastEvent ?? null,
+        },
         memory: {
           rssMB: Math.round(memUsage.rss / 1024 / 1024),
           heapUsedMB: Math.round(memUsage.heapUsed / 1024 / 1024),
@@ -1025,7 +1367,13 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
       }
     }
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ ...getProxyMetrics(), unreadableEncryptedModels: getUnreadableEncryptedModels() }));
+    res.end(
+      JSON.stringify({
+        ...getProxyMetrics(),
+        unreadableEncryptedModels: getUnreadableEncryptedModels(),
+        orchestratorRoles: { ...roleTelemetry.counters },
+      }),
+    );
     return;
   }
 
@@ -1041,7 +1389,9 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
     if (bodyLength > MAX_BODY_SIZE) {
       if (!bodyRejected) {
         bodyRejected = true;
-        log.warn(`[Proxy] Request body exceeds ${MAX_BODY_SIZE / 1024 / 1024}MB limit (${req.method} ${req.url})`);
+        log.warn(
+          `[Proxy] Request body exceeds ${MAX_BODY_SIZE / 1024 / 1024}MB limit (${req.method} ${sanitizeUrlForLog(req.url)})`,
+        );
         if (!res.headersSent) {
           res.writeHead(413, { 'Content-Type': 'application/json', Connection: 'close' });
           res.end(
@@ -1060,7 +1410,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
     const fullBody = Buffer.concat(bodyChunks);
     const bodyStr = fullBody.toString('utf-8');
 
-    log.info(`[Proxy] Request: ${req.method} ${req.url}`);
+    log.info(`[Proxy] Request: ${req.method} ${sanitizeUrlForLog(req.url)}`);
 
     // 0. Intercept GetAvailableModels (redirected from Electron webRequest)
     if (req.url!.startsWith('/GetAvailableModels')) {
@@ -1075,8 +1425,11 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
       return;
     }
 
+    const requestPathname = requestUrl.pathname;
+    const dataDirectory = path.dirname(getCustomModelsPath());
+
     // 1. Intercept /v1internal:fetchAvailableModels
-    if (req.url!.includes('/v1internal:fetchAvailableModels')) {
+    if (requestPathname === '/v1internal:fetchAvailableModels') {
       log.info('[Proxy] Intercepting fetchAvailableModels request');
       const routing = cloudCodeRouting;
       if (!routing) {
@@ -1099,14 +1452,21 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
       return;
     }
 
-    // 1b. Intercept /v1internal:listExperiments when at least one enabled model opts into nativeRoles
-    if (req.url!.includes('/v1internal:listExperiments')) {
-      const roleIds = optedInOrchestratorRoleIds();
-      if (roleIds.orchestrators.length > 0 || roleIds.executors.length > 0) {
+    // 1b. Intercept /v1internal:listExperiments when opted-in models or active role policy apply
+    if (requestPathname === '/v1internal:listExperiments') {
+      const rolesInterception = resolveRolesInterception(req.headers, dataDirectory);
+      if (rolesInterception.active) {
         log.info('[Proxy] Intercepting listExperiments request for opted-in Orchestrator/Executor roles');
         const routing = cloudCodeRouting;
         if (!routing) {
-          forwardCloudCodeExperiments(req, res, fullBody, 'https://daily-cloudcode-pa.googleapis.com', roleIds);
+          forwardCloudCodeExperiments(
+            req,
+            res,
+            fullBody,
+            'https://daily-cloudcode-pa.googleapis.com',
+            rolesInterception.roleIds,
+            rolesInterception.policy,
+          );
           return;
         }
         const controller = new AbortController();
@@ -1118,27 +1478,40 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
           .then((origin) => {
             res.off('close', cancel);
             if (!res.destroyed && !res.writableEnded) {
-              forwardCloudCodeExperiments(req, res, fullBody, origin, roleIds);
+              forwardCloudCodeExperiments(
+                req,
+                res,
+                fullBody,
+                origin,
+                rolesInterception.roleIds,
+                rolesInterception.policy,
+              );
             }
           });
         return;
       }
     }
 
-    const requestPathname = requestUrl.pathname;
-    const dataDirectory = path.dirname(getCustomModelsPath());
-
-    // 1c. Intercept AICode fetchConfig when at least one enabled model opts into nativeRoles
-    if (isAICodePath(requestPathname)) {
-      const roleIds = optedInOrchestratorRoleIds();
-      if (
-        req.method === 'GET' &&
-        requestPathname.endsWith(':fetchConfig') &&
-        (roleIds.orchestrators.length > 0 || roleIds.executors.length > 0)
-      ) {
-        log.info('[Proxy] Intercepting AICode fetchConfig request for opted-in Orchestrator/Executor roles');
-        forwardAICodeFetchConfig(req, res, fullBody, aicodeOrigin, roleIds);
-        return;
+    // 1c. Intercept AICode fetchConfig (GET or POST) when opted-in models or active role policy apply
+    if (isAICodePath(requestPathname, req.url!)) {
+      const isFetchConfig =
+        (req.method === 'GET' || req.method === 'POST') && isAICodeFetchConfigPath(requestPathname, req.url!);
+      if (isFetchConfig) {
+        roleTelemetry.aicodeFetchConfigSeen = true;
+        syncOrchestratorRolesDiagnostics();
+        const rolesInterception = resolveRolesInterception(req.headers, dataDirectory);
+        if (rolesInterception.active) {
+          log.info('[Proxy] Intercepting AICode fetchConfig request for opted-in Orchestrator/Executor roles');
+          forwardAICodeFetchConfig(
+            req,
+            res,
+            fullBody,
+            aicodeOrigin,
+            rolesInterception.roleIds,
+            rolesInterception.policy,
+          );
+          return;
+        }
       }
       proxyToGoogle(req, res, fullBody);
       return;
@@ -1150,17 +1523,23 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
 
       const targetUrl = 'https://generativelanguage.googleapis.com';
       const parsedUrl = new URL(req.url!, targetUrl);
-      const mdlHeaders: Record<string, string | string[] | undefined> = {
-        ...(req.headers as Record<string, string | string[] | undefined>),
-      };
+      const mdlHeaders = forwardingHeaders(req.headers) as Record<string, string | string[] | undefined>;
       mdlHeaders['host'] = 'generativelanguage.googleapis.com';
-      delete mdlHeaders['connection'];
       delete mdlHeaders['accept-encoding'];
+      delete mdlHeaders['if-none-match'];
+      delete mdlHeaders['if-modified-since'];
 
       const mdlOptions: https.RequestOptions = { method: 'GET', headers: mdlHeaders as Record<string, string> };
       let responded = false;
       const sendFallbackModels = (logPrefix: string, detail?: unknown) => {
-        if (responded || stoppingProxy || res.destroyed || res.writableEnded || res.headersSent || res.socket?.destroyed)
+        if (
+          responded ||
+          stoppingProxy ||
+          res.destroyed ||
+          res.writableEnded ||
+          res.headersSent ||
+          res.socket?.destroyed
+        )
           return;
         responded = true;
         if (detail !== undefined) log.error(logPrefix, detail);
@@ -1196,16 +1575,20 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
           responded = true;
           try {
             const rawBuf = Buffer.concat(chunks);
-            const googleBody = decompressBuffer(
+            const googleBody = decodeMetadataBuffer(
               rawBuf,
               googleRes.headers?.['content-encoding'],
               maxModelsBytes,
             ).toString('utf8');
-            const googleJson = JSON.parse(googleBody) as { models?: unknown[] };
+            const parsedJson = JSON.parse(googleBody) as unknown;
+            const googleJson =
+              parsedJson && typeof parsedJson === 'object' && !Array.isArray(parsedJson)
+                ? (parsedJson as { models?: unknown })
+                : ({} as { models?: unknown });
             const customModels = loadCustomModels();
             const mappedCustom = customModels.map((m) => mapListedCustomModel(m, true));
 
-            if (googleJson.models) {
+            if (Array.isArray(googleJson.models)) {
               googleJson.models = [...mappedCustom, ...googleJson.models];
             } else {
               log.warn(
@@ -1218,9 +1601,11 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
             res.end(JSON.stringify(googleJson));
           } catch (err) {
             log.error('[Proxy] Google list models failed, returning custom models list only:', err);
-            const customModels = loadCustomModels();
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ models: customModels.map((m) => mapListedCustomModel(m)) }));
+            if (!res.headersSent && !res.destroyed && !res.writableEnded) {
+              const customModels = loadCustomModels();
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ models: customModels.map((m) => mapListedCustomModel(m)) }));
+            }
           }
         });
       });
@@ -1242,8 +1627,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
     }
 
     // 2b. Intercept single custom model GET metadata lookup (/v1/models/<id> or /v1beta/models/<id>)
-    const singleModelMatch =
-      req.method === 'GET' ? requestPathname.match(/^\/(?:v1|v1beta)\/(models\/.+?)$/) : null;
+    const singleModelMatch = req.method === 'GET' ? requestPathname.match(/^\/(?:v1|v1beta)\/(models\/.+?)$/) : null;
     if (singleModelMatch && !/:(generateContent|streamGenerateContent|countTokens)$/.test(requestPathname)) {
       let decodedModelName: string;
       try {
@@ -1278,9 +1662,9 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
         const customModels = allConfiguredModels.filter((m) => m.enabled !== false);
         const matchedCustom = matchCustomModel(customModels, modelName, modelId);
         if (matchedCustom) {
-          const countBody = (reqJson.request && typeof reqJson.request === 'object'
-            ? reqJson.request
-            : reqJson) as GeminiBody;
+          const countBody = (
+            reqJson.request && typeof reqJson.request === 'object' ? reqJson.request : reqJson
+          ) as GeminiBody;
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ totalTokens: estimateCustomModelTokens(countBody) }));
           return;
@@ -1306,7 +1690,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
         const modelName = reqJson.model;
         const modelId = reqJson.modelId ?? reqJson.model_id;
         log.info(
-          `[Proxy] Cloud Code generation request model: ${modelName}, modelId: ${modelId}, url: ${req.url}, bodyKeys: ${Object.keys(reqJson).join(',')}`,
+          `[Proxy] Cloud Code generation request model: ${modelName}, modelId: ${modelId}, url: ${sanitizeUrlForLog(req.url)}, bodyKeys: ${Object.keys(reqJson).join(',')}`,
         );
         {
           const allConfiguredModels = loadCustomModels({ includeDisabled: true });
@@ -1329,7 +1713,9 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
             writeJsonError(res, 503, `Subagent target model '${prepared.modelName}' is disabled or unavailable.`);
             return;
           }
+          const swarmDefaultWorkerModel = readSafeRolesConfigState(dataDirectory).config.swarmDefaultWorkerModel;
           if (matchedCustomModel) {
+            attachSwarmRoutingConfig(prepared.context, allConfiguredModels, swarmDefaultWorkerModel);
             log.info(
               `[Proxy] Intercepting Cloud Code generation for custom model: ${modelName} => ${matchedCustomModel.displayName}`,
             );
@@ -1369,11 +1755,18 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
             tools: prepared.body.tools,
           };
           const forwarded = reqJson.request ? { ...reqJson, request: nativeBody } : { ...reqJson, ...nativeBody };
+          const includeSwarmForNative =
+            Boolean(swarmDefaultWorkerModel) ||
+            Boolean(prepared.context.modelName && prepared.context.modelName !== prepared.context.httpModelName);
+          const enableNativeSubagent = hasSubagentTool(actualGeminiBody, includeSwarmForNative);
+          if (enableNativeSubagent) {
+            attachSwarmRoutingConfig(prepared.context, allConfiguredModels, swarmDefaultWorkerModel);
+          }
           proxyToGoogle(
             req,
             res,
             Buffer.from(JSON.stringify(forwarded)),
-            hasSubagentTool(actualGeminiBody)
+            enableNativeSubagent
               ? {
                   context: prepared.context,
                   resolve: (selector) => resolveConfiguredSubagentModel(allConfiguredModels, selector)?.name,
@@ -1415,10 +1808,11 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
           const parsedCountBody = JSON.parse(bodyStr) as Record<string, unknown>;
           const matchedCustom = matchCustomModel(customModels, matchedModelName);
           if (matchedCustom) {
-            const countTarget = (parsedCountBody.generateContentRequest &&
-            typeof parsedCountBody.generateContentRequest === 'object'
-              ? parsedCountBody.generateContentRequest
-              : parsedCountBody) as GeminiBody;
+            const countTarget = (
+              parsedCountBody.generateContentRequest && typeof parsedCountBody.generateContentRequest === 'object'
+                ? parsedCountBody.generateContentRequest
+                : parsedCountBody
+            ) as GeminiBody;
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ totalTokens: estimateCustomModelTokens(countTarget) }));
             return;
@@ -1449,7 +1843,9 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
           writeJsonError(res, 503, `Subagent target model '${prepared.modelName}' is disabled or unavailable.`);
           return;
         }
+        const swarmDefaultWorkerModel = readSafeRolesConfigState(dataDirectory).config.swarmDefaultWorkerModel;
         if (matchedCustomModel) {
+          attachSwarmRoutingConfig(prepared.context, allConfiguredModels, swarmDefaultWorkerModel);
           resolveFileData(
             prepared.body as GeminiRequestBody,
             req.headers as Record<string, string | string[] | undefined>,
@@ -1476,11 +1872,18 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
           writeJsonError(res, 404, `Custom model '${matchedModelName}' is disabled or unavailable.`);
           return;
         }
+        const includeSwarmForNative =
+          Boolean(swarmDefaultWorkerModel) ||
+          Boolean(prepared.context.modelName && prepared.context.modelName !== prepared.context.httpModelName);
+        const enableNativeSubagent = hasSubagentTool(geminiBody, includeSwarmForNative);
+        if (enableNativeSubagent) {
+          attachSwarmRoutingConfig(prepared.context, allConfiguredModels, swarmDefaultWorkerModel);
+        }
         proxyToGoogle(
           req,
           res,
           Buffer.from(JSON.stringify({ ...geminiBody, contents: prepared.body.contents, tools: prepared.body.tools })),
-          hasSubagentTool(geminiBody)
+          enableNativeSubagent
             ? {
                 context: prepared.context,
                 resolve: (selector) => resolveConfiguredSubagentModel(allConfiguredModels, selector)?.name,
@@ -1522,9 +1925,10 @@ export async function startProxy(options: ProxyStartOptions = {}): Promise<numbe
   }
   serviceDataDirectory = options.dataDirectory ? path.resolve(options.dataDirectory) : undefined;
   languageServerRoutingEnabled = options.allowLanguageServerRouting !== false;
-  aicodeMendelActive = false;
+  resetOrchestratorRolesState();
   shutdownGraceMs = options.shutdownGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS;
   cloudCodeRouting = options.ideCloudCodeRouting ? new CloudCodeRouting() : undefined;
+  advertiseModelUrlEnabled = options.advertiseModelUrl === true;
   aicodeOrigin = options.aicodeOrigin ? options.aicodeOrigin.replace(/\/+$/, '') : DEFAULT_AICODE_ORIGIN;
   const requiredPort = options.port ?? getRequiredProxyPort(require('electron').app.getAppPath());
   const newServer = http.createServer((req, res) => {
@@ -1549,6 +1953,8 @@ export async function startProxy(options: ProxyStartOptions = {}): Promise<numbe
     })
     .catch((error) => {
       stopCleanupInterval();
+      resetOrchestratorRolesState();
+      advertiseModelUrlEnabled = false;
       server = null;
       proxyPort = 0;
       log.error('[Proxy] Startup failed:', error);
@@ -1600,7 +2006,8 @@ export function stopProxy(): Promise<void> {
       invalidateCustomModelsCache();
     }
     activeUnreadableModels = [];
-    aicodeMendelActive = false;
+    resetOrchestratorRolesState();
+    advertiseModelUrlEnabled = false;
     aicodeOrigin = DEFAULT_AICODE_ORIGIN;
     server = null;
     proxyPort = 0;

@@ -13,6 +13,7 @@ import type { StreamChunk, StreamUsage, ModelAdapter } from './types.js';
 import { poolFetch } from '../http-pool.js';
 import { logger } from '../logger.js';
 import { parseToolArgs } from '@custgrav/kernel';
+import { mapResponsesToolChoice } from './openai.js';
 
 /** Convert OpenAI-style messages to Responses `input` items. */
 export function toResponsesInput(messages: OpenAIMessage[], system?: string): { input: any[]; instructions?: string } {
@@ -87,7 +88,6 @@ export function buildResponsesRequest(
     // Maximum reasoning effort. 'high' is the highest Responses-API value
     // with broad model support. Temperature/top_p are deliberately omitted:
     // reasoning models restrict them.
-
   };
   const providerOptions = isRecord(config?.providerOptions) ? config.providerOptions : undefined;
   const openaiOptions = isRecord(providerOptions?.openai) ? providerOptions.openai : undefined;
@@ -104,6 +104,8 @@ export function buildResponsesRequest(
       description: tool.description || '',
       parameters: tool.parameters || { type: 'object', properties: {} },
     }));
+    const toolChoice = mapResponsesToolChoice(config);
+    if (toolChoice !== undefined) body.tool_choice = toolChoice;
   }
   if (config?.maxTokens) body.max_output_tokens = config.maxTokens;
   return body;
@@ -116,10 +118,33 @@ export function buildResponsesRequest(
 export interface ResponsesStreamState {
   toolArgs: Map<string, string>;
   toolNames: Map<string, string>;
+  emittedItemIds?: Set<string>;
+  emittedCallIds?: Set<string>;
+  emittedToolsByIndex?: Map<number, { itemId: string; callId: string }>;
 }
 
 export function createResponsesStreamState(): ResponsesStreamState {
-  return { toolArgs: new Map(), toolNames: new Map() };
+  return {
+    toolArgs: new Map(),
+    toolNames: new Map(),
+    emittedItemIds: new Set(),
+    emittedCallIds: new Set(),
+    emittedToolsByIndex: new Map(),
+  };
+}
+
+function recordEmittedTool(
+  state: ResponsesStreamState,
+  index: number | undefined,
+  itemId: string,
+  callId: string,
+): void {
+  state.emittedItemIds ||= new Set();
+  state.emittedCallIds ||= new Set();
+  state.emittedToolsByIndex ||= new Map();
+  if (itemId) state.emittedItemIds.add(itemId);
+  if (callId) state.emittedCallIds.add(callId);
+  if (typeof index === 'number') state.emittedToolsByIndex.set(index, { itemId, callId });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -200,11 +225,14 @@ export function handleResponsesEvent(
         let args: Record<string, unknown> = {};
         try {
           args = parseToolArgs(rawArgs);
-        } catch { /* keep empty */ }
-        const id =
-          (typeof item.call_id === 'string' && item.call_id) ||
-          (typeof item.id === 'string' && item.id) ||
-          undefined;
+        } catch {
+          /* keep empty */
+        }
+        const itemId = typeof item.id === 'string' ? item.id : '';
+        const explicitCallId = typeof item.call_id === 'string' ? item.call_id : '';
+        const id = explicitCallId || itemId || undefined;
+        const outputIndex = typeof event.output_index === 'number' ? event.output_index : undefined;
+        recordEmittedTool(state, outputIndex, itemId, explicitCallId);
         return [
           {
             type: 'tool-call',
@@ -219,14 +247,52 @@ export function handleResponsesEvent(
     case 'response.completed':
     case 'response.incomplete': {
       const responseObj = isRecord(event.response) ? event.response : undefined;
-      const incompleteDetails = isRecord(responseObj?.incomplete_details)
-        ? responseObj.incomplete_details
-        : undefined;
+      const chunks: StreamChunk[] = [];
+      const outputItems = Array.isArray(responseObj?.output) ? responseObj.output : [];
+      for (const [idx, item] of outputItems.entries()) {
+        if (!isRecord(item) || item.type !== 'function_call') continue;
+        const itemId = typeof item.id === 'string' ? item.id : '';
+        const explicitCallId = typeof item.call_id === 'string' ? item.call_id : '';
+        const alreadyById =
+          Boolean(itemId && state.emittedItemIds?.has(itemId)) ||
+          Boolean(explicitCallId && state.emittedCallIds?.has(explicitCallId));
+        const priorAtIndex = state.emittedToolsByIndex?.get(idx);
+        const alreadyByIndex =
+          priorAtIndex !== undefined &&
+          ((!itemId && !explicitCallId) || (!priorAtIndex.itemId && !priorAtIndex.callId));
+        if (alreadyById || alreadyByIndex) continue;
+        const name =
+          (typeof item.name === 'string' && item.name) ||
+          state.toolNames.get(String(idx)) ||
+          (itemId ? state.toolNames.get(itemId) : undefined) ||
+          '';
+        if (!name) continue;
+        const rawArgs =
+          (typeof item.arguments === 'string' && item.arguments) ||
+          state.toolArgs.get(String(idx)) ||
+          (itemId ? state.toolArgs.get(itemId) : undefined) ||
+          '{}';
+        let args: Record<string, unknown> = {};
+        try {
+          args = parseToolArgs(rawArgs);
+        } catch {
+          /* keep empty */
+        }
+        const id = explicitCallId || itemId || undefined;
+        recordEmittedTool(state, idx, itemId, explicitCallId);
+        chunks.push({
+          type: 'tool-call',
+          ...(id ? { id } : {}),
+          name,
+          args,
+        });
+      }
+      const incompleteDetails = isRecord(responseObj?.incomplete_details) ? responseObj.incomplete_details : undefined;
       const isIncomplete = event.type === 'response.incomplete' || responseObj?.status === 'incomplete';
-      const finishReason =
-        isIncomplete && incompleteDetails?.reason === 'max_output_tokens' ? 'MAX_TOKENS' : 'STOP';
+      const finishReason = isIncomplete && incompleteDetails?.reason === 'max_output_tokens' ? 'MAX_TOKENS' : 'STOP';
       const usage = extractResponsesUsage(responseObj?.usage ?? event.usage);
-      return [{ type: 'done', finishReason, ...(usage ? { usage } : {}) }];
+      chunks.push({ type: 'done', finishReason, ...(usage ? { usage } : {}) });
+      return chunks;
     }
     case 'response.failed': {
       const msg = event.response?.error?.message || 'response failed';
@@ -245,17 +311,17 @@ export function responsesObjectToChunks(data: any): StreamChunk[] {
   for (const item of data?.output || []) {
     if (item?.type === 'message' && Array.isArray(item.content)) {
       for (const part of item.content) {
-        if ((part.type === 'output_text') && part.text) chunks.push({ type: 'text', content: part.text });
+        if (part.type === 'output_text' && part.text) chunks.push({ type: 'text', content: part.text });
       }
     } else if (item?.type === 'function_call') {
       let args: Record<string, unknown> = {};
       try {
         args = parseToolArgs(item.arguments || '{}');
-      } catch { /* keep empty */ }
+      } catch {
+        /* keep empty */
+      }
       const id =
-        (typeof item.call_id === 'string' && item.call_id) ||
-        (typeof item.id === 'string' && item.id) ||
-        undefined;
+        (typeof item.call_id === 'string' && item.call_id) || (typeof item.id === 'string' && item.id) || undefined;
       chunks.push({
         type: 'tool-call',
         ...(id ? { id } : {}),
@@ -282,7 +348,7 @@ export class GatewayResponsesAdapter implements ModelAdapter {
     const sessionId = (config as any)?.providerOptions?.sessionId || randomUUID();
     return {
       'Content-Type': 'application/json',
-      'Authorization': `Bearer ${this.apiKey}`,
+      Authorization: `Bearer ${this.apiKey}`,
       'x-opencode-session': String(sessionId),
       'User-Agent': 'custgrav-gateway/1.0.0',
     };
@@ -324,7 +390,7 @@ export class GatewayResponsesAdapter implements ModelAdapter {
 
     const contentType = (response.headers.get('content-type') || '').toLowerCase();
     if (!contentType.includes('text/event-stream')) {
-      const data = await response.json() as any;
+      const data = (await response.json()) as any;
       for (const chunk of responsesObjectToChunks(data)) yield chunk;
       return;
     }
@@ -341,7 +407,11 @@ export class GatewayResponsesAdapter implements ModelAdapter {
       if (!data) return { chunks: [], stop: false };
       if (data === '[DONE]') return { chunks: [], stop: true };
       let event: unknown;
-      try { event = JSON.parse(data); } catch { return { chunks: [], stop: false }; }
+      try {
+        event = JSON.parse(data);
+      } catch {
+        return { chunks: [], stop: false };
+      }
       const chunks = handleResponsesEvent(event, streamState);
       const eventType = isRecord(event) ? event.type : undefined;
       const stop = eventType === 'response.completed' || eventType === 'response.incomplete';

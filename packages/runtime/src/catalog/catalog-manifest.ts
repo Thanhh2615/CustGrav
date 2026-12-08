@@ -83,11 +83,17 @@ function isLoopbackApiUrl(apiUrl: string | undefined): boolean {
   }
 }
 
-export function deriveBillingScope(model: Pick<CatalogSourceModel, 'provider' | 'apiFormat' | 'apiUrl' | 'googlePool'>): BillingScope {
+export function deriveBillingScope(
+  model: Pick<CatalogSourceModel, 'provider' | 'apiFormat' | 'apiUrl' | 'googlePool'>,
+): BillingScope {
   const provider = String(model.provider || '').toLowerCase();
   const apiFormat = typeof model.apiFormat === 'string' ? model.apiFormat.toLowerCase() : '';
-  const hasActiveGooglePool =
-    Boolean(model.googlePool && typeof model.googlePool === 'object' && !Array.isArray(model.googlePool) && Object.keys(model.googlePool as Record<string, unknown>).length > 0);
+  const hasActiveGooglePool = Boolean(
+    model.googlePool &&
+    typeof model.googlePool === 'object' &&
+    !Array.isArray(model.googlePool) &&
+    Object.keys(model.googlePool as Record<string, unknown>).length > 0,
+  );
   if (provider === 'google-cloudcode' || apiFormat === 'google-cloudcode' || hasActiveGooglePool) {
     return 'google-pool';
   }
