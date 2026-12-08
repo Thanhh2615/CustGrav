@@ -123,8 +123,16 @@ CustGrav is an **independent open-source project** and is **not affiliated with,
 
 See [SECURITY.md](SECURITY.md) for supported versions, trust boundaries, and private disclosure instructions via GitHub Security Advisories.
 
+## Credits & Acknowledgments
+
+Special thanks to the open-source authors whose foundational architecture and ideas made **CustGrav** possible:
+
+- **[vahapogut/antigravity-add-model](https://github.com/vahapogut/antigravity-add-model)** by **[Abdulvahap Ogut (`@vahapogut`)](https://github.com/vahapogut)** *([Apache License 2.0](https://github.com/vahapogut/antigravity-add-model/blob/main/LICENSE))* — CustGrav is an independent derivative work built upon the original proxy-patch architecture of `vahapogut/antigravity-add-model` (intercepting the internal Cloud Code API through a local proxy, minimal host hooks, and custom/local LLM provider integration). Thank you to the original author and contributors for pioneering the design and sharing it with the community. Per **Apache-2.0 Section 4**, this repository retains the full [Apache-2.0 license](LICENSE), attributes the upstream work, and documents our modifications (four-workspace v2 monorepo, unified `custgrav` CLI, security hardening, shared protocol kernel, hub integration, role/effort UI updates, and bilingual docs) in [NOTICE](NOTICE) and [CHANGELOG.md](CHANGELOG.md). CustGrav is not endorsed by or affiliated with the original author.
+- **[12errh/antigravity-proxy](https://github.com/12errh/antigravity-proxy)** *(MIT License)* — Selected HTTP routing hub, provider discovery, dashboard, history, and pricing modules in `packages/hub` are adapted from this upstream project.
+- **[Chart.js](https://github.com/chartjs/Chart.js)** v4.4.7 *(MIT License)* — Bundled analytics charting library used in the Web Console.
+
 ## License & Attribution
 
 - Root package, `@custgrav/kernel`, `@custgrav/runtime`, and `@custgrav/cli`: **Apache License 2.0** ([LICENSE](LICENSE)).
 - `@custgrav/hub` (`packages/hub/`): **MIT License** ([packages/hub/LICENSE](packages/hub/LICENSE)).
-- Third-party component attributions and bundled MIT license texts: [NOTICE](NOTICE) and [THIRD_PARTY_LICENSES/](THIRD_PARTY_LICENSES/).
+- Full upstream attribution notes and bundled MIT license texts: [NOTICE](NOTICE) and [THIRD_PARTY_LICENSES/](THIRD_PARTY_LICENSES/).

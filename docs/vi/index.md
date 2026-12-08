@@ -32,3 +32,7 @@ Tài liệu CustGrav được tổ chức theo mô hình **Diátaxis** giúp b�
 - [Schema cấu hình](reference/config-schema.md) — Các trường của `custom_models.json`, khóa `.env` của Hub và biến môi trường runtime.
 - [Công cụ MCP](reference/mcp-tools.md) — Cách khởi chạy máy chủ stdio và schema công cụ cho `telemetry` và `delegation`.
 - [Ma trận tương thích](reference/compatibility-matrix.md) — Hệ điều hành, phiên bản Node.js, bố cục host và bảng tính năng theo giao thức.
+
+## Ghi nhận & Cảm ơn
+
+Được xây dựng dựa trên kiến trúc proxy-patch gốc và nguồn cảm hứng từ [vahapogut/antigravity-add-model](https://github.com/vahapogut/antigravity-add-model) của tác giả [Abdulvahap Ogut (`@vahapogut`)](https://github.com/vahapogut) (Apache-2.0), cùng các module hub tùy biến từ [12errh/antigravity-proxy](https://github.com/12errh/antigravity-proxy) (MIT). Xem [NOTICE](../../NOTICE) để biết đầy đủ thông tin ghi nhận dự án nguồn.

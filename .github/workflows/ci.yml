@@ -205,23 +205,49 @@ jobs:
             ['deploy', 'ps1'].join('\\.'),
             ['deploy', 'sh'].join('\\.'),
           ].join('|');
+          const attributionFiles = new Set(['README.md', 'README.vi.md', 'NOTICE', 'docs/index.md', 'docs/vi/index.md']);
+          const allowedUpstreamRef = new RegExp(
+            `(?:https://github\\.com/)?vahapogut/${['antigravity', 'add', 'model'].join('-')}`,
+            'gi',
+          );
+          const bannedRe = new RegExp(bannedPattern, 'i');
+          const findBannedLines = (rel, text) => {
+            const violations = [];
+            const lines = text.split(/\r?\n/);
+            for (let i = 0; i < lines.length; i += 1) {
+              const candidate = attributionFiles.has(rel) ? lines[i].replace(allowedUpstreamRef, '') : lines[i];
+              if (bannedRe.test(candidate)) violations.push(`${rel}:${i + 1}:${lines[i]}`);
+            }
+            return violations;
+          };
           try {
             const hits = execFileSync('git', ['grep', '-n', '-i', '-E', bannedPattern], { encoding: 'utf8' });
-            throw new Error(`Banned legacy references found in tracked files:\n${hits}`);
+            const bad = hits
+              .split(/\r?\n/)
+              .filter(Boolean)
+              .filter((line) => {
+                const match = /^([^:]+):\d+:(.*)$/.exec(line);
+                if (!match) return true;
+                const [, rel, content] = match;
+                return bannedRe.test(attributionFiles.has(rel) ? content.replace(allowedUpstreamRef, '') : content);
+              });
+            if (bad.length > 0) {
+              throw new Error(`Banned legacy references found in tracked files:\n${bad.join('\n')}`);
+            }
           } catch (err) {
             if (err.status !== 1) throw err;
           }
           const untrackedFiles = execFileSync('git', ['ls-files', '--others', '--exclude-standard', '-z'], { encoding: 'utf8' })
             .split('\0')
             .filter(Boolean);
-          const bannedRe = new RegExp(bannedPattern, 'i');
           for (const rel of untrackedFiles) {
             if (!fs.existsSync(rel) || !fs.statSync(rel).isFile()) continue;
             const buf = fs.readFileSync(rel);
             if (buf.includes(0x00)) continue;
             const text = buf.toString('utf8');
-            if (bannedRe.test(text)) {
-              throw new Error(`Banned legacy reference found in untracked file: ${rel}`);
+            const bad = findBannedLines(rel, text);
+            if (bad.length > 0) {
+              throw new Error(`Banned legacy reference found in untracked file:\n${bad.join('\n')}`);
             }
           }
           console.log(

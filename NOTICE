@@ -12,7 +12,38 @@ License Scope:
 Third-Party Components and Upstream Notices
 ===============================================================================
 
-1. antigravity-proxy (MIT License)
+1. vahapogut/antigravity-add-model (Apache License 2.0)
+   Original Author: Abdulvahap Ogut (https://github.com/vahapogut) and contributors
+   Source: https://github.com/vahapogut/antigravity-add-model
+   Upstream License: https://github.com/vahapogut/antigravity-add-model/blob/main/LICENSE
+   Local License Copy: LICENSE (Apache License, Version 2.0 — per Section 4(a))
+   Upstream NOTICE: None present in upstream root as of 2026-12-08 (Section 4(d))
+
+   CustGrav is an independent derivative work originally based on and inspired
+   by vahapogut/antigravity-add-model (proxy-patch architecture intercepting
+   the internal Cloud Code API to add external and local LLM providers to
+   Google Antigravity). CustGrav is not affiliated with or endorsed by the
+   original author (Apache-2.0 Section 6).
+
+   Notice of Significant Modifications (Apache-2.0 Section 4(b)):
+   - Reorganized into a four-workspace v2 monorepo (@custgrav/kernel,
+     @custgrav/runtime, @custgrav/hub, and @custgrav/cli) with rotated runtime
+     and installer namespaces under `custgrav`.
+   - Extracted shared protocol codecs (@custgrav/kernel), added unified CLI
+     commands (`custgrav up`, `menu`, `host`, `ide`, `zero-patch`, `proxy`,
+     `hub`, `models`, `doctor`, `mcp`), and deterministic SHA-256 build
+     manifests.
+   - Added security hardening across file:// resolution (host storage.json
+     workspace intersection, OS system-dir denylist, symlink/TOCTOU guards),
+     encrypted credential transition checks, Electron IPC sender pinning,
+     loopback defenses, and log redaction.
+   - Added multi-role Orchestrator/Executor picker support, opt-in Swarm
+     defaults, 3-layer thinking-effort discovery, built-in skill compatibility
+     fixes, in-app update checking with automatic `npm ci --ignore-scripts`,
+     automated GitHub Release packaging, and bilingual EN/VI documentation.
+   - Complete change history is documented in CHANGELOG.md and Git history.
+
+2. antigravity-proxy (MIT License)
    Source: https://github.com/12errh/antigravity-proxy
    Commit: 457d0490ffdca79cce99b4c0acfb059aa83426b9
    Copyright (c) 2026 Antigravity Proxy
@@ -27,7 +58,7 @@ Third-Party Components and Upstream Notices
    Provider tables and pricing entries are editable defaults and token/cost
    totals are estimates.
 
-2. Chart.js v4.4.7 (MIT License)
+3. Chart.js v4.4.7 (MIT License)
    Homepage: https://www.chartjs.org/
    Source: https://github.com/chartjs/Chart.js
    Copyright (c) 2014-2024 Chart.js Contributors

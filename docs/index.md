@@ -32,3 +32,7 @@ CustGrav documentation follows the **Diátaxis** framework so you can jump direc
 - [Configuration Schema](reference/config-schema.md) — `custom_models.json` fields, hub `.env` keys, and runtime environment variables.
 - [MCP Tools](reference/mcp-tools.md) — Stdio server invocation and tool schemas for `telemetry` and `delegation`.
 - [Compatibility Matrix](reference/compatibility-matrix.md) — Supported platforms, Node.js versions, host layouts, and wire format feature matrix.
+
+## Acknowledgments
+
+Built upon and inspired by the original proxy-patch architecture of [vahapogut/antigravity-add-model](https://github.com/vahapogut/antigravity-add-model) by [Abdulvahap Ogut (`@vahapogut`)](https://github.com/vahapogut) (Apache-2.0), with hub modules adapted from [12errh/antigravity-proxy](https://github.com/12errh/antigravity-proxy) (MIT). See [NOTICE](../NOTICE) for full upstream attribution.

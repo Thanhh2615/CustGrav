@@ -123,8 +123,16 @@ CustGrav là một **dự án mã nguồn mở độc lập**, **không liên k�
 
 Xem [SECURITY.md](SECURITY.md) để biết các phiên bản được hỗ trợ, ranh giới tin cậy và hướng dẫn báo cáo riêng tư qua GitHub Security Advisories.
 
+## Ghi nhận & Cảm ơn
+
+Chân thành cảm ơn các tác giả mã nguồn mở đã xây dựng kiến trúc nền tảng và truyền cảm hứng để **CustGrav** được phát triển:
+
+- **[vahapogut/antigravity-add-model](https://github.com/vahapogut/antigravity-add-model)** của tác giả **[Abdulvahap Ogut (`@vahapogut`)](https://github.com/vahapogut)** *([Apache License 2.0](https://github.com/vahapogut/antigravity-add-model/blob/main/LICENSE))* — CustGrav là một dự án phái sinh độc lập, được xây dựng dựa trên kiến trúc proxy-patch gốc của `vahapogut/antigravity-add-model` (proxy cục bộ chặn Cloud Code API nội bộ, điểm ghép host tối thiểu và tích hợp nhà cung cấp LLM tùy chỉnh/cục bộ). Chân thành cảm ơn tác giả gốc và các cộng tác viên đã tiên phong thiết kế ban đầu và chia sẻ cho cộng đồng. Tuân thủ **Điều 4 giấy phép Apache-2.0**, kho mã nguồn này giữ nguyên bản sao [Apache-2.0](LICENSE), ghi nhận đầy đủ nguồn gốc và liệt kê các thay đổi trọng yếu (tái cấu trúc monorepo v2 gồm 4 workspace, CLI `custgrav` hợp nhất, gia cố bảo mật, shared protocol kernel, tích hợp hub, nâng cấp UI vai trò/effort và tài liệu song ngữ) tại [NOTICE](NOTICE) và [CHANGELOG.md](CHANGELOG.md). CustGrav không trực thuộc và không được xác nhận bởi tác giả gốc.
+- **[12errh/antigravity-proxy](https://github.com/12errh/antigravity-proxy)** *(MIT License)* — Một số module định tuyến HTTP hub, quét provider, dashboard, lịch sử và bảng giá trong `packages/hub` được tùy biến từ dự án nguồn này.
+- **[Chart.js](https://github.com/chartjs/Chart.js)** v4.4.7 *(MIT License)* — Thư viện biểu đồ phân tích đi kèm trong Web Console.
+
 ## Giấy phép & Ghi nhận
 
 - Gói gốc, `@custgrav/kernel`, `@custgrav/runtime` và `@custgrav/cli`: **Apache License 2.0** ([LICENSE](LICENSE)).
 - `@custgrav/hub` (`packages/hub/`): **MIT License** ([packages/hub/LICENSE](packages/hub/LICENSE)).
-- Thông tin ghi nhận thành phần bên thứ ba và toàn văn giấy phép MIT đi kèm: [NOTICE](NOTICE) và [THIRD_PARTY_LICENSES/](THIRD_PARTY_LICENSES/).
+- Đầy đủ thông tin ghi nhận dự án gốc, thành phần bên thứ ba và toàn văn giấy phép MIT đi kèm: [NOTICE](NOTICE) và [THIRD_PARTY_LICENSES/](THIRD_PARTY_LICENSES/).
