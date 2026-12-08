@@ -1130,8 +1130,12 @@ describe('bounded buffering and stream error/abort resilience', () => {
               return;
             }
             chunksSent++;
-            res.write(chunk);
-            setTimeout(pump, 2);
+            const canContinue = res.write(chunk);
+            if (canContinue) {
+              setTimeout(pump, 10);
+            } else {
+              res.once('drain', () => setTimeout(pump, 10));
+            }
           };
           pump();
         } else if (lsMode === 'abort') {
