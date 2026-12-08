@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.0.1] — 2026-12-08
+
+### Added
+- **Automated Main-Branch Version Bump & Release Pipeline:** Added zero-dependency `packages/cli/build/bump-version.mjs` (`npm run release:bump`) and extended `.github/workflows/release.yml` so every push to `main` automatically bumps SemVer when the current version is already tagged (skipping `[skip release]` commits to prevent loops), creates the matching `vX.Y.Z` tag, verifies all checks, publishes a GitHub Release with tarball + `SHA256SUMS.txt`, and publishes to npm with SHA-512 SRI retry safety.
+
+### Fixed
+- **1-Click `Update now` Lockfile Sync:** Updated `applyUpstreamUpdate()` so clicking **Update now** automatically runs `npm ci --ignore-scripts` whenever `package-lock.json` changed since the running build (both before fast-forward merge and when the local checkout was already merged), returning `LOCKFILE_INSTALL_FAILED` with a manual fallback command only if installation fails.
+- **Cross-Platform CI Matrix Stability:** Enforced LF line endings on `NOTICE`, `LICENSE`, and `THIRD_PARTY_LICENSES/**` in `.gitattributes` (Windows checkout); updated `BUG-3b` host `storage.json` test isolation to set `HOME` on macOS (`darwin`); and respected `res.write()` backpressure (`drain`) in the `16 MiB` forwarding abort test (Ubuntu Node 24).
+
 ## [2.0.0] — 2026-12-08
 
 ### Breaking Changes

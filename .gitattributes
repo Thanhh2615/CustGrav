@@ -10,3 +10,6 @@
 *.yml text eol=lf
 *.css text eol=lf
 *.html text eol=lf
+NOTICE text eol=lf
+LICENSE text eol=lf
+THIRD_PARTY_LICENSES/** text eol=lf

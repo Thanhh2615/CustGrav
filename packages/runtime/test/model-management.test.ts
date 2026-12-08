@@ -1791,11 +1791,57 @@ describe('reasoning effort persistence and upstream update check', () => {
       error: 'Local checkout has uncommitted changes.',
     });
 
-    // 2. Stops safely on package-lock.json change BEFORE running merge or npm run build (using full SHAs)
+    // 2. Auto-runs npm ci --ignore-scripts before npm run build when package-lock.json changes (using full SHAs)
     const fromFull = '1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     const toFull = '2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
     const lockCalls: string[] = [];
+    const lockHooks: { fromCommit: string; toCommit: string }[] = [];
+    let lockHeadReads = 0;
     const lockManager = createModelManager(directory, codec, async () => {}, {
+      upstreamBaseCommit: '1111111',
+      inspectAutoUpdate: () => ({
+        canAutoUpdate: true,
+        mode: 'desktop-staged',
+        repoRoot: fakeRepo,
+        resources: fakeRepo,
+        currentBranch: 'main',
+        updateCommand: 'git pull --ff-only && npm run build && custgrav up',
+      }),
+      runCommand: async (file, args) => {
+        lockCalls.push(`${file} ${args.join(' ')}`);
+        if (args.includes('HEAD')) {
+          lockHeadReads += 1;
+          return { stdout: lockHeadReads === 1 ? fromFull : toFull, stderr: '' };
+        }
+        if (args.includes('origin/main')) return { stdout: toFull, stderr: '' };
+        if (args.includes('package-lock.json')) return { stdout: 'package-lock.json', stderr: '' };
+        return { stdout: '', stderr: '' };
+      },
+    });
+    await expect(
+      lockManager.applyUpstreamUpdate(async (ctx) => {
+        lockHooks.push({ fromCommit: ctx.fromCommit, toCommit: ctx.toCommit });
+        return { mode: 'desktop-staged', message: 'Staged update with refreshed dependencies.' };
+      }),
+    ).resolves.toMatchObject({
+      success: true,
+      mode: 'desktop-staged',
+      fromCommit: '1111111',
+      toCommit: '2222222',
+      message: 'Staged update with refreshed dependencies.',
+    });
+    const mergeIdx = lockCalls.findIndex((c) => c.includes(`merge --ff-only ${toFull}`));
+    const ciIdx = lockCalls.findIndex((c) => c.includes('ci --ignore-scripts'));
+    const buildIdx = lockCalls.findIndex((c) => c.includes('run build'));
+    expect(lockCalls.some((c) => c.includes(`diff --name-only ${fromFull} ${toFull}`))).toBe(true);
+    expect(mergeIdx).toBeGreaterThanOrEqual(0);
+    expect(ciIdx).toBeGreaterThan(mergeIdx);
+    expect(buildIdx).toBeGreaterThan(ciIdx);
+    expect(lockHooks).toEqual([{ fromCommit: '1111111', toCommit: '2222222' }]);
+
+    // 2a. Auto-runs npm ci --ignore-scripts when checkout is already at origin/main, running runtime is older, and lockfile changed
+    const staleLockCalls: string[] = [];
+    const staleLockManager = createModelManager(directory, codec, async () => {}, {
       upstreamBaseCommit: '1111111',
       inspectAutoUpdate: () => ({
         canAutoUpdate: true,
@@ -1805,26 +1851,57 @@ describe('reasoning effort persistence and upstream update check', () => {
         updateCommand: 'git pull --ff-only && npm run build && custgrav up',
       }),
       runCommand: async (file, args) => {
-        lockCalls.push(`${file} ${args.join(' ')}`);
-        if (args.includes('HEAD')) return { stdout: fromFull, stderr: '' };
-        if (args.includes('origin/main')) return { stdout: toFull, stderr: '' };
+        staleLockCalls.push(`${file} ${args.join(' ')}`);
+        if (args.includes('HEAD') || args.includes('origin/main')) return { stdout: toFull, stderr: '' };
         if (args.includes('package-lock.json')) return { stdout: 'package-lock.json', stderr: '' };
         return { stdout: '', stderr: '' };
       },
     });
-    await expect(lockManager.applyUpstreamUpdate()).resolves.toMatchObject({
-      success: false,
-      code: 'LOCKFILE_CHANGED',
+    await expect(staleLockManager.applyUpstreamUpdate()).resolves.toMatchObject({
+      success: true,
+      mode: 'built',
       fromCommit: '1111111',
       toCommit: '2222222',
-      updateCommand: 'git pull --ff-only && npm ci --ignore-scripts && npm run build && custgrav up',
     });
-    expect(lockCalls.some((c) => c.includes(`diff --name-only ${fromFull} ${toFull}`))).toBe(true);
-    expect(lockCalls.some((c) => c.includes('merge') || c.includes('pull'))).toBe(false);
-    expect(lockCalls.some((c) => c.includes('npm run build'))).toBe(false);
+    expect(staleLockCalls.some((c) => c.includes('merge'))).toBe(false);
+    const staleCiIdx = staleLockCalls.findIndex((c) => c.includes('ci --ignore-scripts'));
+    const staleBuildIdx = staleLockCalls.findIndex((c) => c.includes('run build'));
+    expect(staleCiIdx).toBeGreaterThanOrEqual(0);
+    expect(staleBuildIdx).toBeGreaterThan(staleCiIdx);
 
-    // 2b. Does NOT falsely report up-to-date when checkout is already at origin/main but running runtime is older
+    // 2a-fail. Returns LOCKFILE_INSTALL_FAILED and skips build when npm ci --ignore-scripts fails
+    const failCiCalls: string[] = [];
+    const failCiManager = createModelManager(directory, codec, async () => {}, {
+      upstreamBaseCommit: '1111111',
+      inspectAutoUpdate: () => ({
+        canAutoUpdate: true,
+        mode: 'standalone-reload',
+        repoRoot: fakeRepo,
+        currentBranch: 'main',
+        updateCommand: 'git pull --ff-only && npm run build && custgrav up',
+      }),
+      runCommand: async (file, args) => {
+        const line = `${file} ${args.join(' ')}`;
+        failCiCalls.push(line);
+        if (args.includes('HEAD') || args.includes('origin/main')) return { stdout: toFull, stderr: '' };
+        if (args.includes('package-lock.json')) return { stdout: 'package-lock.json', stderr: '' };
+        if (line.includes('ci --ignore-scripts')) throw new Error('ENOTFOUND registry.npmjs.org');
+        return { stdout: '', stderr: '' };
+      },
+    });
+    await expect(failCiManager.applyUpstreamUpdate()).resolves.toMatchObject({
+      success: false,
+      code: 'LOCKFILE_INSTALL_FAILED',
+      fromCommit: '1111111',
+      toCommit: '2222222',
+      error: expect.stringContaining('ENOTFOUND registry.npmjs.org'),
+      updateCommand: 'npm ci --ignore-scripts && npm run build && custgrav up',
+    });
+    expect(failCiCalls.some((c) => c.includes('run build'))).toBe(false);
+
+    // 2b. Does NOT falsely report up-to-date when checkout is already at origin/main and skips npm ci when lockfile is unchanged
     let staleBuilt = false;
+    let staleRanCi = false;
     const staleRuntimeManager = createModelManager(directory, codec, async () => {}, {
       upstreamBaseCommit: '1111111',
       inspectAutoUpdate: () => ({
@@ -1835,7 +1912,9 @@ describe('reasoning effort persistence and upstream update check', () => {
         updateCommand: 'git pull --ff-only && npm run build && custgrav up',
       }),
       runCommand: async (file, args) => {
+        const line = `${file} ${args.join(' ')}`;
         if (args.includes('HEAD') || args.includes('origin/main')) return { stdout: toFull, stderr: '' };
+        if (line.includes('ci --ignore-scripts')) staleRanCi = true;
         if (args.includes('npm run build') || (file === 'npm' && args.includes('build'))) staleBuilt = true;
         return { stdout: '', stderr: '' };
       },
@@ -1846,6 +1925,7 @@ describe('reasoning effort persistence and upstream update check', () => {
       fromCommit: '1111111',
       toCommit: '2222222',
     });
+    expect(staleRanCi).toBe(false);
     expect(staleBuilt).toBe(true);
 
     // 3. Clean fast-forward merge (full SHA) + build + hook + single-flight lock

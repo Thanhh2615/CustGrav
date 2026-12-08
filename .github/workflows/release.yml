@@ -2,6 +2,8 @@ name: Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -10,17 +12,191 @@ on:
         description: 'Run full verification and npm publish --dry-run without publishing or creating a GitHub Release'
         type: boolean
         default: true
+      bump:
+        description: 'Version bump mode when auto-releasing from main (ignored on tag refs and dry_run)'
+        type: choice
+        default: auto
+        options:
+          - auto
+          - patch
+          - minor
+          - major
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: release-pipeline
   cancel-in-progress: false
 
 jobs:
+  prepare:
+    name: resolve or bump release version and tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      should_release: ${{ steps.plan.outputs.should_release }}
+      release_ref: ${{ steps.plan.outputs.release_ref }}
+      tag_name: ${{ steps.plan.outputs.tag_name }}
+      pkg_version: ${{ steps.plan.outputs.pkg_version }}
+      is_dry_run: ${{ steps.plan.outputs.is_dry_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: true
+          fetch-depth: 0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Determine release target and auto-bump on main
+        id: plan
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+          BUMP_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.bump || 'auto' }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+        run: |
+          node <<'EOF'
+          const fs = require('node:fs');
+          const { execFileSync } = require('node:child_process');
+
+          const out = process.env.GITHUB_OUTPUT;
+          const emit = (entries) => {
+            for (const [key, value] of Object.entries(entries)) {
+              fs.appendFileSync(out, `${key}=${value}\n`);
+            }
+          };
+
+          const eventName = process.env.GITHUB_EVENT_NAME || '';
+          const ref = process.env.GITHUB_REF || '';
+          const refName = process.env.GITHUB_REF_NAME || '';
+          const refType = process.env.GITHUB_REF_TYPE || '';
+          const isDryRun = process.env.DRY_RUN === 'true';
+          const bumpMode = (process.env.BUMP_MODE || 'auto').trim();
+
+          const readVersion = () => {
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            const version = typeof pkg.version === 'string' ? pkg.version.trim() : '';
+            if (!/^\d+\.\d+\.\d+$/.test(version)) {
+              throw new Error(`package.json is missing a valid X.Y.Z version (got "${version}")`);
+            }
+            return version;
+          };
+
+          if (eventName === 'workflow_dispatch' && isDryRun) {
+            const version = readVersion();
+            const expectedTag = `v${version}`;
+            if (refType === 'tag' && refName !== expectedTag) {
+              throw new Error(`Tag "${refName}" does not match package.json version "${version}" (expected "${expectedTag}")`);
+            }
+            emit({
+              should_release: 'true',
+              release_ref: ref,
+              tag_name: expectedTag,
+              pkg_version: version,
+              is_dry_run: 'true',
+            });
+            console.log(`Dry-run release verified: version=${version} ref=${ref}`);
+            process.exit(0);
+          }
+
+          if (refType === 'tag' && ref.startsWith('refs/tags/v')) {
+            const version = readVersion();
+            const expectedTag = `v${version}`;
+            if (refName !== expectedTag) {
+              throw new Error(`Tag "${refName}" does not match package.json version "${version}" (expected "${expectedTag}")`);
+            }
+            emit({
+              should_release: 'true',
+              release_ref: ref,
+              tag_name: expectedTag,
+              pkg_version: version,
+              is_dry_run: 'false',
+            });
+            console.log(`Tag release verified: version=${version} tag=${expectedTag}`);
+            process.exit(0);
+          }
+
+          if (eventName !== 'push' || ref !== 'refs/heads/main') {
+            throw new Error(
+              `Non-dry-run publish (${eventName}) requires pushing to main or a matching v* tag (got ref_type="${refType}", ref="${ref}"). Use dry_run=true for branch testing.`,
+            );
+          }
+
+          const headSubject = execFileSync('git', ['log', '-1', '--pretty=%s'], { encoding: 'utf8' }).trim();
+          if (/^chore\(release\):\s*v\d+\.\d+\.\d+/i.test(headSubject) || headSubject.includes('[skip release]')) {
+            emit({
+              should_release: 'false',
+              release_ref: '',
+              tag_name: '',
+              pkg_version: readVersion(),
+              is_dry_run: 'false',
+            });
+            console.log(`Skipping auto-release for release commit: ${headSubject}`);
+            process.exit(0);
+          }
+
+          const rawResult = execFileSync(
+            process.execPath,
+            ['packages/cli/build/bump-version.mjs', bumpMode, '--check-unreleased'],
+            { encoding: 'utf8' },
+          ).trim();
+          const result = JSON.parse(rawResult);
+          const { version, tag, bumped } = result;
+
+          execFileSync('git', ['config', 'user.name', 'github-actions[bot]'], { stdio: 'inherit' });
+          execFileSync('git', ['config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com'], {
+            stdio: 'inherit',
+          });
+
+          if (bumped) {
+            execFileSync('npm', ['ci', '--ignore-scripts'], { stdio: 'inherit' });
+            execFileSync('npm', ['run', 'build'], { stdio: 'inherit' });
+            execFileSync(
+              'git',
+              [
+                'add',
+                '--',
+                'package.json',
+                'package-lock.json',
+                'packages/kernel/package.json',
+                'packages/runtime/package.json',
+                'packages/hub/package.json',
+                'packages/cli/package.json',
+                'packages/cli/commands/manifest.mjs',
+                'packages/runtime/src/catalog/model-management.ts',
+                'packages/cli/build/bundle-overlay.mjs',
+                'packages/runtime/dist',
+                'CHANGELOG.md',
+              ],
+              { stdio: 'inherit' },
+            );
+            execFileSync('git', ['commit', '-m', `chore(release): ${tag} [skip release]`], { stdio: 'inherit' });
+            execFileSync('git', ['push', 'origin', 'HEAD:refs/heads/main'], { stdio: 'inherit' });
+          }
+
+          execFileSync('git', ['tag', '-a', tag, '-m', `CustGrav ${tag}`], { stdio: 'inherit' });
+          execFileSync('git', ['push', 'origin', `refs/tags/${tag}`], { stdio: 'inherit' });
+
+          emit({
+            should_release: 'true',
+            release_ref: `refs/tags/${tag}`,
+            tag_name: tag,
+            pkg_version: version,
+            is_dry_run: 'false',
+          });
+          console.log(`Prepared release ${tag} (bumped=${bumped})`);
+          EOF
+
   release:
-    name: verify, publish npm, and create GitHub release
+    name: verify, publish GitHub release, and publish npm
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -29,6 +205,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.prepare.outputs.release_ref }}
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -38,42 +215,40 @@ jobs:
       - name: Verify release tag matches package.json version
         id: version
         env:
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
-          GITHUB_EVENT_NAME: ${{ github.event_name }}
-          GITHUB_REF: ${{ github.ref }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
-          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          DRY_RUN: ${{ needs.prepare.outputs.is_dry_run }}
+          RELEASE_REF: ${{ needs.prepare.outputs.release_ref }}
+          TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
         run: |
           node <<'EOF'
           const fs = require('node:fs');
+          const { execFileSync } = require('node:child_process');
+
           const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
           const pkgVersion = typeof pkg.version === 'string' ? pkg.version.trim() : '';
-          if (!pkgVersion) {
-            throw new Error('package.json is missing a valid version');
+          if (!/^\d+\.\d+\.\d+$/.test(pkgVersion)) {
+            throw new Error(`package.json is missing a valid version (got "${pkgVersion}")`);
           }
           const expectedTag = `v${pkgVersion}`;
           const isDryRun = process.env.DRY_RUN === 'true';
-          const isTagRef =
-            process.env.GITHUB_REF_TYPE === 'tag' &&
-            (process.env.GITHUB_REF || '').startsWith('refs/tags/v');
+          const releaseRef = process.env.RELEASE_REF || '';
+          const tagName = process.env.TAG_NAME || '';
+
           if (!isDryRun) {
-            if (!isTagRef) {
+            if (releaseRef !== `refs/tags/${expectedTag}` || tagName !== expectedTag) {
               throw new Error(
-                `Non-dry-run publish (${process.env.GITHUB_EVENT_NAME}) requires a real v* tag ref matching "${expectedTag}" (got ref_type="${process.env.GITHUB_REF_TYPE}", ref="${process.env.GITHUB_REF}"). Run with dry_run=true on branches or dispatch from tag "${expectedTag}".`,
+                `Non-dry-run publish requires tag ref "refs/tags/${expectedTag}" (got ref="${releaseRef}", tag="${tagName}").`,
               );
             }
-            if (process.env.GITHUB_REF_NAME !== expectedTag) {
-              throw new Error(
-                `Tag "${process.env.GITHUB_REF_NAME}" does not match package.json version "${pkgVersion}" (expected "${expectedTag}")`,
-              );
+            const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+            const tagSha = execFileSync('git', ['rev-parse', '--verify', `refs/tags/${expectedTag}^{commit}`], {
+              encoding: 'utf8',
+            }).trim();
+            if (headSha !== tagSha) {
+              throw new Error(`Checked-out HEAD (${headSha}) does not match tag ${expectedTag} (${tagSha}).`);
             }
-          } else if (process.env.GITHUB_REF_TYPE === 'tag' && process.env.GITHUB_REF_NAME !== expectedTag) {
-            throw new Error(
-              `Tag "${process.env.GITHUB_REF_NAME}" does not match package.json version "${pkgVersion}" (expected "${expectedTag}")`,
-            );
           }
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `pkg_version=${pkgVersion}\nexpected_tag=${expectedTag}\n`);
-          console.log(`Release ref verified: version=${pkgVersion} ref=${process.env.GITHUB_REF} dry_run=${isDryRun}`);
+          console.log(`Release ref verified: version=${pkgVersion} ref=${releaseRef} dry_run=${isDryRun}`);
           EOF
       - run: npm ci --ignore-scripts
       - name: Production dependency audit
@@ -229,12 +404,53 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `tgz_name=${packed.filename}\ntgz_path=${tgzPath}\nchecksum_path=${path.join(outDir, 'SHA256SUMS.txt')}\n`);
           console.log(`PASS: ${packed.filename} sha256=${digest}`);
           EOF
+      - name: Extract release notes from CHANGELOG.md
+        if: needs.prepare.outputs.is_dry_run != 'true'
+        env:
+          TAG_NAME: ${{ steps.version.outputs.expected_tag }}
+        run: |
+          node <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const version = (process.env.TAG_NAME || '').replace(/^v/, '');
+          const changelog = fs.readFileSync('CHANGELOG.md', 'utf8').replace(/\r\n/g, '\n');
+          const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const headingRe = new RegExp(`^## \\[${escaped}\\][^\\n]*$`, 'm');
+          const match = headingRe.exec(changelog);
+          let notes = `Release ${process.env.TAG_NAME}.\n\nSee [CHANGELOG.md](CHANGELOG.md) for details.\n`;
+          if (match) {
+            const start = match.index + match[0].length;
+            const rest = changelog.slice(start);
+            const nextHeading = rest.search(/^## \[/m);
+            const section = (nextHeading === -1 ? rest : rest.slice(0, nextHeading)).trim();
+            if (section) notes = `${section}\n`;
+          }
+          fs.writeFileSync(path.join(process.env.RUNNER_TEMP, 'custgrav-release', 'notes.md'), notes, 'utf8');
+          EOF
+      - name: Create GitHub Release
+        if: needs.prepare.outputs.is_dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ steps.version.outputs.expected_tag }}
+          TGZ_PATH: ${{ steps.pack.outputs.tgz_path }}
+          CHECKSUM_PATH: ${{ steps.pack.outputs.checksum_path }}
+        run: |
+          notes_file="${RUNNER_TEMP}/custgrav-release/notes.md"
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            echo "GitHub release ${TAG_NAME} already exists; uploading assets with --clobber."
+            gh release upload "$TAG_NAME" "$TGZ_PATH" "$CHECKSUM_PATH" --clobber
+          else
+            gh release create "$TAG_NAME" "$TGZ_PATH" "$CHECKSUM_PATH" \
+              --title "CustGrav ${TAG_NAME}" \
+              --notes-file "$notes_file" \
+              --verify-tag
+          fi
       - name: Publish to npm
         env:
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
-          GITHUB_REF: ${{ github.ref }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
-          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          DRY_RUN: ${{ needs.prepare.outputs.is_dry_run }}
+          RELEASE_REF: ${{ needs.prepare.outputs.release_ref }}
+          TAG_NAME: ${{ steps.version.outputs.expected_tag }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           TGZ_PATH: ${{ steps.pack.outputs.tgz_path }}
           VERSION: ${{ steps.version.outputs.pkg_version }}
@@ -244,8 +460,8 @@ jobs:
             exit 0
           fi
           expected_tag="v${VERSION}"
-          if [ "$GITHUB_REF_TYPE" != "tag" ] || [ "$GITHUB_REF_NAME" != "$expected_tag" ] || [[ "$GITHUB_REF" != refs/tags/v* ]]; then
-            echo "ERROR: Refusing non-dry-run npm publish outside matching tag ${expected_tag} (ref_type=${GITHUB_REF_TYPE}, ref=${GITHUB_REF})." >&2
+          if [ "$TAG_NAME" != "$expected_tag" ] || [ "$RELEASE_REF" != "refs/tags/${expected_tag}" ]; then
+            echo "ERROR: Refusing non-dry-run npm publish outside matching tag ${expected_tag} (ref=${RELEASE_REF}, tag=${TAG_NAME})." >&2
             exit 1
           fi
           publish_decision="$(node <<'EOF'
@@ -327,46 +543,4 @@ jobs:
           else
             # Relies on npm OIDC Trusted Publishing configured for this repository/workflow (id-token: write).
             npm publish "$TGZ_PATH" --provenance --access public
-          fi
-      - name: Extract release notes from CHANGELOG.md
-        if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
-        env:
-          TAG_NAME: ${{ github.ref_name }}
-        run: |
-          node <<'EOF'
-          const fs = require('node:fs');
-          const path = require('node:path');
-
-          const version = (process.env.TAG_NAME || '').replace(/^v/, '');
-          const changelog = fs.readFileSync('CHANGELOG.md', 'utf8').replace(/\r\n/g, '\n');
-          const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const headingRe = new RegExp(`^## \\[${escaped}\\][^\\n]*$`, 'm');
-          const match = headingRe.exec(changelog);
-          let notes = `Release ${process.env.TAG_NAME}.\n\nSee [CHANGELOG.md](CHANGELOG.md) for details.\n`;
-          if (match) {
-            const start = match.index + match[0].length;
-            const rest = changelog.slice(start);
-            const nextHeading = rest.search(/^## \[/m);
-            const section = (nextHeading === -1 ? rest : rest.slice(0, nextHeading)).trim();
-            if (section) notes = `${section}\n`;
-          }
-          fs.writeFileSync(path.join(process.env.RUNNER_TEMP, 'custgrav-release', 'notes.md'), notes, 'utf8');
-          EOF
-      - name: Create GitHub Release
-        if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.ref_name }}
-          TGZ_PATH: ${{ steps.pack.outputs.tgz_path }}
-          CHECKSUM_PATH: ${{ steps.pack.outputs.checksum_path }}
-        run: |
-          notes_file="${RUNNER_TEMP}/custgrav-release/notes.md"
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            echo "GitHub release ${TAG_NAME} already exists; uploading assets with --clobber."
-            gh release upload "$TAG_NAME" "$TGZ_PATH" "$CHECKSUM_PATH" --clobber
-          else
-            gh release create "$TAG_NAME" "$TGZ_PATH" "$CHECKSUM_PATH" \
-              --title "CustGrav ${TAG_NAME}" \
-              --notes-file "$notes_file" \
-              --verify-tag
           fi

@@ -1111,6 +1111,7 @@ describe('BUG-3a/b/c/d: built-in skill local attachments, workspace roots, neste
     // Workspace file outside os.tmpdir() works when cwd === homeDir ONLY via verified root
     const prevAppData = process.env.APPDATA;
     const prevXdg = process.env.XDG_CONFIG_HOME;
+    const prevHome = process.env.HOME;
     const prevTrust = process.env.CUSTGRAV_TRUST_REQUEST_WORKSPACES;
     process.chdir(fakeHome);
     try {
@@ -1149,6 +1150,7 @@ describe('BUG-3a/b/c/d: built-in skill local attachments, workspace roots, neste
       delete process.env.CUSTGRAV_TRUST_REQUEST_WORKSPACES;
       const emptyAppData = path.join(base, 'empty-appdata');
       if (process.platform === 'win32') process.env.APPDATA = emptyAppData;
+      else if (process.platform === 'darwin') process.env.HOME = emptyAppData;
       else process.env.XDG_CONFIG_HOME = emptyAppData;
       const oaiForged = mapGeminiToOpenAI(
         {
@@ -1162,6 +1164,7 @@ describe('BUG-3a/b/c/d: built-in skill local attachments, workspace roots, neste
 
       // Translator allows workspace attachment once host storage.json verifies repoRoot
       if (process.platform === 'win32') process.env.APPDATA = fakeAppData;
+      else if (process.platform === 'darwin') process.env.HOME = fakeHome;
       else process.env.XDG_CONFIG_HOME = path.join(fakeHome, '.config');
       const oaiWs = mapGeminiToOpenAI(
         {
@@ -1184,6 +1187,8 @@ describe('BUG-3a/b/c/d: built-in skill local attachments, workspace roots, neste
       else process.env.APPDATA = prevAppData;
       if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
       else process.env.XDG_CONFIG_HOME = prevXdg;
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
       if (prevTrust === undefined) delete process.env.CUSTGRAV_TRUST_REQUEST_WORKSPACES;
       else process.env.CUSTGRAV_TRUST_REQUEST_WORKSPACES = prevTrust;
     }

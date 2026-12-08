@@ -396,8 +396,6 @@ const UPSTREAM_COMMIT_API_URL = `https://api.github.com/repos/${UPSTREAM_REPO}/c
 const UPSTREAM_REPO_URL = `https://github.com/${UPSTREAM_REPO}`;
 const MANUAL_UPDATE_COMMAND = 'git pull --ff-only && npm run build && custgrav up';
 const NPM_UPDATE_COMMAND = 'npm i -g custgrav@latest';
-const MANUAL_LOCKFILE_PRE_PULL_COMMAND =
-  'git pull --ff-only && npm ci --ignore-scripts && npm run build && custgrav up';
 const MANUAL_LOCKFILE_POST_PULL_COMMAND = 'npm ci --ignore-scripts && npm run build && custgrav up';
 const INSTALL_METADATA_FILENAME = 'custgrav_install.json';
 const MAX_RELEASE_NOTES_CHARS = 600;
@@ -480,7 +478,7 @@ function readBuildInfo(): BuildInfoMetadata {
       /* try next fallback */
     }
   }
-  cachedBuildInfo = { version: '2.0.0', commit: '', branch: UPSTREAM_BRANCH };
+  cachedBuildInfo = { version: '2.0.1', commit: '', branch: UPSTREAM_BRANCH };
   return cachedBuildInfo;
 }
 
@@ -1985,23 +1983,14 @@ export function createModelManager(
           };
         }
         let toFull = fromFull;
+        let lockfileChanged = false;
         if (!alreadyMerged) {
-          // Inspect package-lock.json BEFORE advancing HEAD so lockfile updates never desync node_modules.
           const lockDiff = await dependencies.runCommand(
             'git',
             ['-C', repoRoot, 'diff', '--name-only', fromFull, targetFull, '--', 'package-lock.json'],
             { timeout: 10_000 },
           );
-          if (lockDiff.stdout.trim()) {
-            return {
-              success: false,
-              code: 'LOCKFILE_CHANGED',
-              fromCommit,
-              toCommit: targetCommit,
-              error: `Upstream changes package-lock.json (${fromCommit} -> ${targetCommit}). Local checkout was not modified. Run "${MANUAL_LOCKFILE_PRE_PULL_COMMAND}".`,
-              updateCommand: MANUAL_LOCKFILE_PRE_PULL_COMMAND,
-            };
-          }
+          lockfileChanged = Boolean(lockDiff.stdout.trim());
           await dependencies.runCommand('git', ['-C', repoRoot, 'merge', '--ff-only', targetFull], {
             timeout: 30_000,
           });
@@ -2020,33 +2009,43 @@ export function createModelManager(
               ['-C', repoRoot, 'diff', '--name-only', runtimeBase, targetFull, '--', 'package-lock.json'],
               { timeout: 10_000 },
             );
-            if (staleLockDiff.stdout.trim()) {
-              return {
-                success: false,
-                code: 'LOCKFILE_CHANGED',
-                fromCommit: runtimeBase.slice(0, 7),
-                toCommit: targetCommit,
-                error: `package-lock.json changed since running build (${runtimeBase.slice(0, 7)} -> ${targetCommit}). Run "${MANUAL_LOCKFILE_POST_PULL_COMMAND}".`,
-                updateCommand: MANUAL_LOCKFILE_POST_PULL_COMMAND,
-              };
-            }
+            lockfileChanged = Boolean(staleLockDiff.stdout.trim());
           } catch {
             /* proceed to rebuild if running commit is outside shallow history */
           }
         }
         const effectiveFrom = alreadyMerged && runtimeBase.length >= 7 ? runtimeBase.slice(0, 7) : fromCommit;
         const toCommit = toFull.slice(0, 7);
-        if (process.platform === 'win32') {
-          await dependencies.runCommand(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'npm run build'], {
-            cwd: repoRoot,
-            timeout: 120_000,
-          });
-        } else {
-          await dependencies.runCommand('npm', ['run', 'build'], {
-            cwd: repoRoot,
-            timeout: 120_000,
-          });
+        const runNpm = (npmArgs: readonly string[], timeout: number) =>
+          process.platform === 'win32'
+            ? dependencies.runCommand(
+                process.env.ComSpec || 'cmd.exe',
+                ['/d', '/s', '/c', `npm ${npmArgs.join(' ')}`],
+                {
+                  cwd: repoRoot,
+                  timeout,
+                },
+              )
+            : dependencies.runCommand('npm', [...npmArgs], {
+                cwd: repoRoot,
+                timeout,
+              });
+        if (lockfileChanged) {
+          try {
+            await runNpm(['ci', '--ignore-scripts'], 300_000);
+          } catch (installError) {
+            const detail = installError instanceof Error ? installError.message : 'npm ci failed.';
+            return {
+              success: false,
+              code: 'LOCKFILE_INSTALL_FAILED',
+              fromCommit: effectiveFrom,
+              toCommit,
+              error: `Automatic dependency sync (npm ci --ignore-scripts) failed (${effectiveFrom} -> ${toCommit}): ${detail}`,
+              updateCommand: MANUAL_LOCKFILE_POST_PULL_COMMAND,
+            };
+          }
         }
+        await runNpm(['run', 'build'], 120_000);
         if (!fs.existsSync(path.join(repoRoot, 'packages', 'runtime', 'dist', 'manifest.json'))) {
           throw new Error('Build completed without generating packages/runtime/dist/manifest.json.');
         }

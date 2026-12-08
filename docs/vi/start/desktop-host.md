@@ -74,7 +74,7 @@ Bên trong **Configuration tools**, thẻ `CustGrav` (`Thanhh2615/CustGrav · ma
 
 - **`Check update`:** Chỉ gửi yêu cầu tới `https://api.github.com/repos/Thanhh2615/CustGrav/commits/main` khi bạn bấm, không sửa tệp cục bộ.
 - **`Auto-check`:** Hộp kiểm opt-in (**tắt mặc định**). Khi bật, tự kiểm tra GitHub mỗi 6 giờ trong lúc mở **Settings → Models & Usage**.
-- **`Update now`:** Chỉ khả dụng khi `~/.gemini/antigravity/custgrav_install.json` (do `custgrav up` ghi) trỏ tới một **bản clone mã nguồn GitHub** hợp lệ (có `.git`). Công cụ sẽ fetch `origin/main`, cập nhật fast-forward (dừng với mã `LOCKFILE_CHANGED` nếu `package-lock.json` thay đổi để tránh lệch phụ thuộc), build lại và chạy script nền chờ Antigravity thoát, áp dụng lại `custgrav up --mode desktop --no-build --no-doctor` (giữ nguyên `--patch-language-server`), và chỉ mở lại ứng dụng khi quá trình patch thoát với mã `0`.
+- **`Update now`:** Chỉ khả dụng khi `~/.gemini/antigravity/custgrav_install.json` (do `custgrav up` ghi) trỏ tới một **bản clone mã nguồn GitHub** hợp lệ (có `.git`). Công cụ sẽ fetch `origin/main`, cập nhật fast-forward, tự động chạy `npm ci --ignore-scripts` nếu `package-lock.json` thay đổi so với bản đang chạy (chỉ báo lỗi `LOCKFILE_INSTALL_FAILED` kèm lệnh dự phòng nếu bước cài đặt thất bại), build lại và chạy script nền chờ Antigravity thoát, áp dụng lại `custgrav up --mode desktop --no-build --no-doctor` (giữ nguyên `--patch-language-server`), và chỉ mở lại ứng dụng khi quá trình patch thoát với mã `0`.
 - **Bản cài từ npm:** Bản npm biên dịch sẵn không có thư mục `.git`, nên tự động `git pull` bị tắt và giao diện hướng dẫn bạn nâng cấp bằng `npm i -g custgrav@latest`.
 
 ## 4. Cập nhật Host an toàn (Chỉ Windows)
