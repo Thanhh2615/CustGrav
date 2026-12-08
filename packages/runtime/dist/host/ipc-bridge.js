@@ -317,7 +317,11 @@ function buildDesktopUpdateHelperSource(params) {
         '} catch (error) {',
         '  lines.push(`[CustGravUpdater] Error: ${error instanceof Error ? error.message : String(error)}`);',
         '} finally {',
-        "  try { if (!fs.existsSync(logPath) || !fs.lstatSync(logPath).isSymbolicLink()) fs.writeFileSync(logPath, `${lines.join('\\n')}\\n`, { encoding: 'utf8', mode: 0o600 }); } catch {}",
+        '  try {',
+        '    let logTargetSafe = false;',
+        "    try { logTargetSafe = !fs.lstatSync(logPath).isSymbolicLink(); } catch (error) { if (error?.code === 'ENOENT') logTargetSafe = true; }",
+        "    if (logTargetSafe) fs.writeFileSync(logPath, `${lines.join('\\n')}\\n`, { encoding: 'utf8', mode: 0o600 });",
+        '  } catch {}',
         '  try { fs.rmSync(fileURLToPath(import.meta.url), { force: true }); } catch {}',
         '}',
         '',
@@ -343,16 +347,41 @@ function registerCustomModelHandlers(options) {
         });
     };
     let relaunchScheduled = false;
+    let relaunchFallbackTimer;
+    const scheduleRelaunchAction = (delayMs, action) => {
+        relaunchScheduled = true;
+        if (relaunchFallbackTimer)
+            clearTimeout(relaunchFallbackTimer);
+        const fallbackTimer = setTimeout(() => {
+            if (relaunchFallbackTimer === fallbackTimer) {
+                relaunchFallbackTimer = undefined;
+            }
+            relaunchScheduled = false;
+        }, 50000);
+        fallbackTimer.unref?.();
+        relaunchFallbackTimer = fallbackTimer;
+        const actionTimer = setTimeout(() => {
+            try {
+                action();
+            }
+            catch {
+                if (relaunchFallbackTimer === fallbackTimer) {
+                    clearTimeout(fallbackTimer);
+                    relaunchFallbackTimer = undefined;
+                }
+                relaunchScheduled = false;
+            }
+        }, delayMs);
+        actionTimer.unref?.();
+    };
     const actions = (0, model_actions_1.createModelActions)(manager, {
         onRestartRuntime: () => {
             if (typeof electron_1.app?.relaunch === 'function' && typeof electron_1.app?.quit === 'function') {
                 if (!relaunchScheduled) {
-                    relaunchScheduled = true;
-                    const timer = setTimeout(() => {
+                    scheduleRelaunchAction(120, () => {
                         electron_1.app.relaunch();
                         electron_1.app.quit();
-                    }, 120);
-                    timer.unref?.();
+                    });
                 }
                 return { mode: 'app-relaunch', message: 'Restarting Antigravity…' };
             }
@@ -376,7 +405,15 @@ function registerCustomModelHandlers(options) {
             }
             fs.mkdirSync(targetDataDir, { recursive: true, mode: 0o700 });
             const helperPath = path.join(targetDataDir, `custgrav-apply-update-${process.pid}-${Date.now()}.mjs`);
-            if (fs.existsSync(helperPath) && fs.lstatSync(helperPath).isSymbolicLink()) {
+            let helperIsSymlink = false;
+            try {
+                helperIsSymlink = fs.lstatSync(helperPath).isSymbolicLink();
+            }
+            catch (error) {
+                if (error.code !== 'ENOENT')
+                    throw error;
+            }
+            if (helperIsSymlink) {
                 throw new Error('Refusing to overwrite symlinked updater helper path.');
             }
             const script = buildDesktopUpdateHelperSource({
@@ -421,11 +458,9 @@ function registerCustomModelHandlers(options) {
                 removeHelper();
                 throw error;
             }
-            relaunchScheduled = true;
-            const timer = setTimeout(() => {
+            scheduleRelaunchAction(180, () => {
                 electron_1.app.quit();
-            }, 180);
-            timer.unref?.();
+            });
             return {
                 mode: 'desktop-staged',
                 logPath,

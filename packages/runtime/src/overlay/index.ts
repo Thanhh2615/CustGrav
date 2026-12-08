@@ -24,6 +24,8 @@ window.addEventListener('DOMContentLoaded', () => {
   state.onOpenOrchestratorRoles = modelManager.openOrchestratorRoles;
   state.onFindSettingsMount = pickerObserver.findSettingsMount;
   state.onSyncModelTriggerEffort = pickerObserver.syncModelTriggerEffort;
+  state.onNotifyConfigChange = pickerObserver.notifyConfigChange;
+  state.onRequestRestart = pickerObserver.requestRestart;
 
   pickerObserver.setupInjectionObserver();
 });

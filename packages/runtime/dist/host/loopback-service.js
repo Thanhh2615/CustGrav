@@ -60,6 +60,7 @@ const codec = __importStar(require("../vault/crypto-store"));
 const model_management_1 = require("../catalog/model-management");
 const model_actions_1 = require("../catalog/model-actions");
 const server_1 = require("../engine/server");
+const model_cache_1 = require("../engine/model-cache");
 const model_delegation_1 = require("../catalog/model-delegation");
 const DEFAULT_BODY_TIMEOUT_MS = 10000;
 function equalSecret(actual, expected) {
@@ -139,7 +140,10 @@ const ready=fragment.has('code')?fetch('/_addon/redeem',{method:'POST',headers:{
 const bridge={invoke:async(channel,...args)=>{
  await ready;
  const response=await fetch('/_addon/rpc',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(sessionStorage.getItem(key)||'')},body:JSON.stringify({channel,args})});
- const value=await response.json();if(!response.ok)throw new Error(value.error||'Management request failed');return value;
+ let value=null;try{value=await response.json();}catch{}
+ if(response.status===401){const statusEl=document.getElementById('connection-status');if(statusEl)statusEl.textContent='Session expired (proxy may have restarted). Run custgrav proxy start --open to reconnect.';}
+ if(!response.ok||value===null||value===undefined){throw new Error((value&&typeof value==='object'&&typeof value.error==='string'&&value.error)||(response.status===401?'Session expired (proxy may have restarted). Run custgrav proxy start --open to reconnect.':'Management request failed (proxy may be restarting or unavailable).'));}
+ return value;
 }};
 ready.then(()=>{if(!sessionStorage.getItem(key))document.getElementById('connection-status').textContent='Run custgrav proxy start --open again to connect.';});
 `;
@@ -154,12 +158,20 @@ async function startStandaloneService(options) {
     };
     const bodyTimeoutMs = options.bodyTimeoutMs ?? DEFAULT_BODY_TIMEOUT_MS;
     let activePort = options.port;
+    let restartScheduled = false;
     const actions = (0, model_actions_1.createModelActions)(manager, {
         onRestartRuntime: () => {
+            (0, model_cache_1.invalidateCustomModelsCache)();
             (0, server_1.loadCustomModels)();
             return { mode: 'proxy-reload', message: 'Proxy runtime and model catalog reloaded.' };
         },
         onApplyUpstreamUpdate: async ({ repoRoot, fromCommit, toCommit }) => {
+            if (restartScheduled) {
+                return {
+                    mode: 'built',
+                    message: `Built ${fromCommit} -> ${toCommit}. A proxy restart is already scheduled; run "custgrav proxy restart" if needed.`,
+                };
+            }
             const binPath = path.join(repoRoot, 'packages', 'cli', 'bin.mjs');
             const hasValidPort = Number.isInteger(activePort) && activePort >= 1 && activePort <= 65535;
             const hasValidDataDir = typeof options.dataDirectory === 'string' &&
@@ -181,12 +193,16 @@ async function startStandaloneService(options) {
                 options.dataDirectory,
                 ...(options.advertiseModelUrl ? ['--model-url'] : []),
             ];
+            const childEnv = process.platform === 'win32'
+                ? { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' }
+                : { ...process.env };
             await new Promise((resolve, reject) => {
                 const child = (0, node_child_process_1.spawn)(process.execPath, restartArgs, {
                     cwd: repoRoot,
                     detached: true,
                     stdio: 'ignore',
                     windowsHide: true,
+                    env: childEnv,
                 });
                 child.once('error', reject);
                 child.once('spawn', () => {
@@ -194,6 +210,11 @@ async function startStandaloneService(options) {
                     resolve();
                 });
             });
+            restartScheduled = true;
+            const resetTimer = setTimeout(() => {
+                restartScheduled = false;
+            }, 50000);
+            resetTimer.unref?.();
             return {
                 mode: 'standalone-restart',
                 message: `Updated ${fromCommit} -> ${toCommit}. Restarting local proxy…`,

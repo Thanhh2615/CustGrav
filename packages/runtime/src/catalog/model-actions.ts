@@ -261,6 +261,19 @@ export function createModelActions(
     'storage:save-gateway': manager.saveGateway,
     'storage:test-gateway': manager.testGateway,
     'storage:import-gateway-models': manager.importGatewayModels,
+    'storage:sync-gateway-models': (options?: unknown) => {
+      if (options !== undefined && (typeof options !== 'object' || options === null || Array.isArray(options))) {
+        throw new Error('Invalid gateway sync options');
+      }
+      const raw = (options ?? {}) as Record<string, unknown>;
+      return manager.syncGatewayModels({
+        ...(typeof raw.force === 'boolean' ? { force: raw.force } : {}),
+        ...(typeof raw.bypassEtag === 'boolean' ? { bypassEtag: raw.bypassEtag } : {}),
+        ...(typeof raw.minIntervalMs === 'number' && Number.isFinite(raw.minIntervalMs)
+          ? { minIntervalMs: Math.min(300_000, Math.max(0, raw.minIntervalMs)) }
+          : {}),
+      });
+    },
     'storage:open-gateway-dashboard': manager.openDashboard,
     'storage:google-login': manager.googleLogin,
     'storage:google-login-cancel': manager.googleLoginCancel,
@@ -345,6 +358,12 @@ export function createModelActions(
       return manager.refreshModelMetadata(name, overrideId);
     },
     'storage:restart-runtime': async () => {
+      if (manager.isUpdateInProgress?.()) {
+        return {
+          success: false,
+          error: 'An update is currently running. Wait for it to finish before restarting.',
+        };
+      }
       const circuits = resetCircuitBreakers();
       manager.syncCatalog?.();
       const outcome = (await options?.onRestartRuntime?.()) ?? {

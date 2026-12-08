@@ -11,7 +11,7 @@
     },
     {
       "path": "catalog/model-actions.js",
-      "sha256": "b9d10f0165c340aafdaf3d351df24bfec75db33b23015d66c31945034fd76609"
+      "sha256": "f4ef6172464532595fad4cfab52d7c964b2b080c4183cadc3e4e9880ac58eaea"
     },
     {
       "path": "catalog/model-delegation.js",
@@ -23,7 +23,7 @@
     },
     {
       "path": "catalog/model-management.js",
-      "sha256": "3694c0e318504c0667df601d0662c3d56e9eadf4aceabfa67abb8d5362f086d2"
+      "sha256": "c2e8329a5765585f9b34343222686cc5c52361a7e0d4ab083db2d51bea91d516"
     },
     {
       "path": "catalog/providers.js",
@@ -203,7 +203,7 @@
     },
     {
       "path": "host/context-usage-preload.js",
-      "sha256": "70048a8940cd47740527d765270ce73a23f5265d44b1fc1e2d64b2cdd5efdc20"
+      "sha256": "38aa060fdaf02d06e998af8e383cb0b982e430954f73847258b91a77d43494c9"
     },
     {
       "path": "host/desktop-hook.js",
@@ -211,11 +211,11 @@
     },
     {
       "path": "host/ipc-bridge.js",
-      "sha256": "9fbaf8d02bea524de02dbde5d88eb0527258f684b65b67733af618f6d7f236d3"
+      "sha256": "1810104c044cc6a6bac7327cf243a106ce0ffbeeed1719dfebdc3b829986ec98"
     },
     {
       "path": "host/loopback-service.js",
-      "sha256": "894deefa24f347d395305d2978b380d224156f89ce680e2d2e52c23e10b9828e"
+      "sha256": "3684be478d704e46adcbe418c837ed9d9497abbeff4c3480f9d3e79502c8946e"
     },
     {
       "path": "kernel/capabilities.js",
@@ -275,7 +275,7 @@
     },
     {
       "path": "overlay.js",
-      "sha256": "cd829c30d709e937c311fabfa405fee9f3a6f36fc2de2ddd46e9d2a98308f68d"
+      "sha256": "f36b4306551ec74464475dcf58d45818a17e58252eb566c42e1d331b201d522e"
     },
     {
       "path": "vault/crypto-store.js",
@@ -287,7 +287,7 @@
     },
     {
       "path": "vault/model-store.js",
-      "sha256": "b5999be4405ea1d0e01115ed569059cd3407efacd273b675859fb1070e13f987"
+      "sha256": "aa9d9b1a026026a564476ac168151880dae1677ead2954365c240ae4c64b4af5"
     },
     {
       "path": "vault/schema-validator.js",

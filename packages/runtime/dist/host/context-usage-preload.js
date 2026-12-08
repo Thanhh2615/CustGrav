@@ -156,12 +156,15 @@ window.addEventListener('DOMContentLoaded', () => {
             return;
         const { usage, target, ring } = state;
         const limit = usage?.maxTokens;
-        const hasCount = (usage?.source === 'measured' || usage?.source === 'estimated') &&
+        const validTokens = (usage?.source === 'measured' || usage?.source === 'estimated') &&
             typeof usage.currentTokens === 'number' &&
-            Number.isFinite(usage.currentTokens);
+            Number.isFinite(usage.currentTokens)
+            ? usage.currentTokens
+            : undefined;
+        const hasCount = validTokens !== undefined;
         const measured = hasCount && usage?.source === 'measured';
         const estimated = hasCount && usage?.source === 'estimated';
-        const count = hasCount ? usage.currentTokens : 0;
+        const count = validTokens ?? 0;
         let description = measured
             ? `Measured context usage: ${count.toLocaleString('en-US')} input tokens`
             : estimated
@@ -222,7 +225,7 @@ window.addEventListener('DOMContentLoaded', () => {
         state.inFlight = true;
         state.lastRequest = Date.now();
         try {
-            const usage = await electron_1.ipcRenderer.invoke('storage:get-chat-context-usage', {
+            const response = await electron_1.ipcRenderer.invoke('storage:get-chat-context-usage', {
                 conversationId: requested.conversationId,
                 ...(requested.title ? { title: requested.title } : {}),
                 modelName: requested.modelName,
@@ -241,9 +244,21 @@ window.addEventListener('DOMContentLoaded', () => {
                 render(state);
                 return;
             }
+            if (!response ||
+                typeof response !== 'object' ||
+                Array.isArray(response) ||
+                ('success' in response && response.success === false)) {
+                throw new Error('Context usage request failed.');
+            }
+            const rawSource = response.source;
+            if (rawSource !== 'measured' && rawSource !== 'estimated' && rawSource !== 'unavailable') {
+                throw new Error('Invalid context usage source.');
+            }
+            const usage = response;
             if (requested.conversationId && usage.conversationId && usage.conversationId !== requested.conversationId)
                 return;
             state.target = current;
+            let resolvedUsage = usage;
             if (typeof usage.maxTokens === 'number' && Number.isSafeInteger(usage.maxTokens) && usage.maxTokens > 0) {
                 if (usage.limitSource === 'public-catalog')
                     limits.set(requested.modelName, {
@@ -254,27 +269,36 @@ window.addEventListener('DOMContentLoaded', () => {
             }
             else {
                 const cached = limits.get(requested.modelName);
-                if (cached && Date.now() < cached.expires)
-                    Object.assign(usage, { maxTokens: cached.maxTokens, limitSource: cached.limitSource });
+                if (cached && Date.now() < cached.expires) {
+                    resolvedUsage = { ...usage, maxTokens: cached.maxTokens, limitSource: cached.limitSource };
+                }
             }
-            const hasValidCurrent = (usage.source === 'measured' || usage.source === 'estimated') &&
-                typeof usage.currentTokens === 'number' &&
-                Number.isFinite(usage.currentTokens);
-            const hasValidPrevious = (state.usage?.source === 'measured' || state.usage?.source === 'estimated') &&
-                typeof state.usage.currentTokens === 'number' &&
-                Number.isFinite(state.usage.currentTokens);
-            const sameConversation = !usage.conversationId || !state.usage?.conversationId || usage.conversationId === state.usage.conversationId;
-            if (!hasValidCurrent && hasValidPrevious && sameConversation) {
+            const hasValidCurrent = (resolvedUsage.source === 'measured' || resolvedUsage.source === 'estimated') &&
+                typeof resolvedUsage.currentTokens === 'number' &&
+                Number.isFinite(resolvedUsage.currentTokens);
+            const previousUsage = state.usage;
+            const canReusePrevious = previousUsage &&
+                (previousUsage.source === 'measured' || previousUsage.source === 'estimated') &&
+                typeof previousUsage.currentTokens === 'number' &&
+                Number.isFinite(previousUsage.currentTokens) &&
+                Boolean(resolvedUsage.conversationId &&
+                    previousUsage.conversationId &&
+                    resolvedUsage.conversationId === previousUsage.conversationId)
+                ? previousUsage
+                : undefined;
+            if (!hasValidCurrent && canReusePrevious) {
                 state.usage = {
-                    ...state.usage,
-                    ...(usage.conversationId ? { conversationId: usage.conversationId } : {}),
-                    ...(typeof usage.maxTokens === 'number' && Number.isSafeInteger(usage.maxTokens) && usage.maxTokens > 0
-                        ? { maxTokens: usage.maxTokens, limitSource: usage.limitSource }
+                    ...canReusePrevious,
+                    conversationId: resolvedUsage.conversationId,
+                    ...(typeof resolvedUsage.maxTokens === 'number' &&
+                        Number.isSafeInteger(resolvedUsage.maxTokens) &&
+                        resolvedUsage.maxTokens > 0
+                        ? { maxTokens: resolvedUsage.maxTokens, limitSource: resolvedUsage.limitSource }
                         : {}),
                 };
             }
             else {
-                state.usage = usage;
+                state.usage = resolvedUsage;
             }
             render(state);
         }
@@ -303,19 +327,19 @@ window.addEventListener('DOMContentLoaded', () => {
         if (yielded || document.hidden)
             return;
         if (!namesPending && Date.now() - namesAt > 30000) {
-            namesAt = Date.now();
             namesPending = true;
             void electron_1.ipcRenderer
                 .invoke('storage:get-custom-models')
                 .then((models) => {
-                if (stopped || yielded)
+                if (stopped || yielded || !Array.isArray(models))
                     return;
-                customNames = Array.isArray(models)
-                    ? models
-                        .flatMap((model) => [model.displayName, model.name])
-                        .filter((name) => typeof name === 'string')
-                        .map((name) => name.toLowerCase())
-                    : [];
+                namesAt = Date.now();
+                customNames = models
+                    .flatMap((model) => model && typeof model === 'object'
+                    ? [model.displayName, model.name]
+                    : [])
+                    .filter((name) => typeof name === 'string')
+                    .map((name) => name.toLowerCase());
                 schedule();
             })
                 .catch(() => { })

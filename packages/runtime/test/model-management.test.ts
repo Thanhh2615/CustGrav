@@ -2045,6 +2045,150 @@ describe('reasoning effort persistence and upstream update check', () => {
       await new Promise<void>((resolve) => lowercaseServer.close(() => resolve()));
     }
   });
+
+  it('tracks lastFailedBuildCommit on empty runtimeBase retries, exposes isUpdateInProgress, handles HTTP 429, and formats timeout seconds', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'model-management-'));
+    directories.push(directory);
+    const fakeRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'custgrav-retry-repo-'));
+    directories.push(fakeRepo);
+    const manifestPath = path.join(fakeRepo, 'packages', 'runtime', 'dist', 'manifest.json');
+    fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+    fs.writeFileSync(manifestPath, '{"version":1,"files":[]}\n');
+
+    const baseFull = '1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const buildFailFull = '2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const ciFailFull = '3333333ccccccccccccccccccccccccccccccccc';
+    const manifestFailFull = '4444444ddddddddddddddddddddddddddddddddd';
+
+    let currentHead = baseFull;
+    let currentTarget = buildFailFull;
+    let lockDiffOut = '';
+    let failBuildNext = true;
+    let failCiNext = false;
+    let removeManifestOnBuild = false;
+    let observedInProgressDuringRun = false;
+    const ranCommands: string[] = [];
+
+    let retryManager!: ReturnType<typeof createModelManager>;
+    retryManager = createModelManager(directory, codec, async () => {}, {
+      upstreamBaseCommit: '',
+      inspectAutoUpdate: () => ({
+        canAutoUpdate: true,
+        mode: 'standalone-reload',
+        repoRoot: fakeRepo,
+        currentBranch: 'main',
+        updateCommand: 'git pull --ff-only && npm run build && custgrav up',
+      }),
+      runCommand: async (file, args) => {
+        const line = `${file} ${args.join(' ')}`;
+        ranCommands.push(line);
+        if (retryManager.isUpdateInProgress()) observedInProgressDuringRun = true;
+        if (args.includes('HEAD')) return { stdout: currentHead, stderr: '' };
+        if (args.includes('origin/main')) return { stdout: currentTarget, stderr: '' };
+        if (args.includes('--ff-only')) {
+          currentHead = currentTarget;
+          return { stdout: '', stderr: '' };
+        }
+        if (args.includes('package-lock.json')) return { stdout: lockDiffOut, stderr: '' };
+        if (line.includes('ci --ignore-scripts')) {
+          if (failCiNext) {
+            failCiNext = false;
+            throw new Error('simulated npm ci failure');
+          }
+          return { stdout: '', stderr: '' };
+        }
+        if (line.includes('run build')) {
+          if (failBuildNext) {
+            failBuildNext = false;
+            throw new Error('simulated build failure');
+          }
+          if (removeManifestOnBuild) {
+            removeManifestOnBuild = false;
+            fs.rmSync(manifestPath, { force: true });
+          } else if (!fs.existsSync(manifestPath)) {
+            fs.writeFileSync(manifestPath, '{"version":1,"files":[]}\n');
+          }
+          return { stdout: '', stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+      },
+    });
+
+    expect(retryManager.isUpdateInProgress()).toBe(false);
+    // 1. npm run build fails after merge -> retry must rebuild rather than returning up-to-date
+    await expect(retryManager.applyUpstreamUpdate()).resolves.toMatchObject({
+      success: false,
+      error: 'simulated build failure',
+    });
+    expect(observedInProgressDuringRun).toBe(true);
+    expect(retryManager.isUpdateInProgress()).toBe(false);
+    ranCommands.length = 0;
+    await expect(retryManager.applyUpstreamUpdate()).resolves.toMatchObject({
+      success: true,
+      mode: 'built',
+      toCommit: '2222222',
+    });
+    expect(ranCommands.some((c) => c.includes('run build'))).toBe(true);
+    // Subsequent call after successful build returns up-to-date
+    await expect(retryManager.applyUpstreamUpdate()).resolves.toMatchObject({
+      success: true,
+      mode: 'up-to-date',
+      toCommit: '2222222',
+    });
+
+    // 2. npm ci fails after merge with empty runtimeBase -> retry must still rebuild (not up-to-date)
+    currentTarget = ciFailFull;
+    lockDiffOut = 'package-lock.json';
+    failCiNext = true;
+    await expect(retryManager.applyUpstreamUpdate()).resolves.toMatchObject({
+      success: false,
+      code: 'LOCKFILE_INSTALL_FAILED',
+    });
+    lockDiffOut = '';
+    ranCommands.length = 0;
+    await expect(retryManager.applyUpstreamUpdate()).resolves.toMatchObject({
+      success: true,
+      mode: 'built',
+      toCommit: '3333333',
+    });
+    expect(ranCommands.some((c) => c.includes('ci --ignore-scripts'))).toBe(true);
+    expect(ranCommands.some((c) => c.includes('run build'))).toBe(true);
+
+    // 3. Missing manifest.json after build -> retry must rebuild rather than returning up-to-date
+    currentTarget = manifestFailFull;
+    removeManifestOnBuild = true;
+    await expect(retryManager.applyUpstreamUpdate()).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining('manifest.json'),
+    });
+    ranCommands.length = 0;
+    await expect(retryManager.applyUpstreamUpdate()).resolves.toMatchObject({
+      success: true,
+      mode: 'built',
+      toCommit: '4444444',
+    });
+    expect(ranCommands.some((c) => c.includes('run build'))).toBe(true);
+
+    // 4. HTTP 429 rate-limit message in checkUpstreamUpdate
+    const rateLimitedUrl = await server((_req, res) => {
+      res.writeHead(429, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ message: 'API rate limit exceeded' }));
+    });
+    const rateLimitedManager = createModelManager(directory, codec, async () => {}, {
+      upstreamCommitUrl: `${rateLimitedUrl}/commits/main`,
+    });
+    await expect(rateLimitedManager.checkUpstreamUpdate()).rejects.toThrow(
+      'GitHub API rate limit reached. Try again later.',
+    );
+
+    // 5. requestJson formats actual timeoutMs in seconds
+    const hangingUrl = await server(() => {
+      /* keep connection open */
+    });
+    await expect(requestJson(`${hangingUrl}/slow`, {}, false, 'GET', undefined, 1600)).rejects.toThrow(
+      'Connection timed out after 2 seconds',
+    );
+  });
 });
 
 describe('parity fixes: store, schemaValidator, discovery, effort variants & formats', () => {
@@ -2626,5 +2770,540 @@ describe('parity fixes: store, schemaValidator, discovery, effort variants & for
       googleAccounts: [{ id: 'with-proj', enabled: true }],
     });
     expect(requestBodies[2]).toEqual({ project: 'acct-proj' });
+  });
+
+  it('preserves stored and pending google account email when incoming account omits or empties it', async () => {
+    const { directory } = setup();
+    const pendingFresh = {
+      id: 'pending-acc',
+      email: 'pending@example.com',
+      label: 'Pending',
+      accessToken: 'pending-access',
+      refreshToken: 'pending-refresh',
+      expiresAt: Date.now() + 3600000,
+    };
+    const manager = createModelManager(directory, codec, async () => {}, {
+      loginGoogleAccount: async () => pendingFresh,
+    });
+
+    const login = await manager.googleLogin({});
+    manager.saveModel({
+      ...googleEntry,
+      googleAccounts: [
+        { id: login.account.id, label: 'Pending Updated', accessToken: '********' },
+        { id: 'stored-acc', email: 'stored@example.com', label: 'Stored', accessToken: 'stored-access' },
+      ],
+    });
+    let savedAccounts = manager.store.read()[0].googleAccounts as GoogleAccount[];
+    expect(savedAccounts.find((a) => a.id === login.account.id)?.email).toBe('pending@example.com');
+    expect(savedAccounts.find((a) => a.id === 'stored-acc')?.email).toBe('stored@example.com');
+
+    // Omitting email or sending empty string on subsequent save preserves stored email
+    manager.saveModel({
+      ...googleEntry,
+      googleAccounts: [
+        { id: login.account.id, label: 'Edited Label', accessToken: '********' },
+        { id: 'stored-acc', email: '', label: 'Stored Edited', accessToken: '********' },
+      ],
+    });
+    savedAccounts = manager.store.read()[0].googleAccounts as GoogleAccount[];
+    expect(savedAccounts.find((a) => a.id === login.account.id)?.email).toBe('pending@example.com');
+    expect(savedAccounts.find((a) => a.id === 'stored-acc')?.email).toBe('stored@example.com');
+
+    // Explicit non-empty email updates as expected
+    manager.saveModel({
+      ...googleEntry,
+      googleAccounts: [
+        { id: login.account.id, email: 'override@example.com', label: 'Edited Label', accessToken: '********' },
+      ],
+    });
+    savedAccounts = manager.store.read()[0].googleAccounts as GoogleAccount[];
+    expect(savedAccounts.find((a) => a.id === login.account.id)?.email).toBe('override@example.com');
+  });
+});
+
+describe('ModelStore reconcileGatewayModels', () => {
+  const gatewayOrigin = 'http://127.0.0.1:51000';
+  const gatewayUrl = `${gatewayOrigin}/v1beta`;
+  const makeGatewayCandidate = (alias: string, overrides: Record<string, unknown> = {}) => ({
+    name: `models/gateway-${alias}`,
+    externalModelName: alias,
+    displayName: `${alias} (Gateway)`,
+    provider: 'google',
+    apiFormat: 'google',
+    gateway: true,
+    contextWindow: 128000,
+    supportsVision: false,
+    supportsThinking: true,
+    apiUrl: gatewayUrl,
+    apiKey: 'gw-token-1',
+    enabled: true,
+    ...overrides,
+  });
+
+  it('adds gateway entries once, skips disk writes on identical input, preserves local overrides, updates credentials, skips manual collisions, and prunes same-origin stale aliases', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-reconcile-'));
+    directories.push(directory);
+    const nonDeterministicCodec = {
+      encryptString: (value: string) => `enc:${Math.random().toString(36).slice(2)}:${Buffer.from(value).toString('base64')}`,
+      decryptString: (value: string) => {
+        if (!value.startsWith('enc:')) return value;
+        const payload = value.split(':')[2] ?? '';
+        return Buffer.from(payload, 'base64').toString();
+      },
+    };
+    const store = new ModelStore(path.join(directory, 'custom_models.json'), nonDeterministicCodec);
+
+    // Seed: a manual colliding entry, a manual model referencing a gateway alias in fallbackModels,
+    // and an entry from a second gateway origin that must remain untouched.
+    store.save({
+      name: 'models/gateway-collision',
+      provider: 'openai',
+      apiUrl: 'https://manual.example.test/v1',
+      externalModelName: 'manual-collision',
+      displayName: 'My Manual Model',
+      apiKey: 'manual-secret',
+      enabled: true,
+    });
+    store.save({
+      name: 'models/other-gw-model',
+      provider: 'google',
+      apiFormat: 'google',
+      gateway: true,
+      apiUrl: 'http://127.0.0.1:52000/v1beta',
+      externalModelName: 'other',
+      displayName: 'other (Gateway)',
+      apiKey: 'other-secret',
+      enabled: true,
+    });
+
+    const first = store.reconcileGatewayModels(
+      [
+        makeGatewayCandidate('smart', { displayName: 'smart (Gateway)' }),
+        makeGatewayCandidate('fast', { contextWindow: 32000 }),
+        makeGatewayCandidate('collision'),
+      ],
+      { gatewayOrigin, pruneRemoved: true },
+    );
+    expect(first).toEqual({
+      added: 2,
+      updated: 0,
+      removed: 0,
+      skippedCollisions: 1,
+      count: 2,
+      changed: true,
+    });
+
+    // Pin deterministic past mtime so identical re-sync verifies zero unnecessary disk write.
+    const modelsFile = path.join(directory, 'custom_models.json');
+    const past = new Date(Date.now() - 60_000);
+    fs.utimesSync(modelsFile, past, past);
+    const beforeMtime = fs.statSync(modelsFile).mtimeMs;
+
+    const noop = store.reconcileGatewayModels(
+      [
+        makeGatewayCandidate('smart', { displayName: 'smart (Gateway)' }),
+        makeGatewayCandidate('fast', { contextWindow: 32000 }),
+        makeGatewayCandidate('collision'),
+      ],
+      { gatewayOrigin, pruneRemoved: true },
+    );
+    expect(noop).toEqual({
+      added: 0,
+      updated: 0,
+      removed: 0,
+      skippedCollisions: 1,
+      count: 2,
+      changed: false,
+    });
+    expect(fs.statSync(modelsFile).mtimeMs).toBe(beforeMtime);
+
+    // Customize local overrides on models/gateway-smart and reference models/gateway-fast in fallbackModels
+    store.save({
+      ...store.read().find((m) => m.name === 'models/gateway-smart')!,
+      apiKey: '********',
+      displayName: 'Custom Smart Label',
+      enabled: false,
+      reasoningEffort: 'high',
+      compactionThresholdPercent: 75,
+      compactionReasoningEffort: 'low',
+      nativeRoles: ['orchestrator'],
+      fallbackModels: ['models/gateway-fast'],
+      customHeaders: { 'x-local': 'keep' },
+      maxRetries: 4,
+      timeoutMs: 45000,
+    });
+    store.save({
+      ...store.read().find((m) => m.name === 'models/gateway-collision')!,
+      apiKey: '********',
+      fallbackModels: ['models/gateway-fast', 'models/other-gw-model'],
+    });
+
+    // Update metadata + rotate token on 'smart', remove 'fast', keep 'collision' untouched
+    const synced = store.reconcileGatewayModels(
+      [
+        makeGatewayCandidate('smart', {
+          contextWindow: 256000,
+          supportsVision: true,
+          apiKey: 'gw-token-rotated',
+        }),
+        makeGatewayCandidate('collision'),
+      ],
+      { gatewayOrigin, pruneRemoved: true },
+    );
+    expect(synced).toEqual({
+      added: 0,
+      updated: 1,
+      removed: 1,
+      skippedCollisions: 1,
+      count: 1,
+      changed: true,
+    });
+
+    const smartAfter = store.read().find((m) => m.name === 'models/gateway-smart');
+    expect(smartAfter).toMatchObject({
+      displayName: 'Custom Smart Label',
+      enabled: false,
+      reasoningEffort: 'high',
+      compactionThresholdPercent: 75,
+      compactionReasoningEffort: 'low',
+      nativeRoles: ['orchestrator'],
+      fallbackModels: [],
+      maxRetries: 4,
+      timeoutMs: 45000,
+      contextWindow: 256000,
+      supportsVision: true,
+      gateway: true,
+    });
+    expect(nonDeterministicCodec.decryptString(String(smartAfter?.apiKey))).toBe('gw-token-rotated');
+    expect(
+      nonDeterministicCodec.decryptString(String((smartAfter?.customHeaders as Record<string, string>)?.['x-local'])),
+    ).toBe('keep');
+
+    // Manual collision untouched and fallbackModels scrubbed of pruned models/gateway-fast
+    const collisionAfter = store.read().find((m) => m.name === 'models/gateway-collision');
+    expect(collisionAfter?.gateway).toBeUndefined();
+    expect(collisionAfter?.displayName).toBe('My Manual Model');
+    expect(collisionAfter?.fallbackModels).toEqual(['models/other-gw-model']);
+
+    // Other origin untouched
+    expect(store.read().some((m) => m.name === 'models/other-gw-model')).toBe(true);
+
+    // Valid empty incoming list prunes remaining same-origin gateway alias, spares manual collision & other origin
+    const emptied = store.reconcileGatewayModels([], { gatewayOrigin, pruneRemoved: true });
+    expect(emptied).toEqual({
+      added: 0,
+      updated: 0,
+      removed: 1,
+      skippedCollisions: 0,
+      count: 0,
+      changed: true,
+    });
+    expect(store.read().map((m) => m.name)).toEqual(['models/gateway-collision', 'models/other-gw-model']);
+  });
+});
+
+describe('gateway auto-sync (syncGatewayModels)', () => {
+  it('supports ETag 304, concurrent dedupe, cooldown, disabled/unconfigured skips, fail-soft errors without token leak, valid [] pruning, and importGatewayModels autoSync semantics', async () => {
+    let aliases: Array<{ id: string; contextWindow?: number }> = [{ id: 'fast', contextWindow: 8192 }];
+    let mode: 'normal' | '401' | '502-html' | 'malformed-200' = 'normal';
+    let expectedToken = 'gw-secret-xyz-987';
+    let requestCount = 0;
+    const seenIfNoneMatch: Array<string | undefined> = [];
+
+    const url = await server((req, res) => {
+      requestCount += 1;
+      seenIfNoneMatch.push(
+        typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'] : undefined,
+      );
+      if (mode === '401' || req.headers.authorization !== `Bearer ${expectedToken}`) {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: `Invalid bearer ${expectedToken}` }));
+        return;
+      }
+      if (mode === '502-html') {
+        res.writeHead(502, { 'content-type': 'text/html' });
+        res.end('<html><body>Bad Gateway</body></html>');
+        return;
+      }
+      if (mode === 'malformed-200') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      const payload = JSON.stringify({
+        models: aliases.map((a) => ({
+          name: `models/${a.id}`,
+          displayName: a.id,
+          contextWindow: a.contextWindow ?? 128000,
+          supportsVision: false,
+          supportsThinking: true,
+        })),
+      });
+      const etag = `"etag-${aliases.map((a) => `${a.id}:${a.contextWindow ?? 128000}`).join('|')}"`;
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(304, { etag });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json', etag });
+      res.end(payload);
+    });
+
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-autosync-'));
+    directories.push(directory);
+    let currentTime = 1_700_000_000_000;
+    const manager = createModelManager(directory, codec, async () => {}, {
+      now: () => currentTime,
+    });
+
+    // Preserve a manual model across all sync/prune operations
+    manager.saveModel({
+      ...entry,
+      name: 'models/manual-keep',
+    });
+
+    // Unconfigured before token is saved
+    await expect(manager.syncGatewayModels()).resolves.toMatchObject({
+      success: true,
+      status: 'skipped',
+      changed: false,
+      reason: 'unconfigured',
+    });
+
+    // Save connection with explicit autoSync: true
+    manager.saveGateway({ url, token: expectedToken, dashboardUrl: url, autoSync: true });
+    expect(manager.getGateway()).toMatchObject({ url, token: '********', autoSync: true });
+
+    // 1st sync: 200 + ETag -> added: 1
+    await expect(manager.syncGatewayModels()).resolves.toEqual({
+      success: true,
+      status: 'synced',
+      added: 1,
+      updated: 0,
+      removed: 0,
+      skippedCollisions: 0,
+      count: 1,
+      changed: true,
+    });
+    expect(requestCount).toBe(1);
+    expect(seenIfNoneMatch[0]).toBeUndefined();
+
+    // Cooldown skips without HTTP request when force is omitted
+    currentTime += 5_000;
+    await expect(manager.syncGatewayModels({ minIntervalMs: 15_000 })).resolves.toMatchObject({
+      success: true,
+      status: 'skipped',
+      changed: false,
+      reason: 'cooldown',
+    });
+    expect(requestCount).toBe(1);
+
+    // Forced 2nd sync sends If-None-Match -> 304 -> not-modified
+    currentTime += 5_000;
+    await expect(manager.syncGatewayModels({ force: true })).resolves.toEqual({
+      success: true,
+      status: 'unchanged',
+      added: 0,
+      updated: 0,
+      removed: 0,
+      skippedCollisions: 0,
+      count: 1,
+      changed: false,
+      reason: 'not-modified',
+    });
+    expect(requestCount).toBe(2);
+    expect(seenIfNoneMatch[1]).toBe('"etag-fast:8192"');
+
+    // Concurrent calls deduplicate to 1 HTTP request when alias list changes
+    aliases = [
+      { id: 'fast', contextWindow: 8192 },
+      { id: 'smart', contextWindow: 64000 },
+    ];
+    currentTime += 20_000;
+    const beforeBurst = requestCount;
+    const [r1, r2] = await Promise.all([
+      manager.syncGatewayModels({ force: true }),
+      manager.syncGatewayModels({ force: true }),
+    ]);
+    expect(requestCount - beforeBurst).toBe(1);
+    expect(r1).toEqual(r2);
+    expect(r1).toMatchObject({ success: true, status: 'synced', added: 1, count: 2, changed: true });
+
+    // Fail-soft across 401 (with token redaction), 502 HTML, and malformed 200 {} — keep both gateway aliases!
+    for (const failMode of ['401', '502-html', 'malformed-200'] as const) {
+      mode = failMode;
+      currentTime += 20_000;
+      const failed = await manager.syncGatewayModels({ force: true });
+      expect(failed).toMatchObject({
+        success: true,
+        status: 'offline',
+        changed: false,
+        reason: 'error',
+      });
+      expect(failed.error).toBeTruthy();
+      expect(failed.error).not.toContain(expectedToken);
+      expect(manager.store.list().filter((m) => m.gateway === true).map((m) => m.externalModelName)).toEqual([
+        'fast',
+        'smart',
+      ]);
+    }
+    mode = 'normal';
+
+    // saveGateway token rotation clears in-memory ETag -> omits If-None-Match & updates alias apiKey
+    expectedToken = 'gw-secret-rotated-456';
+    manager.saveGateway({ url, token: expectedToken, dashboardUrl: url, autoSync: true });
+    currentTime += 20_000;
+    const reqIndexBeforeRotate = requestCount;
+    const rotated = await manager.syncGatewayModels({ force: true });
+    expect(seenIfNoneMatch[reqIndexBeforeRotate]).toBeUndefined();
+    expect(rotated).toMatchObject({
+      success: true,
+      status: 'synced',
+      added: 0,
+      updated: 2,
+      removed: 0,
+      changed: true,
+    });
+    const storedFast = manager.store.read().find((m) => m.name === 'models/gateway-fast');
+    expect(codec.decryptString(String(storedFast?.apiKey))).toBe('gw-secret-rotated-456');
+
+    // Valid empty list 200 { models: [] } prunes gateway aliases, preserves manual model
+    aliases = [];
+    currentTime += 20_000;
+    await expect(manager.syncGatewayModels()).resolves.toMatchObject({
+      success: true,
+      status: 'synced',
+      added: 0,
+      updated: 0,
+      removed: 2,
+      count: 0,
+      changed: true,
+    });
+    expect(manager.store.list().map((m) => m.name)).toEqual(['models/manual-keep']);
+
+    // Manual importGatewayModels still throws on []
+    await expect(manager.importGatewayModels()).rejects.toThrow(
+      'Gateway has no model aliases. Add them in the dashboard first.',
+    );
+
+    // Explicit autoSync: false blocks automatic sync and is preserved by manual importGatewayModels
+    aliases = [{ id: 'explicit-off', contextWindow: 16000 }];
+    manager.saveGateway({ url, token: expectedToken, dashboardUrl: url, autoSync: false });
+    await expect(manager.syncGatewayModels()).resolves.toMatchObject({
+      success: true,
+      status: 'skipped',
+      changed: false,
+      reason: 'disabled',
+    });
+    await expect(manager.importGatewayModels()).resolves.toEqual({ success: true, count: 1 });
+    expect(manager.getGateway().autoSync).toBe(false);
+
+    // Fresh setup with autoSync === undefined defaults to autoSync: true after first manual importGatewayModels
+    const fresh = setup();
+    await expect(fresh.manager.importGatewayModels({ url, token: expectedToken, dashboardUrl: url })).resolves.toEqual({
+      success: true,
+      count: 1,
+    });
+    expect(fresh.manager.getGateway().autoSync).toBe(true);
+  });
+
+  it('serializes syncGatewayModels and importGatewayModels through ModelStore.withWriteLockAsync when another async write holds the lock', async () => {
+    const url = await server((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json', etag: '"etag-lock-1"' });
+      res.end(
+        JSON.stringify({
+          models: [{ name: 'models/fast', displayName: 'fast', contextWindow: 8192 }],
+        }),
+      );
+    });
+    const { manager } = setup();
+    manager.saveGateway({ url, token: 'gw-lock-token', autoSync: true });
+
+    const lockPath = `${manager.store.filename}.lock`;
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: 'external-holder', createdAt: Date.now() }));
+    const pendingAsyncSave = manager.saveModelAsync({ ...entry, name: 'models/concurrent-async-save' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const releaseTimer = setTimeout(() => {
+      fs.rmSync(lockPath, { force: true });
+    }, 60);
+    const syncResult = await manager.syncGatewayModels({ force: true });
+    await pendingAsyncSave;
+    clearTimeout(releaseTimer);
+
+    expect(syncResult).toMatchObject({
+      success: true,
+      status: 'synced',
+      added: 1,
+      count: 1,
+      changed: true,
+    });
+    expect(manager.store.list().map((m) => m.name).sort()).toEqual([
+      'models/concurrent-async-save',
+      'models/gateway-fast',
+    ]);
+
+    // Also verify importGatewayModels awaits reconcileGatewayModelsAsync under lock contention
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: 'external-holder-2', createdAt: Date.now() }));
+    const pendingAsyncSave2 = manager.saveModelAsync({ ...entry, name: 'models/concurrent-async-save-2' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const releaseTimer2 = setTimeout(() => {
+      fs.rmSync(lockPath, { force: true });
+    }, 60);
+    const importResult = await manager.importGatewayModels({ url, token: 'gw-lock-token' });
+    await pendingAsyncSave2;
+    clearTimeout(releaseTimer2);
+
+    expect(importResult).toEqual({ success: true, count: 1 });
+    expect(manager.store.list().map((m) => m.name)).toContain('models/concurrent-async-save-2');
+  });
+
+  it('serializes bypassEtag: true behind an active in-flight sync so earlier responses cannot overwrite newer state', async () => {
+    let releaseFirstFetch!: () => void;
+    let fetchCount = 0;
+    const seenIfNoneMatch: Array<string | undefined> = [];
+    const url = await server((req, res) => {
+      fetchCount += 1;
+      const callNo = fetchCount;
+      seenIfNoneMatch.push(typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'] : undefined);
+      if (callNo === 1) {
+        new Promise<void>((resolve) => {
+          releaseFirstFetch = resolve;
+        }).then(() => {
+          res.writeHead(200, { 'content-type': 'application/json', etag: '"etag-v1"' });
+          res.end(JSON.stringify({ models: [{ name: 'models/v1-only', displayName: 'v1-only', contextWindow: 8192 }] }));
+        });
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json', etag: '"etag-v2"' });
+      res.end(JSON.stringify({ models: [{ name: 'models/v2-final', displayName: 'v2-final', contextWindow: 16384 }] }));
+    });
+
+    const { manager } = setup();
+    manager.saveGateway({ url, token: 'gw-race-token', autoSync: true });
+
+    const call1 = manager.syncGatewayModels({ force: true });
+    await vi.waitFor(() => expect(fetchCount).toBe(1));
+
+    const call2Bypass = manager.syncGatewayModels({ force: true, bypassEtag: true });
+    const call3Deduped = manager.syncGatewayModels({ force: true });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    // bypassEtag call must wait for active sync before issuing its HTTP fetch
+    expect(fetchCount).toBe(1);
+
+    releaseFirstFetch();
+    const [res1, res2, res3] = await Promise.all([call1, call2Bypass, call3Deduped]);
+
+    expect(fetchCount).toBe(2);
+    expect(seenIfNoneMatch).toEqual([undefined, undefined]);
+    expect(res1.status).toBe('synced');
+    expect(res3).toEqual(res1);
+    expect(res2.status).toBe('synced');
+    expect(manager.store.list().map((m) => m.name)).toEqual(['models/gateway-v2-final']);
   });
 });

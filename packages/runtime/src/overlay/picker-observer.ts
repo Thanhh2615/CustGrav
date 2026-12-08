@@ -1,16 +1,20 @@
 /** Settings section mount, model picker search/reasoning-effort overlay, trigger badge sync, and MutationObserver. */
 import {
-  ApplyUpdateResult,
   CustomModelEntry,
   NativeEffortStyle,
+  PendingApplyScope,
   PickerObserver,
   PreloadState,
-  RestartRuntimeResult,
+  ProviderPreset,
   UpstreamUpdateResult,
+  assertIpcArray,
+  formatErrorMessage,
   requireSuccess,
   storageAPI,
 } from './types';
 import {
+  DEFAULT_UPDATE_CMD,
+  DEFAULT_UPSTREAM_REPO,
   attachTooltip,
   button,
   createCheckIcon,
@@ -21,11 +25,13 @@ import {
   field,
   findRefreshButton,
   hasNativeAntigravityTheme,
+  hideUiTooltip,
   installStyles,
   isOwnedByMenu,
   isSettingsContent,
   mountCustomRowIcon,
   nativeSwitchRow,
+  openConfirmModal,
   readPickerModelCache,
   readTextExcluding,
   readUiPrefs,
@@ -45,14 +51,57 @@ import {
   writeUiPrefs,
 } from './theme-and-dom';
 
+type UpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'applying'
+  | 'staged'
+  | 'restarting'
+  | 'built'
+  | 'up-to-date'
+  | 'error';
+
+interface SharedUpdateState {
+  phase: UpdatePhase;
+  result?: UpstreamUpdateResult;
+  appliedCommit?: string;
+  statusMessage?: string;
+  manualCommand?: string;
+  manualReason?: string;
+  checkSeq: number;
+  inFlightCheck?: Promise<void>;
+  inFlightApply?: Promise<void>;
+}
+
+const APPLY_SCOPE_RANK: Record<PendingApplyScope, number> = {
+  'next-request': 1,
+  'new-session': 2,
+  'restart-required': 3,
+};
+
+const APPLY_NOTICE_TITLE: Record<PendingApplyScope, string> = {
+  'restart-required': 'Restart recommended',
+  'new-session': 'New session recommended',
+  'next-request': 'Changes saved',
+};
+
 export function createPickerObserver(state: PreloadState): PickerObserver {
-  let fleetTimer: ReturnType<typeof setInterval> | undefined;
   let autoUpdateTimer: ReturnType<typeof setTimeout> | undefined;
-  let copyFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
   let dismissedUpdateCommit: string | undefined;
+  let toastPreviousFocus: HTMLElement | null = null;
+  let restartPhase: 'idle' | 'restarting' | 'relaunching' = 'idle';
+  let activeCheckManual = false;
+  let manualSlotsExpanded = false;
+  let teardownInjectionObserver: (() => void) | undefined;
+  const activeCopyTimers = new Set<ReturnType<typeof setTimeout>>();
+  const buttonCopyTimer = new WeakMap<HTMLButtonElement, ReturnType<typeof setTimeout>>();
+  const updateState: SharedUpdateState = {
+    phase: 'idle',
+    checkSeq: 0,
+  };
   const AUTO_UPDATE_DELAY_MS = 2500;
   const AUTO_UPDATE_TTL_MS = 6 * 60 * 60 * 1000;
-  const DEFAULT_UPDATE_CMD = 'git pull --ff-only && npm run build && custgrav up';
+  const DEFAULT_UPSTREAM_REPO_URL = `https://github.com/${DEFAULT_UPSTREAM_REPO}`;
 
   function findSettingsRoot(): HTMLElement | null {
     // Desktop settings are a modal over /c/...; older layouts use a settings route.
@@ -79,8 +128,8 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     if (heading) {
       const section = heading.closest('section');
       if (section && root.contains(section)) return section;
-      const panel = heading.closest('[role="tabpanel"]');
-      if (panel && root.contains(panel)) return panel as HTMLElement;
+      const panel = heading.closest<HTMLElement>('[role="tabpanel"]');
+      if (panel && root.contains(panel)) return panel;
       let content: HTMLElement = heading;
       while (content.parentElement && content.parentElement !== root) {
         if (content.parentElement.classList.contains('overflow-y-auto')) return content;
@@ -115,25 +164,48 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
         /* fall through to execCommand fallback */
       }
     }
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const area = element('textarea', 'agy-clipboard-proxy');
+    area.value = text;
+    area.setAttribute('readonly', 'true');
+    area.setAttribute('aria-hidden', 'true');
+    area.tabIndex = -1;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.append(area);
+    let copied = false;
     try {
-      const area = element('textarea');
-      area.value = text;
-      area.setAttribute('readonly', 'true');
-      area.style.position = 'fixed';
-      area.style.opacity = '0';
-      document.body.append(area);
       area.select();
-      const copied = typeof document.execCommand === 'function' ? Boolean(document.execCommand('copy')) : false;
-      area.remove();
-      return copied;
+      copied = typeof document.execCommand === 'function' ? Boolean(document.execCommand('copy')) : false;
     } catch {
-      return false;
+      copied = false;
+    } finally {
+      area.remove();
+      if (previousFocus?.isConnected) {
+        previousFocus.focus({ preventScroll: true });
+      }
     }
+    return copied;
+  }
+  function shortCommit(sha: string | undefined): string {
+    return (sha || '').trim().slice(0, 7).toLowerCase();
+  }
+  function isBusyUpdatePhase(phase = updateState.phase): boolean {
+    return phase === 'applying' || phase === 'staged' || phase === 'restarting';
+  }
+  function isApplyActionLocked(phase = updateState.phase): boolean {
+    return isBusyUpdatePhase(phase) || phase === 'built';
+  }
+  function clearCachedUpdateCheckPrefs(): void {
+    const prefs = readUiPrefs();
+    delete prefs.lastUpdateResult;
+    delete prefs.lastUpdateCheckAt;
+    writeUiPrefs(prefs);
   }
   function formatUpdateDiffChip(result: UpstreamUpdateResult): string {
     const ver = result.currentVersion ? `v${result.currentVersion}` : '';
-    const current = result.currentCommit || '';
-    const latest = result.latestCommit || current;
+    const current = shortCommit(result.currentCommit) || result.currentCommit || '';
+    const latest = shortCommit(result.latestCommit) || result.latestCommit || current;
     if (result.upToDate) {
       return [ver, latest].filter(Boolean).join(' · ') || 'current';
     }
@@ -142,34 +214,125 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
   }
   function isCommitSkipped(result: UpstreamUpdateResult): boolean {
     if (result.upToDate) return false;
-    const skipped = readUiPrefs().skippedCommit?.toLowerCase();
-    const latest = typeof result.latestCommit === 'string' ? result.latestCommit.toLowerCase() : '';
+    const skipped = shortCommit(readUiPrefs().skippedCommit);
+    const latest = shortCommit(result.latestCommit);
     return Boolean(skipped && latest && latest.startsWith(skipped));
   }
   function dismissUpdateToast(commit?: string): void {
-    if (commit) dismissedUpdateCommit = commit.toLowerCase();
-    document.getElementById('agy-update-toast')?.remove();
+    const normalized = shortCommit(commit);
+    if (normalized) dismissedUpdateCommit = normalized;
+    hideUiTooltip();
+    const toast = document.getElementById('agy-update-toast');
+    if (!toast) return;
+    const hadFocus = Boolean(document.activeElement && toast.contains(document.activeElement));
+    toast.remove();
+    if (hadFocus) {
+      const target =
+        (toastPreviousFocus?.isConnected ? toastPreviousFocus : null) ||
+        document.getElementById('agy-check-update') ||
+        document.getElementById('agy-restart-runtime');
+      toastPreviousFocus = null;
+      if (target instanceof HTMLElement && target.isConnected) {
+        target.focus({ preventScroll: true });
+      }
+    } else {
+      toastPreviousFocus = null;
+    }
   }
-  function skipUpdateVersion(result: UpstreamUpdateResult, inlineBanner?: HTMLElement): void {
-    const sha = (result.latestCommit || '').trim().slice(0, 7).toLowerCase();
+  function setButtonLockState(
+    btn: HTMLButtonElement,
+    options: { text: string; locked: boolean; busy: boolean },
+  ): void {
+    btn.textContent = options.text;
+    btn.disabled = options.locked;
+    if (options.locked) btn.dataset.agyLocked = 'true';
+    else delete btn.dataset.agyLocked;
+    if (options.busy) {
+      btn.dataset.agyBusy = 'true';
+      btn.setAttribute('aria-busy', 'true');
+    } else {
+      delete btn.dataset.agyBusy;
+      btn.removeAttribute('aria-busy');
+    }
+  }
+  function syncRestartButton(): void {
+    const restartBtn = document.getElementById('agy-restart-runtime');
+    if (!(restartBtn instanceof HTMLButtonElement)) return;
+    if (restartPhase !== 'idle') {
+      setButtonLockState(restartBtn, { text: 'Restarting…', locked: true, busy: true });
+    } else {
+      setButtonLockState(restartBtn, { text: 'Restart', locked: false, busy: false });
+    }
+  }
+  function syncUpdateControls(): void {
+    const checkBtn = document.getElementById('agy-check-update');
+    if (checkBtn instanceof HTMLButtonElement) {
+      if (updateState.phase === 'checking') {
+        setButtonLockState(checkBtn, { text: 'Checking…', locked: true, busy: true });
+      } else if (isBusyUpdatePhase()) {
+        setButtonLockState(checkBtn, { text: 'Check update', locked: true, busy: false });
+      } else {
+        setButtonLockState(checkBtn, { text: 'Check update', locked: false, busy: false });
+      }
+    }
+    const applyButtons = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        '#agy-update-status [data-agy-update-action="apply"], #agy-update-toast [data-agy-update-action="apply"]',
+      ),
+    );
+    for (const btn of applyButtons) {
+      if (updateState.phase === 'applying') {
+        setButtonLockState(btn, { text: 'Updating…', locked: true, busy: true });
+      } else if (updateState.phase === 'staged' || updateState.phase === 'restarting') {
+        setButtonLockState(btn, { text: 'Restarting…', locked: true, busy: true });
+      } else if (updateState.phase === 'built') {
+        setButtonLockState(btn, { text: 'Built', locked: true, busy: false });
+      } else {
+        setButtonLockState(btn, { text: 'Update now', locked: false, busy: false });
+      }
+    }
+    const skipButtons = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        '#agy-update-status [data-agy-update-action="skip"], #agy-update-toast [data-agy-update-action="skip"]',
+      ),
+    );
+    const lockSkip = isApplyActionLocked();
+    for (const btn of skipButtons) {
+      if (lockSkip) {
+        btn.disabled = true;
+        btn.dataset.agyLocked = 'true';
+      } else {
+        delete btn.dataset.agyLocked;
+        btn.disabled = false;
+      }
+    }
+    syncRestartButton();
+  }
+  function skipUpdateVersion(result: UpstreamUpdateResult): void {
+    const sha = shortCommit(result.latestCommit);
     if (!sha) return;
+    manualSlotsExpanded = false;
     writeUiPrefs({ ...readUiPrefs(), skippedCommit: sha });
     dismissUpdateToast(sha);
-    if (inlineBanner?.isConnected) renderUpdateBanner(inlineBanner, result);
+    const liveBanner = document.getElementById('agy-update-status');
+    if (liveBanner?.isConnected) renderUpdateBanner(liveBanner, result);
   }
-  function unskipUpdateVersion(result: UpstreamUpdateResult, inlineBanner?: HTMLElement): void {
+  function unskipUpdateVersion(result: UpstreamUpdateResult): void {
+    manualSlotsExpanded = false;
     const prefs = readUiPrefs();
     delete prefs.skippedCommit;
     writeUiPrefs(prefs);
     dismissedUpdateCommit = undefined;
-    if (inlineBanner?.isConnected) renderUpdateBanner(inlineBanner, result);
+    const liveBanner = document.getElementById('agy-update-status');
+    if (liveBanner?.isConnected) renderUpdateBanner(liveBanner, result);
   }
-  function buildManualCommandRow(command: string, reason: string | undefined, statusTarget?: HTMLElement): HTMLElement {
+  function buildManualCommandRow(
+    command: string,
+    reason: string | undefined,
+    getStatusTarget?: () => HTMLElement | undefined,
+  ): HTMLElement {
     const safeCommand = sanitizeUpdateCommand(command);
-    const wrap = element('div');
-    wrap.style.display = 'flex';
-    wrap.style.flexDirection = 'column';
-    wrap.style.gap = '4px';
+    const wrap = element('div', 'agy-update-manual');
     if (reason) wrap.append(element('div', 'agy-muted', reason));
     const cmdBar = element('div', 'agy-update-cmd');
     cmdBar.append(element('code', '', safeCommand));
@@ -177,6 +340,7 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     const copyBtn = button(
       baseCopyLabel,
       async () => {
+        const statusTarget = getStatusTarget?.();
         const copied = await copyTextToClipboard(safeCommand);
         if (!copied) {
           if (statusTarget)
@@ -185,11 +349,18 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
         }
         copyBtn.textContent = 'Copied';
         if (statusTarget) setStatus(statusTarget, 'Update command copied to clipboard.');
-        if (copyFeedbackTimer !== undefined) clearTimeout(copyFeedbackTimer);
-        copyFeedbackTimer = setTimeout(() => {
-          copyFeedbackTimer = undefined;
+        const prevTimer = buttonCopyTimer.get(copyBtn);
+        if (prevTimer !== undefined) {
+          clearTimeout(prevTimer);
+          activeCopyTimers.delete(prevTimer);
+        }
+        const timer = setTimeout(() => {
+          activeCopyTimers.delete(timer);
+          if (buttonCopyTimer.get(copyBtn) === timer) buttonCopyTimer.delete(copyBtn);
           if (copyBtn.isConnected) copyBtn.textContent = baseCopyLabel;
         }, 1500);
+        buttonCopyTimer.set(copyBtn, timer);
+        activeCopyTimers.add(timer);
       },
       undefined,
       false,
@@ -200,60 +371,279 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     wrap.append(cmdBar);
     return wrap;
   }
-  async function runApplyUpdateAction(
-    triggerBtn: HTMLButtonElement,
+  function syncManualFallbackSlots(mode: 'toggle' | 'show' | 'hide', command?: string, reason?: string): void {
+    const slots = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '#agy-update-status [data-agy-manual-slot="true"], #agy-update-toast [data-agy-manual-slot="true"]',
+      ),
+    );
+    const currentlyOpen = slots.some((slot) => !slot.hidden && slot.childElementCount > 0);
+    const nextVisible = mode === 'toggle' ? !currentlyOpen : mode === 'show';
+    manualSlotsExpanded = nextVisible;
+    for (const slot of slots) {
+      if (!nextVisible) {
+        slot.hidden = true;
+        continue;
+      }
+      const toastHost = slot.closest<HTMLElement>('#agy-update-toast');
+      const getStatusTarget = () =>
+        document.getElementById('agy-main-status') ||
+        toastHost?.querySelector<HTMLElement>('.agy-toast-status') ||
+        undefined;
+      slot.replaceChildren(buildManualCommandRow(command || DEFAULT_UPDATE_CMD, reason, getStatusTarget));
+      slot.hidden = false;
+    }
+  }
+  function updateToastTerminalState(
+    mode: 'up-to-date' | 'desktop-staged' | 'standalone-restart' | 'built',
     result: UpstreamUpdateResult,
-    inlineBanner?: HTMLElement,
-    onManualFallback?: (command: string, reason?: string) => void,
-  ): Promise<void> {
-    const mainStatus = document.getElementById('agy-main-status') || undefined;
+    message: string,
+    manualCommand?: string,
+  ): void {
+    const toast = document.getElementById('agy-update-toast');
+    if (!toast) return;
+    const shaEl = toast.querySelector<HTMLElement>('.agy-update-sha');
+    if (shaEl) shaEl.textContent = formatUpdateDiffChip(result);
+    const msgEl = toast.querySelector<HTMLElement>('.agy-toast-msg');
+    if (msgEl) msgEl.textContent = message;
+    const body = toast.querySelector<HTMLElement>('.agy-toast-body');
+    const manualSlot = toast.querySelector<HTMLElement>('[data-agy-manual-slot="true"]');
+    const toastStatus = toast.querySelector<HTMLElement>('.agy-toast-status');
+    const foot = toast.querySelector<HTMLElement>('.agy-toast-foot');
+    if (toastStatus) setStatus(toastStatus, '');
+    body?.querySelector<HTMLElement>('[data-agy-restart-note="true"]')?.remove();
+
+    const getToastStatus = () =>
+      document.getElementById('agy-main-status') ||
+      toast.querySelector<HTMLElement>('.agy-toast-status') ||
+      undefined;
+
+    if (mode === 'standalone-restart' && body) {
+      const note = element(
+        'div',
+        'agy-muted',
+        'Reload this page after the proxy restarts, or run `custgrav proxy start --open` if the session expires.',
+      );
+      note.dataset.agyRestartNote = 'true';
+      if (manualSlot) manualSlot.before(note);
+      else body.append(note);
+    }
+
+    if (manualSlot) {
+      if (mode === 'built') {
+        manualSlot.replaceChildren(
+          buildManualCommandRow(manualCommand || result.updateCommand || DEFAULT_UPDATE_CMD, undefined, getToastStatus),
+        );
+        manualSlot.hidden = false;
+      } else {
+        manualSlot.replaceChildren();
+        manualSlot.hidden = true;
+      }
+    }
+
+    if (!foot) return;
+    const dismissCommit = updateState.appliedCommit || result.latestCommit;
+    if (mode === 'up-to-date') {
+      const closeBtn = button(
+        'Close',
+        () => dismissUpdateToast(dismissCommit),
+        undefined,
+        false,
+        'xs',
+        { bypassBusyGuard: true },
+      );
+      foot.replaceChildren(element('span'), closeBtn);
+      return;
+    }
+
+    const leftSlot =
+      mode === 'built'
+        ? (() => {
+            const closeLink = button(
+              'Close',
+              () => dismissUpdateToast(dismissCommit),
+              undefined,
+              false,
+              'xs',
+              { bypassBusyGuard: true },
+            );
+            closeLink.classList.add('agy-btn-link');
+            return closeLink;
+          })()
+        : element('span');
+
+    const statusBtn = button(
+      mode === 'built' ? 'Built' : 'Restarting…',
+      () => {},
+      undefined,
+      false,
+      'xs',
+      { keepDisabled: () => isApplyActionLocked() },
+    );
+    statusBtn.classList.add('agy-btn-contrast');
+    statusBtn.dataset.agyUpdateAction = 'apply';
+    foot.replaceChildren(leftSlot, statusBtn);
+    syncUpdateControls();
+  }
+  async function runApplyUpdateAction(result: UpstreamUpdateResult): Promise<void> {
+    if (isBusyUpdatePhase()) return;
+    if (updateState.inFlightApply) return updateState.inFlightApply;
+
     const fallbackCmd = result.updateCommand || DEFAULT_UPDATE_CMD;
     if (result.canAutoUpdate === false) {
-      if (onManualFallback) {
-        onManualFallback(fallbackCmd, result.autoUpdateReason);
-      } else if (mainStatus) {
-        setStatus(mainStatus, result.autoUpdateReason || `Run: ${fallbackCmd}`);
+      updateState.manualCommand = fallbackCmd;
+      updateState.manualReason = result.autoUpdateReason;
+      syncManualFallbackSlots('toggle', fallbackCmd, result.autoUpdateReason);
+      const mainStatus = document.getElementById('agy-main-status');
+      if (mainStatus && !manualSlotsExpanded && result.autoUpdateReason) {
+        setStatus(mainStatus, result.autoUpdateReason);
       }
       return;
     }
-    const origLabel = triggerBtn.textContent || 'Update now';
-    triggerBtn.textContent = 'Updating…';
-    try {
-      const outcome = (await storageAPI.applyUpstreamUpdate()) as ApplyUpdateResult;
-      if (!outcome?.success) {
-        const msg = outcome?.error || 'Could not apply update automatically.';
-        const cmd = outcome?.updateCommand || fallbackCmd;
-        if (onManualFallback) onManualFallback(cmd, msg);
-        if (mainStatus) setStatus(mainStatus, msg, true);
-        return;
+
+    updateState.phase = 'applying';
+    updateState.checkSeq++;
+    updateState.result = result;
+    updateState.statusMessage = undefined;
+    updateState.manualCommand = undefined;
+    updateState.manualReason = undefined;
+    manualSlotsExpanded = false;
+    syncManualFallbackSlots('hide');
+    syncUpdateControls();
+
+    const task = (async () => {
+      try {
+        const outcome = await storageAPI.applyUpstreamUpdate();
+        if (!outcome?.success) {
+          const msg = outcome?.error || 'Could not apply update automatically.';
+          const cmd = outcome?.updateCommand || fallbackCmd;
+          updateState.phase = 'error';
+          updateState.statusMessage = msg;
+          updateState.manualCommand = cmd;
+          updateState.manualReason = msg;
+          syncUpdateControls();
+          syncManualFallbackSlots('show', cmd, msg);
+          const statusTarget =
+            document.getElementById('agy-main-status') ||
+            document.querySelector<HTMLElement>('#agy-update-toast .agy-toast-status');
+          if (statusTarget) setStatus(statusTarget, msg, true);
+          return;
+        }
+
+        const toSha = shortCommit(outcome.toCommit || result.latestCommit);
+        const latestSha = shortCommit(result.latestCommit);
+        dismissedUpdateCommit = toSha || latestSha || undefined;
+        updateState.appliedCommit = toSha || latestSha || undefined;
+        hideUiTooltip();
+
+        const mainStatus = document.getElementById('agy-main-status');
+        const liveBanner = document.getElementById('agy-update-status');
+        const mainStatusConnected = Boolean(mainStatus?.isConnected);
+
+        if (outcome.mode === 'up-to-date') {
+          const currentResult: UpstreamUpdateResult = {
+            ...result,
+            upToDate: true,
+            currentCommit: outcome.toCommit || result.latestCommit,
+            latestCommit: outcome.toCommit || result.latestCommit,
+          };
+          const msg = outcome.message || 'CustGrav is already up to date.';
+          updateState.phase = 'up-to-date';
+          updateState.result = currentResult;
+          updateState.statusMessage = msg;
+          writeUiPrefs({ ...readUiPrefs(), lastUpdateCheckAt: Date.now(), lastUpdateResult: currentResult });
+          if (liveBanner?.isConnected) renderUpdateBanner(liveBanner, currentResult);
+          if (mainStatusConnected && mainStatus) {
+            dismissUpdateToast(dismissedUpdateCommit);
+            setStatus(mainStatus, msg);
+          } else {
+            updateToastTerminalState('up-to-date', currentResult, msg);
+          }
+          return;
+        }
+
+        clearCachedUpdateCheckPrefs();
+
+        if (outcome.mode === 'desktop-staged') {
+          const msg = outcome.message || 'Update built and staged. Closing Antigravity to patch and relaunch…';
+          updateState.phase = 'staged';
+          updateState.statusMessage = msg;
+          if (liveBanner?.isConnected) renderUpdateBanner(liveBanner, result);
+          if (mainStatusConnected && mainStatus) {
+            dismissUpdateToast(dismissedUpdateCommit);
+            setStatus(mainStatus, msg);
+          } else {
+            updateToastTerminalState('desktop-staged', result, msg);
+          }
+          return;
+        }
+
+        if (outcome.mode === 'standalone-restart') {
+          const msg = outcome.message || 'Update built. Restarting standalone proxy…';
+          updateState.phase = 'restarting';
+          updateState.statusMessage = msg;
+          if (liveBanner?.isConnected) renderUpdateBanner(liveBanner, result);
+          if (mainStatusConnected && mainStatus) {
+            dismissUpdateToast(dismissedUpdateCommit);
+            setStatus(mainStatus, msg);
+          } else {
+            updateToastTerminalState('standalone-restart', result, msg);
+          }
+          return;
+        }
+
+        const cmd = outcome.updateCommand || fallbackCmd;
+        const msg = outcome.message || 'Update built. Restart CustGrav manually to apply changes.';
+        updateState.phase = 'built';
+        updateState.statusMessage = msg;
+        updateState.manualCommand = cmd;
+        if (liveBanner?.isConnected) renderUpdateBanner(liveBanner, result);
+        if (mainStatusConnected && mainStatus) {
+          dismissUpdateToast(dismissedUpdateCommit);
+          setStatus(mainStatus, msg);
+        } else {
+          updateToastTerminalState('built', result, msg, cmd);
+        }
+      } catch (error) {
+        const msg = formatErrorMessage(error, 'Update failed.');
+        updateState.phase = 'error';
+        updateState.statusMessage = msg;
+        updateState.manualCommand = fallbackCmd;
+        updateState.manualReason = msg;
+        syncUpdateControls();
+        syncManualFallbackSlots('show', fallbackCmd, msg);
+        const statusTarget =
+          document.getElementById('agy-main-status') ||
+          document.querySelector<HTMLElement>('#agy-update-toast .agy-toast-status');
+        if (statusTarget) setStatus(statusTarget, msg, true);
+      } finally {
+        if (updateState.inFlightApply === task) {
+          updateState.inFlightApply = undefined;
+        }
+        syncUpdateControls();
       }
-      dismissUpdateToast();
-      if (outcome.mode === 'up-to-date') {
-        const currentResult: UpstreamUpdateResult = {
-          ...result,
-          upToDate: true,
-          currentCommit: outcome.toCommit || result.latestCommit,
-          latestCommit: outcome.toCommit || result.latestCommit,
-        };
-        writeUiPrefs({ ...readUiPrefs(), lastUpdateResult: currentResult });
-        if (inlineBanner?.isConnected) renderUpdateBanner(inlineBanner, currentResult);
-      }
-      if (mainStatus) setStatus(mainStatus, outcome.message || 'Update applied.');
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Update failed.';
-      if (onManualFallback) onManualFallback(fallbackCmd, msg);
-      if (mainStatus) setStatus(mainStatus, msg, true);
-    } finally {
-      if (triggerBtn.isConnected) triggerBtn.textContent = origLabel;
-    }
+    })();
+
+    updateState.inFlightApply = task;
+    return task;
   }
-  function renderUpdateToast(result: UpstreamUpdateResult, inlineBanner?: HTMLElement): void {
+  function renderUpdateToast(result: UpstreamUpdateResult): void {
+    if (isBusyUpdatePhase() || updateState.phase === 'built') return;
     if (result.upToDate || isCommitSkipped(result)) {
       dismissUpdateToast();
       return;
     }
-    const latestLower = typeof result.latestCommit === 'string' ? result.latestCommit.toLowerCase() : '';
+    const latestLower = shortCommit(result.latestCommit);
     if (latestLower && dismissedUpdateCommit === latestLower) return;
+    const currentFocus = document.activeElement;
+    if (
+      !document.getElementById('agy-update-toast') &&
+      currentFocus instanceof HTMLElement &&
+      currentFocus !== document.body &&
+      !currentFocus.closest('#agy-update-toast')
+    ) {
+      toastPreviousFocus = currentFocus;
+    }
     document.getElementById('agy-update-toast')?.remove();
     installStyles();
     const toast = element('aside');
@@ -262,22 +652,30 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     toast.setAttribute('aria-live', 'polite');
     toast.setAttribute('aria-label', 'CustGrav update available');
     toast.dataset.entering = 'true';
+    toast.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      if (document.querySelector('#agy-modal-overlay, .agy-modal-overlay')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      dismissUpdateToast(updateState.appliedCommit || updateState.result?.latestCommit || result.latestCommit);
+    });
 
     const head = element('div', 'agy-toast-head');
     const title = element('div', 'agy-toast-title');
-    const dot = element('span', 'agy-update-dot');
+    const dot = element('span', 'agy-update-dot agy-toast-dot');
     dot.setAttribute('aria-hidden', 'true');
-    dot.style.background = 'var(--primary,#2f71e3)';
     title.append(
       dot,
       element('span', '', 'CustGrav update'),
       element('span', 'agy-update-sha', formatUpdateDiffChip(result)),
     );
-    const closeBtn = element('button', 'agy-toast-close') as HTMLButtonElement;
+    const closeBtn = element('button', 'agy-toast-close');
     closeBtn.type = 'button';
     closeBtn.textContent = '×';
     closeBtn.setAttribute('aria-label', 'Dismiss update notice');
-    closeBtn.addEventListener('click', () => dismissUpdateToast(result.latestCommit));
+    closeBtn.addEventListener('click', () =>
+      dismissUpdateToast(updateState.appliedCommit || updateState.result?.latestCommit || result.latestCommit),
+    );
     head.append(title, closeBtn);
 
     const body = element('div', 'agy-toast-body');
@@ -288,52 +686,69 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
         ? `+${result.aheadBy} commit${result.aheadBy === 1 ? '' : 's'}`
         : '',
       dateLabel,
-      `${result.repo || 'Thanhh2615/CustGrav'}@${result.branch || 'main'}`,
+      `${result.repo || DEFAULT_UPSTREAM_REPO}@${result.branch || 'main'}`,
     ].filter(Boolean);
     body.append(msg);
     if (metaItems.length) body.append(element('div', 'agy-muted', metaItems.join(' · ')));
     const manualSlot = element('div');
+    manualSlot.dataset.agyManualSlot = 'true';
     manualSlot.hidden = true;
-    body.append(manualSlot);
+    const toastStatus = statusNode();
+    toastStatus.classList.add('agy-toast-status');
+    body.append(manualSlot, toastStatus);
 
     const foot = element('div', 'agy-toast-foot');
-    const skipBtn = button('Skip version', () => skipUpdateVersion(result, inlineBanner), undefined, false, 'xs');
-    skipBtn.classList.add('agy-btn-link');
+    let skipBtn: HTMLButtonElement | undefined;
+    if (latestLower) {
+      skipBtn = button('Skip version', () => skipUpdateVersion(result), undefined, false, 'xs', {
+        keepDisabled: () => isApplyActionLocked(),
+      });
+      skipBtn.classList.add('agy-btn-link');
+      skipBtn.dataset.agyUpdateAction = 'skip';
+    }
 
     const rightGroup = element('div', 'agy-update-foot-group');
-    const notesUrl =
-      result.compareUrl || result.commitUrl || result.repoUrl || 'https://github.com/Thanhh2615/CustGrav';
+    const notesUrl = result.compareUrl || result.commitUrl || result.repoUrl || DEFAULT_UPSTREAM_REPO_URL;
     const notesBtn = button(
       'Release notes',
       async () => {
-        requireSuccess(await storageAPI.openUpstreamUrl(notesUrl));
+        try {
+          requireSuccess(await storageAPI.openUpstreamUrl(notesUrl));
+        } catch (error) {
+          const statusTarget =
+            document.getElementById('agy-main-status') ||
+            toast.querySelector<HTMLElement>('.agy-toast-status') ||
+            toastStatus;
+          setStatus(statusTarget, formatErrorMessage(error, 'Could not open release notes.'), true);
+        }
       },
-      undefined,
+      toastStatus,
       false,
       'xs',
     );
     const updateNowBtn = button(
       'Update now',
-      async () => {
-        await runApplyUpdateAction(updateNowBtn, result, inlineBanner, (cmd, reason) => {
-          manualSlot.replaceChildren(buildManualCommandRow(cmd, reason));
-          manualSlot.hidden = false;
-        });
-      },
-      undefined,
+      () => runApplyUpdateAction(result),
+      toastStatus,
       false,
       'xs',
+      { keepDisabled: () => isApplyActionLocked() },
     );
     updateNowBtn.classList.add('agy-btn-contrast');
+    updateNowBtn.dataset.agyUpdateAction = 'apply';
     if (result.canAutoUpdate === false && result.autoUpdateReason) {
-      attachTooltip(updateNowBtn, `${result.autoUpdateReason} Click to copy manual command`);
+      attachTooltip(updateNowBtn, `${result.autoUpdateReason} Click for the manual command`);
     } else {
       attachTooltip(updateNowBtn, 'Pull fast-forward, rebuild, and apply the latest CustGrav commit');
     }
     rightGroup.append(notesBtn, updateNowBtn);
-    foot.append(skipBtn, rightGroup);
+    foot.append(skipBtn || element('span'), rightGroup);
     toast.append(head, body, foot);
     document.body.append(toast);
+    if (manualSlotsExpanded && updateState.manualCommand) {
+      syncManualFallbackSlots('show', updateState.manualCommand, updateState.manualReason);
+    }
+    syncUpdateControls();
     if (typeof window.requestAnimationFrame === 'function') {
       window.requestAnimationFrame(() => {
         if (toast.isConnected) delete toast.dataset.entering;
@@ -359,23 +774,38 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
       }
     }
     banner.replaceChildren();
-    const skipped = isCommitSkipped(result);
-    banner.dataset.state = result.upToDate ? 'current' : skipped ? 'skipped' : 'available';
+    const terminalPhase =
+      updateState.phase === 'staged' || updateState.phase === 'restarting' || updateState.phase === 'built'
+        ? updateState.phase
+        : null;
+    const skipped = !terminalPhase && isCommitSkipped(result);
+    banner.dataset.state = terminalPhase || (result.upToDate ? 'current' : skipped ? 'skipped' : 'available');
     const body = element('div', 'agy-update-body');
     const head = element('div', 'agy-update-head');
     const summary = element('div', 'agy-update-summary');
     const dot = element('span', 'agy-update-dot');
     dot.setAttribute('aria-hidden', 'true');
-    const statusLabel = result.upToDate ? 'Up to date' : skipped ? 'Update skipped' : 'Update available';
+    const statusLabel =
+      terminalPhase === 'staged'
+        ? 'Update staged'
+        : terminalPhase === 'restarting'
+          ? 'Restarting…'
+          : terminalPhase === 'built'
+            ? 'Update built'
+            : result.upToDate
+              ? 'Up to date'
+              : skipped
+                ? 'Update skipped'
+                : 'Update available';
     summary.append(
       dot,
       element('span', 'agy-update-label', statusLabel),
       element('span', 'agy-update-sha', formatUpdateDiffChip(result)),
     );
-    const repoRef = `${result.repo || 'Thanhh2615/CustGrav'}@${result.branch || 'main'}`;
+    const repoRef = `${result.repo || DEFAULT_UPSTREAM_REPO}@${result.branch || 'main'}`;
     const dateLabel = formatUpdateDate(result.latestDate);
     const rightMeta = [
-      !result.upToDate && typeof result.aheadBy === 'number' && result.aheadBy > 0
+      !terminalPhase && !result.upToDate && typeof result.aheadBy === 'number' && result.aheadBy > 0
         ? `+${result.aheadBy} commit${result.aheadBy === 1 ? '' : 's'}`
         : '',
       dateLabel,
@@ -386,10 +816,64 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     head.append(summary, element('span', 'agy-muted', rightMeta));
     body.append(head);
 
+    if (terminalPhase) {
+      const terminalMsg =
+        updateState.statusMessage ||
+        (terminalPhase === 'staged'
+          ? 'Update built and staged. Closing Antigravity to patch and relaunch…'
+          : terminalPhase === 'restarting'
+            ? 'Update built. Restarting standalone proxy…'
+            : 'Update built. Restart CustGrav manually to finish.');
+      body.append(element('p', 'agy-update-msg', terminalMsg));
+      if (terminalPhase === 'restarting') {
+        body.append(
+          element(
+            'div',
+            'agy-muted',
+            'Reload this page after the proxy restarts, or run `custgrav proxy start --open` if the session expires.',
+          ),
+        );
+      }
+      if (terminalPhase === 'built') {
+        const manualSlot = element('div');
+        manualSlot.dataset.agyManualSlot = 'true';
+        manualSlot.append(
+          buildManualCommandRow(
+            updateState.manualCommand || result.updateCommand || DEFAULT_UPDATE_CMD,
+            undefined,
+            () => document.getElementById('agy-main-status') || undefined,
+          ),
+        );
+        body.append(manualSlot);
+      }
+      const foot = element('div', 'agy-update-foot');
+      const leftHint =
+        terminalPhase === 'staged'
+          ? 'Antigravity will relaunch automatically.'
+          : terminalPhase === 'restarting'
+            ? 'Proxy restart in progress.'
+            : 'Restart required to load the new build.';
+      const stateBtn = button(
+        terminalPhase === 'built' ? 'Built' : 'Restarting…',
+        () => {},
+        undefined,
+        false,
+        'xs',
+        { keepDisabled: () => isApplyActionLocked() },
+      );
+      stateBtn.classList.add('agy-btn-contrast');
+      stateBtn.dataset.agyUpdateAction = 'apply';
+      foot.append(element('span', 'agy-muted', leftHint), stateBtn);
+      banner.append(body, foot);
+      syncUpdateControls();
+      return;
+    }
+
     const hasInlineNotes = Boolean(result.latestNotes || (Array.isArray(result.commits) && result.commits.length > 0));
     const notesDrawer = element('div', 'agy-update-notes');
     notesDrawer.hidden = true;
     const manualSlot = element('div');
+    manualSlot.dataset.agyManualSlot = 'true';
     manualSlot.hidden = true;
 
     if (!result.upToDate) {
@@ -413,12 +897,12 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
       body.append(manualSlot);
     }
 
-    const mainStatus = document.getElementById('agy-main-status') || undefined;
+    const getMainStatus = () => document.getElementById('agy-main-status') || undefined;
     const foot = element('div', 'agy-update-foot');
     const leftGroup = element('div', 'agy-update-foot-group');
     const rightGroup = element('div', 'agy-update-foot-group');
     const compareUrl = result.compareUrl;
-    const repoLink = result.repoUrl || 'https://github.com/Thanhh2615/CustGrav';
+    const repoLink = result.repoUrl || DEFAULT_UPSTREAM_REPO_URL;
 
     if (result.upToDate) {
       leftGroup.append(element('span', 'agy-muted', result.latestMessage || `Synced with ${repoRef}`));
@@ -428,21 +912,26 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
           async () => {
             requireSuccess(await storageAPI.openUpstreamUrl(repoLink));
           },
-          mainStatus,
+          getMainStatus(),
           false,
           'xs',
         ),
       );
     } else {
-      const skipBtn = button(
-        skipped ? 'Unskip' : 'Skip version',
-        () => (skipped ? unskipUpdateVersion(result, banner) : skipUpdateVersion(result, banner)),
-        undefined,
-        false,
-        'xs',
-      );
-      skipBtn.classList.add('agy-btn-link');
-      leftGroup.append(skipBtn);
+      const hasSkipTarget = Boolean(shortCommit(result.latestCommit));
+      if (hasSkipTarget) {
+        const skipBtn = button(
+          skipped ? 'Unskip' : 'Skip version',
+          () => (skipped ? unskipUpdateVersion(result) : skipUpdateVersion(result)),
+          undefined,
+          false,
+          'xs',
+          { keepDisabled: () => isApplyActionLocked() },
+        );
+        skipBtn.classList.add('agy-btn-link');
+        skipBtn.dataset.agyUpdateAction = 'skip';
+        leftGroup.append(skipBtn);
+      }
 
       if (hasInlineNotes) {
         const notesToggle = button(
@@ -464,7 +953,7 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
           async () => {
             requireSuccess(await storageAPI.openUpstreamUrl(result.commitUrl || repoLink));
           },
-          mainStatus,
+          getMainStatus(),
           false,
           'xs',
         );
@@ -479,7 +968,7 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
             async () => {
               requireSuccess(await storageAPI.openUpstreamUrl(compareUrl));
             },
-            mainStatus,
+            getMainStatus(),
             false,
             'xs',
           ),
@@ -487,21 +976,14 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
       }
       const updateBtn = button(
         'Update now',
-        async () => {
-          await runApplyUpdateAction(updateBtn, result, banner, (cmd, reason) => {
-            if (!manualSlot.hidden && manualSlot.childElementCount > 0 && result.canAutoUpdate === false) {
-              manualSlot.hidden = true;
-              return;
-            }
-            manualSlot.replaceChildren(buildManualCommandRow(cmd, reason, mainStatus));
-            manualSlot.hidden = false;
-          });
-        },
-        mainStatus,
+        () => runApplyUpdateAction(result),
+        getMainStatus(),
         false,
         'xs',
+        { keepDisabled: () => isApplyActionLocked() },
       );
       updateBtn.classList.add('agy-btn-contrast');
+      updateBtn.dataset.agyUpdateAction = 'apply';
       if (result.canAutoUpdate === false && result.autoUpdateReason) {
         attachTooltip(updateBtn, `${result.autoUpdateReason} Click for the manual command`);
       } else {
@@ -512,6 +994,13 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
 
     foot.append(leftGroup, rightGroup);
     banner.append(body, foot);
+    if (!result.upToDate && manualSlotsExpanded && updateState.manualCommand) {
+      manualSlot.replaceChildren(
+        buildManualCommandRow(updateState.manualCommand, updateState.manualReason, getMainStatus),
+      );
+      manualSlot.hidden = false;
+    }
+    syncUpdateControls();
   }
   function renderUpdateError(banner: HTMLElement, message: string): void {
     banner.replaceChildren();
@@ -524,36 +1013,214 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     body.append(summary);
     banner.append(body);
   }
+  async function checkUpstreamUpdate(manual: boolean): Promise<void> {
+    if (isBusyUpdatePhase()) return;
+    if (manual) activeCheckManual = true;
+    if (updateState.inFlightCheck) {
+      if (manual) {
+        if (!isBusyUpdatePhase()) updateState.phase = 'checking';
+        syncUpdateControls();
+      }
+      return updateState.inFlightCheck;
+    }
+
+    activeCheckManual = manual;
+    const seq = ++updateState.checkSeq;
+    if (manual) {
+      updateState.phase = 'checking';
+      syncUpdateControls();
+    }
+
+    const task = (async () => {
+      try {
+        const result = await storageAPI.checkUpstreamUpdate();
+        if (seq !== updateState.checkSeq || isBusyUpdatePhase()) return;
+        if (!result?.success) {
+          if (activeCheckManual) {
+            const msg = result?.error || 'Could not check upstream updates.';
+            updateState.phase = 'error';
+            updateState.statusMessage = msg;
+            const liveBanner = document.getElementById('agy-update-status');
+            if (liveBanner?.isConnected) renderUpdateError(liveBanner, msg);
+          }
+          return;
+        }
+        updateState.result = result;
+        updateState.statusMessage = undefined;
+        updateState.manualCommand = undefined;
+        updateState.manualReason = undefined;
+        manualSlotsExpanded = false;
+        updateState.phase = result.upToDate ? 'up-to-date' : 'idle';
+        writeUiPrefs({ ...readUiPrefs(), lastUpdateCheckAt: Date.now(), lastUpdateResult: result });
+        const liveBanner = document.getElementById('agy-update-status');
+        if (liveBanner?.isConnected) renderUpdateBanner(liveBanner, result);
+        if (!result.upToDate && !isCommitSkipped(result)) {
+          if (activeCheckManual) dismissedUpdateCommit = undefined;
+          renderUpdateToast(result);
+        } else {
+          dismissUpdateToast();
+        }
+      } catch (error) {
+        if (seq !== updateState.checkSeq || isBusyUpdatePhase()) return;
+        if (activeCheckManual) {
+          const msg = formatErrorMessage(error, 'Could not check upstream updates.');
+          updateState.phase = 'error';
+          updateState.statusMessage = msg;
+          const liveBanner = document.getElementById('agy-update-status');
+          if (liveBanner?.isConnected) renderUpdateError(liveBanner, msg);
+        }
+      } finally {
+        if (updateState.inFlightCheck === task) {
+          updateState.inFlightCheck = undefined;
+          activeCheckManual = false;
+        }
+        if (updateState.phase === 'checking' && seq === updateState.checkSeq) {
+          updateState.phase = updateState.result ? (updateState.result.upToDate ? 'up-to-date' : 'idle') : 'idle';
+        }
+        syncUpdateControls();
+      }
+    })();
+
+    updateState.inFlightCheck = task;
+    return task;
+  }
   function scheduleAutoUpdateCheck(updateBanner: HTMLElement): void {
     if (autoUpdateTimer !== undefined) {
       clearTimeout(autoUpdateTimer);
       autoUpdateTimer = undefined;
     }
+    if (isApplyActionLocked()) return;
     const prefs = readUiPrefs();
     if (prefs.autoCheckUpdates !== true) return;
     const now = Date.now();
     if (prefs.lastUpdateResult && prefs.lastUpdateCheckAt && now - prefs.lastUpdateCheckAt < AUTO_UPDATE_TTL_MS) {
+      if (updateState.phase === 'idle' || updateState.phase === 'up-to-date') {
+        updateState.result = prefs.lastUpdateResult;
+      }
       if (updateBanner.isConnected) renderUpdateBanner(updateBanner, prefs.lastUpdateResult);
       if (!prefs.lastUpdateResult.upToDate && !isCommitSkipped(prefs.lastUpdateResult)) {
-        renderUpdateToast(prefs.lastUpdateResult, updateBanner);
+        renderUpdateToast(prefs.lastUpdateResult);
       }
       return;
     }
-    autoUpdateTimer = setTimeout(async () => {
+    autoUpdateTimer = setTimeout(() => {
       autoUpdateTimer = undefined;
-      if (!updateBanner.isConnected || readUiPrefs().autoCheckUpdates !== true) return;
-      try {
-        const result = await storageAPI.checkUpstreamUpdate();
-        if (!result?.success) return;
-        writeUiPrefs({ ...readUiPrefs(), lastUpdateCheckAt: Date.now(), lastUpdateResult: result });
-        if (updateBanner.isConnected) renderUpdateBanner(updateBanner, result);
-        if (!result.upToDate && !isCommitSkipped(result)) {
-          renderUpdateToast(result, updateBanner);
-        }
-      } catch {
-        /* ignore background auto-check failures */
+      if (!document.getElementById('agy-update-status')?.isConnected || readUiPrefs().autoCheckUpdates !== true) {
+        return;
       }
+      void checkUpstreamUpdate(false);
     }, AUTO_UPDATE_DELAY_MS);
+  }
+  function renderApplyNotice(): void {
+    const notice = document.getElementById('agy-apply-notice');
+    if (!notice) return;
+    const pending = state.pendingApplyNotice;
+    if (!pending) {
+      notice.hidden = true;
+      delete notice.dataset.scope;
+      notice.replaceChildren();
+      return;
+    }
+    const section = document.getElementById('agy-custom-models-section');
+    const mount = section?.parentElement || findSettingsMount();
+    const isStandalone = Boolean(document.getElementById('connection-status')) || !mount || !findRefreshButton(mount);
+
+    notice.dataset.scope = pending.scope;
+    notice.hidden = false;
+
+    const copy = element('div', 'agy-apply-notice-copy');
+    const dot = element('span', 'agy-apply-notice-dot');
+    dot.setAttribute('aria-hidden', 'true');
+    const title = element('span', 'agy-apply-notice-title', APPLY_NOTICE_TITLE[pending.scope]);
+    let guidance: string;
+    if (pending.scope === 'restart-required') {
+      guidance = isStandalone
+        ? 'Reload the local proxy so catalog, role, and compaction changes take effect.'
+        : 'Restart Antigravity or start a new session for role or compaction changes to take effect.';
+    } else if (pending.scope === 'new-session') {
+      guidance = isStandalone
+        ? 'Reload the local proxy or open a new session for updated models to appear.'
+        : 'Start a new session or restart Antigravity for updated model metadata to appear.';
+    } else {
+      guidance = 'Proxy settings apply on the next request.';
+    }
+    const detailText = pending.reason ? `${pending.reason} ${guidance}` : guidance;
+    copy.append(dot, title, element('span', 'agy-muted', detailText));
+
+    const actions = element('div', 'agy-apply-notice-actions');
+    const dismissBtn = button(
+      'Dismiss',
+      () => {
+        state.pendingApplyNotice = undefined;
+        renderApplyNotice();
+      },
+      undefined,
+      false,
+      'xs',
+      { bypassBusyGuard: true },
+    );
+    dismissBtn.classList.add('agy-btn-link');
+    const restartActionBtn = button('Restart…', () => requestRestart(), undefined, false, 'xs');
+    actions.append(dismissBtn, restartActionBtn);
+
+    notice.replaceChildren(copy, actions);
+  }
+  function notifyConfigChange(scope: PendingApplyScope, reason: string): void {
+    const current = state.pendingApplyNotice;
+    if (current && APPLY_SCOPE_RANK[current.scope] > APPLY_SCOPE_RANK[scope]) {
+      return;
+    }
+    state.pendingApplyNotice = { scope, reason: reason.trim() };
+    renderApplyNotice();
+  }
+  function requestRestart(): void {
+    const mainStatus = document.getElementById('agy-main-status');
+    if (updateState.phase === 'applying') {
+      if (mainStatus) {
+        setStatus(mainStatus, 'An update is currently running. Wait for it to finish before restarting.', true);
+      }
+      return;
+    }
+    if (restartPhase !== 'idle') return;
+    const isStandalone = Boolean(document.getElementById('connection-status'));
+    openConfirmModal(state, {
+      title: 'Confirm restart',
+      message: 'Restart now to apply runtime, catalog, and role changes?',
+      detail: isStandalone
+        ? 'The local proxy will reload your custom model catalog and reset circuit breakers.'
+        : 'Antigravity will close and relaunch immediately. Any active chat streams or background tasks will be interrupted.',
+      confirmLabel: 'Restart now',
+      cancelLabel: 'Cancel',
+      tone: 'danger',
+      onConfirm: async (modalStatus, close) => {
+        if (updateState.phase === 'applying') {
+          setStatus(modalStatus, 'An update is currently running. Wait for it to finish before restarting.', true);
+          return;
+        }
+        restartPhase = 'restarting';
+        syncRestartButton();
+        try {
+          const result = requireSuccess(await storageAPI.restartRuntime());
+          state.pendingApplyNotice = undefined;
+          renderApplyNotice();
+          close();
+          const liveStatus = document.getElementById('agy-main-status');
+          if (liveStatus) setStatus(liveStatus, result.message || 'Runtime reloaded.');
+          if (result.mode === 'app-relaunch') {
+            restartPhase = 'relaunching';
+            syncRestartButton();
+          } else {
+            restartPhase = 'idle';
+            syncRestartButton();
+            await state.onModelsChanged();
+          }
+        } catch (error) {
+          restartPhase = 'idle';
+          syncRestartButton();
+          setStatus(modalStatus, formatErrorMessage(error, 'Could not restart runtime.'), true);
+        }
+      },
+    });
   }
   function injectCustomModelsSection(): void {
     const mount = findSettingsMount();
@@ -567,34 +1234,25 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     section.id = 'agy-custom-models-section';
     section.setAttribute('aria-label', 'Custom Models');
     section.dataset.configOpen = String(uiPrefs.showConfig);
+    const applyNotice = element('div', 'agy-apply-notice');
+    applyNotice.id = 'agy-apply-notice';
+    applyNotice.setAttribute('role', 'status');
+    applyNotice.setAttribute('aria-live', 'polite');
+    applyNotice.hidden = true;
     const status = statusNode();
     status.id = 'agy-main-status';
     const header = element('div', 'agy-toolbar');
-    const restartBtn = button(
-      'Restart',
-      async () => {
-        const original = restartBtn.textContent || 'Restart';
-        restartBtn.textContent = 'Restarting…';
-        try {
-          const result = requireSuccess(await storageAPI.restartRuntime()) as RestartRuntimeResult;
-          setStatus(status, result.message || 'Runtime reloaded.');
-          if (result.mode !== 'app-relaunch') {
-            await state.onModelsChanged();
-          }
-        } finally {
-          if (restartBtn.isConnected) restartBtn.textContent = original;
-        }
-      },
-      status,
-    );
+    const restartBtn = button('Restart', () => requestRestart(), status, false, 'sm', {
+      keepDisabled: () => restartPhase !== 'idle',
+    });
     restartBtn.id = 'agy-restart-runtime';
     attachTooltip(
       restartBtn,
-      'Relaunch Antigravity (or reload the standalone proxy) so runtime, catalog, and role changes take effect immediately.',
+      'Relaunch Antigravity (or reload the standalone proxy) so runtime, catalog, and role changes take effect immediately',
     );
     const addModel = button('Add model', () => state.onOpenModelModal(), undefined, true);
     addModel.id = 'agy-add-model';
-    attachTooltip(addModel, 'Configure a new provider model or fetch models from an endpoint.');
+    attachTooltip(addModel, 'Configure a new provider model or fetch models from an endpoint');
     const headerActions = element('div', 'agy-actions');
     headerActions.append(restartBtn, addModel);
     header.append(element('h2', '', 'Custom Models'), headerActions);
@@ -620,7 +1278,7 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     const disabledSwitch = nativeSwitchRow(
       'agy-toggle-disabled',
       'Show disabled models',
-      'Include inactive models and groups',
+      'Display disabled presets and inactive provider groups',
       uiPrefs.showDisabled,
       (next) => {
         const updated = { ...readUiPrefs(), showDisabled: next };
@@ -634,32 +1292,13 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     updateBanner.id = 'agy-update-status';
     updateBanner.setAttribute('role', 'status');
     updateBanner.setAttribute('aria-live', 'polite');
-    const checkUpdateBtn = button('Check update', async () => {
-      const originalLabel = checkUpdateBtn.textContent || 'Check update';
-      checkUpdateBtn.textContent = 'Checking…';
-      try {
-        const result = await storageAPI.checkUpstreamUpdate();
-        requireSuccess(result);
-        writeUiPrefs({ ...readUiPrefs(), lastUpdateCheckAt: Date.now(), lastUpdateResult: result });
-        if (updateBanner.isConnected) renderUpdateBanner(updateBanner, result);
-        if (!result.upToDate && !isCommitSkipped(result)) {
-          dismissedUpdateCommit = undefined;
-          renderUpdateToast(result, updateBanner);
-        } else {
-          dismissUpdateToast();
-        }
-      } catch (error) {
-        if (updateBanner.isConnected) {
-          renderUpdateError(updateBanner, error instanceof Error ? error.message : 'Could not check upstream updates.');
-        }
-      } finally {
-        if (checkUpdateBtn.isConnected) checkUpdateBtn.textContent = originalLabel;
-      }
+    const checkUpdateBtn = button('Check update', () => checkUpstreamUpdate(true), undefined, false, 'sm', {
+      keepDisabled: () => updateState.phase === 'checking' || isBusyUpdatePhase(),
     });
     checkUpdateBtn.id = 'agy-check-update';
     attachTooltip(checkUpdateBtn, 'Check GitHub for newer CustGrav commits without altering local files');
     const autoCheckLabel = element('label', 'agy-update-auto');
-    const autoCheckInput = element('input', 'no-focus-ring') as HTMLInputElement;
+    const autoCheckInput = element('input', 'no-focus-ring');
     autoCheckInput.id = 'agy-toggle-auto-update';
     autoCheckInput.type = 'checkbox';
     autoCheckInput.checked = uiPrefs.autoCheckUpdates === true;
@@ -673,18 +1312,19 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
       }
     });
     autoCheckLabel.append(autoCheckInput, element('span', '', 'Auto-check'));
-    attachTooltip(autoCheckLabel, 'Automatically check GitHub every 6 hours while Settings is open');
+    attachTooltip(autoCheckLabel, 'Check GitHub automatically when opening Settings (cached for 6 hours)');
     const updateCard = element('div', 'agy-card agy-update-card');
     const updateRow = element('div', 'agy-row agy-update-row');
     const updateInfo = element('div', 'agy-row-info');
     const updateTitle = element('div', 'agy-row-title');
     updateTitle.append(element('span', 'agy-row-name', 'CustGrav'));
-    if (uiPrefs.lastUpdateResult?.currentVersion) {
-      const verTag = element('span', 'agy-update-sha', `v${uiPrefs.lastUpdateResult.currentVersion}`);
+    const headerVersion = updateState.result?.currentVersion || uiPrefs.lastUpdateResult?.currentVersion;
+    if (headerVersion) {
+      const verTag = element('span', 'agy-update-sha', `v${headerVersion}`);
       verTag.id = 'agy-update-current-version';
       updateTitle.append(verTag);
     }
-    updateInfo.append(updateTitle, element('div', 'agy-row-id', 'Thanhh2615/CustGrav · main'));
+    updateInfo.append(updateTitle, element('div', 'agy-row-id', `${DEFAULT_UPSTREAM_REPO} · main`));
     const updateActions = element('div', 'agy-actions');
     updateActions.append(autoCheckLabel, checkUpdateBtn);
     updateRow.append(updateInfo, updateActions);
@@ -713,7 +1353,7 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
       ),
       attachTooltip(
         button('Diagnostics', () => state.onOpenDiagnostics(), undefined, false, 'xs'),
-        'Inspect proxy metrics, cache hits, Mendel routing, and circuit breakers',
+        'Inspect proxy metrics, cache hits, role routing, and circuit breakers',
       ),
     );
     const configPanel = element('div');
@@ -734,15 +1374,33 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     fleet.setAttribute('aria-label', 'Google account fleet and quotas');
     fleet.hidden = true;
     section.prepend(sectionHeader, controlsCard, configPanel);
-    section.append(status, fleet, content);
+    section.append(applyNotice, status, fleet, content);
     mount.append(section);
-    if (uiPrefs.lastUpdateResult) {
+    renderApplyNotice();
+    syncRestartButton();
+    if (isApplyActionLocked() || updateState.phase === 'applying') {
+      try {
+        renderUpdateBanner(updateBanner, updateState.result || { success: true });
+      } catch {
+        updateBanner.replaceChildren();
+      }
+    } else if (updateState.phase === 'error' && updateState.statusMessage && !updateState.manualCommand) {
+      renderUpdateError(updateBanner, updateState.statusMessage);
+    } else if (updateState.result) {
+      try {
+        renderUpdateBanner(updateBanner, updateState.result);
+      } catch {
+        updateBanner.replaceChildren();
+      }
+    } else if (uiPrefs.lastUpdateResult) {
+      updateState.result = uiPrefs.lastUpdateResult;
       try {
         renderUpdateBanner(updateBanner, uiPrefs.lastUpdateResult);
       } catch {
         updateBanner.replaceChildren();
       }
     }
+    syncUpdateControls();
     scheduleAutoUpdateCheck(updateBanner);
     void state.onRenderCustomModelsList();
   }
@@ -765,6 +1423,54 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
   let pickerSessionSeq = 0;
   let savingReasoning = false;
   let reasoningSaveSeq = 0;
+  let modelsCacheEpoch = 0;
+  let inFlightModelsFetch: Promise<CustomModelEntry[]> | undefined;
+  const GATEWAY_SYNC_COOLDOWN_MS = 15_000;
+  let lastGatewaySyncAttemptAt = 0;
+  let inFlightGatewaySync: Promise<void> | undefined;
+  let pageDisposed = false;
+
+  async function maybeSyncGatewayModels(): Promise<void> {
+    if (pageDisposed || document.hidden) return;
+    if (inFlightGatewaySync) return inFlightGatewaySync;
+    const now = Date.now();
+    if (lastGatewaySyncAttemptAt > 0 && now - lastGatewaySyncAttemptAt < GATEWAY_SYNC_COOLDOWN_MS) return;
+    lastGatewaySyncAttemptAt = now;
+    const task = (async () => {
+      try {
+        const result = await storageAPI.syncGatewayModels({ minIntervalMs: GATEWAY_SYNC_COOLDOWN_MS });
+        if (pageDisposed || !result?.changed) return;
+        state.customModelsCache.ts = 0;
+        modelsCacheEpoch++;
+        inFlightModelsFetch = undefined;
+        await state.onModelsChanged();
+        if (pageDisposed) return;
+        const fresh = await getCustomModelsForInjection();
+        if (pageDisposed) return;
+        syncModelTriggerEffort(fresh);
+        broadcastPickerModels(fresh);
+        checkModelPickerSearch();
+        const summaryParts: string[] = [];
+        if (result.added > 0) summaryParts.push(`+${result.added} added`);
+        if (result.updated > 0) summaryParts.push(`~${result.updated} updated`);
+        if (result.removed > 0) summaryParts.push(`-${result.removed} removed`);
+        const summary = summaryParts.length
+          ? `Synced gateway aliases (${summaryParts.join(', ')}).`
+          : 'Synced gateway aliases.';
+        notifyConfigChange('new-session', summary);
+      } catch {
+        /* fail-soft when hub or IPC is unavailable */
+      }
+    })();
+    inFlightGatewaySync = task;
+    try {
+      await task;
+    } finally {
+      if (inFlightGatewaySync === task) {
+        inFlightGatewaySync = undefined;
+      }
+    }
+  }
   function allActivePickers(): PickerMenuController[] {
     return [...(pickerSearch ? [pickerSearch] : []), ...secondaryPickers.values()];
   }
@@ -780,12 +1486,15 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     }
   }
   function cleanupAllPickers(): void {
+    savingReasoning = false;
+    reasoningSaveSeq++;
     pickerSearch?.cleanup();
     pickerSearch = undefined;
     for (const controller of Array.from(secondaryPickers.values())) {
       controller.cleanup();
     }
     secondaryPickers.clear();
+    document.querySelectorAll<HTMLElement>('.agy-reasoning-panel').forEach((node) => node.remove());
   }
   function currentCachedEnabledModels(): CustomModelEntry[] {
     return state.customModelsCache.models.length
@@ -1600,6 +2309,8 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
         if (!model) throw new Error('The selected model is unavailable');
         const nextEffort = effortValue || undefined;
         requireSuccess(await storageAPI.setReasoningEffort(model, nextEffort));
+        modelsCacheEpoch++;
+        inFlightModelsFetch = undefined;
         const updated: CustomModelEntry = { ...model, reasoningEffort: nextEffort };
         const updateModel = (entry: CustomModelEntry) =>
           entry.name === modelName ? { ...entry, reasoningEffort: nextEffort } : entry;
@@ -1622,6 +2333,8 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
         if (disposed) {
           if (allActivePickers().length > 0) {
             state.customModelsCache.ts = 0;
+            modelsCacheEpoch++;
+            inFlightModelsFetch = undefined;
             void getCustomModelsForInjection().then((fresh) => {
               if (saveSeq === reasoningSaveSeq) {
                 broadcastPickerModels(fresh.filter((entry) => entry && entry.enabled !== false));
@@ -1648,13 +2361,17 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
         }
         if (/changed|unavailable|not found|no longer exists|stale/i.test(message)) {
           state.customModelsCache.ts = 0;
+          modelsCacheEpoch++;
+          inFlightModelsFetch = undefined;
           if (!disposed) {
             void refresh();
           }
         }
       } finally {
         if (saveSeq === reasoningSaveSeq) savingReasoning = false;
-        if (panel.isConnected) {
+        if (disposed && panel.isConnected) {
+          panel.remove();
+        } else if (panel.isConnected) {
           panel.removeAttribute('aria-busy');
           for (const optionButton of optionButtons) optionButton.disabled = false;
         }
@@ -1702,8 +2419,9 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
         panel.setAttribute('data-starting-style', '');
       }
       const popoverPanel = panel as HTMLElement & { showPopover?: () => void };
-      const canUsePopover = typeof popoverPanel.showPopover === 'function';
-      if (canUsePopover) {
+      const showPopover =
+        typeof popoverPanel.showPopover === 'function' ? popoverPanel.showPopover.bind(popoverPanel) : undefined;
+      if (showPopover) {
         panel.setAttribute('popover', 'manual');
       }
       for (const evt of ['pointerdown', 'mousedown', 'mouseup', 'click']) {
@@ -1714,7 +2432,7 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
       const panelHeader = element('div', 'agy-reasoning-header');
       const headerTitle = element('span', '', 'Thinking effort');
       const tooltipId = `agy-reasoning-tooltip-${sessionId}`;
-      const infoIcon = element('button', 'agy-reasoning-info no-focus-ring') as HTMLButtonElement;
+      const infoIcon = element('button', 'agy-reasoning-info no-focus-ring');
       infoIcon.type = 'button';
       infoIcon.setAttribute('aria-label', 'About thinking effort');
       infoIcon.setAttribute('aria-expanded', 'false');
@@ -1799,9 +2517,18 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
         optionsWrap.append(optionButton);
       }
       panel.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && tooltipPinned) {
+          e.preventDefault();
+          e.stopPropagation();
+          tooltipPinned = false;
+          setTooltipVisible(false);
+          return;
+        }
         if (e.key === 'Escape' || e.key === 'ArrowLeft') {
           e.preventDefault();
           e.stopPropagation();
+          tooltipPinned = false;
+          setTooltipVisible(false);
           closeReasoningPanel(true);
           return;
         }
@@ -1826,15 +2553,15 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
         }
       });
       panel.append(panelHeader, optionsWrap, errorNode);
-      if (canUsePopover) {
+      if (showPopover) {
         menu.append(panel);
       } else {
         (document.body || menu).append(panel);
       }
       applyPanelTheme(panel, panelHeader, optionButtons);
-      if (canUsePopover) {
+      if (showPopover) {
         try {
-          popoverPanel.showPopover!();
+          showPopover();
         } catch {
           // Remove popover attribute so UA `[popover]:not(:popover-open)` never hides the fixed fallback,
           // and move to document.body so transformed or overflow-clipped menus cannot clip it.
@@ -1882,7 +2609,8 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
       returnFocusTarget: HTMLElement,
     ) => {
       cancelHoverOpen();
-      if (activePanel?.row === row && activePanel.returnFocusTarget === returnFocusTarget) {
+      if (activePanel?.row === row) {
+        activePanel.returnFocusTarget = returnFocusTarget;
         closeReasoningPanel(true);
         return;
       }
@@ -2057,6 +2785,7 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
         const trigger = insideNativeButton
           ? element('span', 'agy-reasoning-trigger no-focus-ring')
           : element('button', 'agy-reasoning-trigger no-focus-ring');
+        const returnFocusTarget = insideNativeButton ? row : trigger;
         if (trigger instanceof HTMLButtonElement) {
           trigger.type = 'button';
           trigger.setAttribute('aria-haspopup', 'menu');
@@ -2075,18 +2804,18 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
         trigger.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
-          if (!savingReasoning) toggleReasoningPanel(row, valueNode, trigger, entry.name, trigger);
+          if (!savingReasoning) toggleReasoningPanel(row, valueNode, trigger, entry.name, returnFocusTarget);
         });
         bindAccessoryToggle(selectedAccessory, row, valueNode, trigger, entry.name);
         trigger.addEventListener('keydown', (e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             e.stopPropagation();
-            if (!savingReasoning) toggleReasoningPanel(row, valueNode, trigger, entry.name, trigger);
+            if (!savingReasoning) toggleReasoningPanel(row, valueNode, trigger, entry.name, returnFocusTarget);
           } else if (e.key === 'ArrowRight') {
             e.preventDefault();
             e.stopPropagation();
-            if (!savingReasoning) openReasoningPanel(row, valueNode, trigger, entry.name, true, trigger);
+            if (!savingReasoning) openReasoningPanel(row, valueNode, trigger, entry.name, true, returnFocusTarget);
           } else if ((e.key === 'Escape' || e.key === 'ArrowLeft') && activePanel?.row === row) {
             e.preventDefault();
             e.stopPropagation();
@@ -2174,6 +2903,9 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     window.addEventListener('scroll', onViewportChange, true);
     const update = () => {
       if (disposed) return;
+      for (const node of Array.from(displays.keys())) {
+        if (!node.isConnected) displays.delete(node);
+      }
       if (input && empty) {
         const query = input.value.trim().toLowerCase();
         let matches = 0;
@@ -2262,7 +2994,11 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
         rowDisposers.clear();
         for (const dispose of accessoryDisposers.values()) dispose();
         accessoryDisposers.clear();
-        for (const node of displays.keys()) restore(node);
+        for (const node of Array.from(displays.keys())) {
+          if (node.isConnected) restore(node);
+          else displays.delete(node);
+        }
+        displays.clear();
         if (includeSearch) {
           menu.querySelectorAll<HTMLElement>('.agy-trigger-effort').forEach((node) => node.remove());
         }
@@ -2501,6 +3237,10 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     }
   }
   function syncModelTriggerEffort(sourceModels?: CustomModelEntry[]): void {
+    if (sourceModels !== undefined) {
+      modelsCacheEpoch++;
+      inFlightModelsFetch = undefined;
+    }
     const composerTriggers = Array.from(
       document.querySelectorAll<HTMLElement>('[data-testid="model-selector-trigger"]'),
     ).filter((node) => !node.closest('#agy-modal-overlay, #agy-custom-models-section'));
@@ -2561,7 +3301,7 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
         (child) =>
           child !== labelHost &&
           child !== existingIcon &&
-          child.compareDocumentPosition(labelHost) === Node.DOCUMENT_POSITION_FOLLOWING &&
+          (child.compareDocumentPosition(labelHost) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 &&
           Boolean(child.querySelector('svg') || child.tagName.toLowerCase() === 'svg'),
       );
       if (!hasNativeLeadingIcon && !existingIcon) {
@@ -2577,7 +3317,7 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
   }
   const IGNORED_MUTATION_SELECTOR =
     '[data-agy-powertools-root], .pt-tip-pop, [data-markdown-root], [data-testid="planner-response-text"], ' +
-    '[contenteditable="true"], #agy-update-toast, #agy-ui-tooltip, .agy-ui-tooltip, .agy-custom-model-icon, .agy-trigger-effort, .agy-reasoning-control, .agy-reasoning-panel, .agy-model-search-box, .agy-model-no-results';
+    '[contenteditable="true"], #agy-update-toast, #agy-ui-tooltip, .agy-ui-tooltip, .agy-clipboard-proxy, .agy-custom-model-icon, .agy-trigger-effort, .agy-reasoning-control, .agy-reasoning-panel, .agy-model-search-box, .agy-model-no-results';
   function mutationTargetElement(record: MutationRecord): HTMLElement | null {
     return record.target instanceof HTMLElement
       ? record.target
@@ -2695,6 +3435,9 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     return false;
   }
   function setupInjectionObserver(): void {
+    teardownInjectionObserver?.();
+    teardownInjectionObserver = undefined;
+    pageDisposed = false;
     injectCustomModelsSection();
     if (!document.body) return;
     syncModelTriggerEffort();
@@ -2703,6 +3446,7 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     }
     checkModelPickerSearch();
     let pending: ReturnType<typeof setTimeout> | undefined;
+    let fleetTimer: ReturnType<typeof setInterval> | undefined;
     let dirtyTrigger = false;
     let dirtyPicker = false;
     let pendingSectionCatchUp = false;
@@ -2815,38 +3559,57 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
         fleetRefreshDeferred = false;
         void state.onRefreshFleetQuotas();
       }
+      void maybeSyncGatewayModels();
+    };
+    const onWindowFocus = () => {
+      if (document.hidden) return;
+      void maybeSyncGatewayModels();
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener(
-      'pagehide',
-      () => {
-        observer.disconnect();
-        styleObserver.disconnect();
-        observedStyleTargets.clear();
-        document.removeEventListener('visibilitychange', onVisibilityChange);
-        if (fastSyncFrame !== undefined && typeof window.cancelAnimationFrame === 'function') {
-          window.cancelAnimationFrame(fastSyncFrame);
-          fastSyncFrame = undefined;
-        }
-        if (fastSyncTimer !== undefined) {
-          clearTimeout(fastSyncTimer);
-          fastSyncTimer = undefined;
-        }
-        if (autoUpdateTimer !== undefined) {
-          clearTimeout(autoUpdateTimer);
-          autoUpdateTimer = undefined;
-        }
-        if (copyFeedbackTimer !== undefined) {
-          clearTimeout(copyFeedbackTimer);
-          copyFeedbackTimer = undefined;
-        }
-        dismissUpdateToast();
-        if (pending) clearTimeout(pending);
-        if (fleetTimer) clearInterval(fleetTimer);
-        cleanupAllPickers();
-      },
-      { once: true },
-    );
+    window.addEventListener('focus', onWindowFocus);
+    const cleanupObserverBindings = () => {
+      observer.disconnect();
+      styleObserver.disconnect();
+      observedStyleTargets.clear();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', onWindowFocus);
+      window.removeEventListener('pagehide', onPageHide);
+      if (fastSyncFrame !== undefined && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(fastSyncFrame);
+        fastSyncFrame = undefined;
+      }
+      if (fastSyncTimer !== undefined) {
+        clearTimeout(fastSyncTimer);
+        fastSyncTimer = undefined;
+      }
+      if (pending !== undefined) {
+        clearTimeout(pending);
+        pending = undefined;
+      }
+      if (fleetTimer !== undefined) {
+        clearInterval(fleetTimer);
+        fleetTimer = undefined;
+      }
+    };
+    const onPageHide = () => {
+      pageDisposed = true;
+      if (teardownInjectionObserver === cleanupObserverBindings) {
+        teardownInjectionObserver = undefined;
+      }
+      cleanupObserverBindings();
+      if (autoUpdateTimer !== undefined) {
+        clearTimeout(autoUpdateTimer);
+        autoUpdateTimer = undefined;
+      }
+      for (const timer of activeCopyTimers) {
+        clearTimeout(timer);
+      }
+      activeCopyTimers.clear();
+      dismissUpdateToast();
+      cleanupAllPickers();
+    };
+    teardownInjectionObserver = cleanupObserverBindings;
+    window.addEventListener('pagehide', onPageHide, { once: true });
   }
 
   // --- Cached Custom Models for Picker Observer -------------------------
@@ -2856,21 +3619,40 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
   async function getCustomModelsForInjection(): Promise<CustomModelEntry[]> {
     if (Date.now() - state.customModelsCache.ts < 30000) return state.customModelsCache.models;
     if (document.hidden && state.customModelsCache.models.length > 0) return state.customModelsCache.models;
-    try {
-      if (!state.providersCache.length) {
-        try {
-          const presets = await storageAPI.getPresets();
-          if (Array.isArray(presets) && presets.length) state.providersCache = presets;
-        } catch {
-          /* ignore preset cache load failure */
+    if (inFlightModelsFetch) return inFlightModelsFetch;
+    const epoch = ++modelsCacheEpoch;
+    const task = (async (): Promise<CustomModelEntry[]> => {
+      try {
+        if (!state.providersCache.length) {
+          try {
+            const presets = assertIpcArray<ProviderPreset>(
+              await storageAPI.getPresets(),
+              'Could not load provider presets.',
+            );
+            if (presets.length) state.providersCache = presets;
+          } catch {
+            /* ignore preset cache load failure */
+          }
+        }
+        const models = assertIpcArray<CustomModelEntry>(
+          await storageAPI.getCustomModels(),
+          'Could not load custom models.',
+        );
+        if (epoch === modelsCacheEpoch) {
+          syncPickerCache(state, models);
+          void maybeSyncGatewayModels();
+        }
+      } catch {
+        /* ignore */
+      } finally {
+        if (inFlightModelsFetch === task) {
+          inFlightModelsFetch = undefined;
         }
       }
-      const models = await storageAPI.getCustomModels();
-      syncPickerCache(state, models);
-    } catch {
-      /* ignore */
-    }
-    return state.customModelsCache.models;
+      return state.customModelsCache.models;
+    })();
+    inFlightModelsFetch = task;
+    return task;
   }
 
   return {
@@ -2880,5 +3662,7 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     syncModelTriggerEffort,
     setupInjectionObserver,
     getCustomModelsForInjection,
+    notifyConfigChange,
+    requestRestart,
   };
 }

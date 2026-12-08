@@ -35,6 +35,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ModelStore = exports.ENCRYPTED_SECRET_PREFIX_RE = exports.writeCustomModelCatalog = void 0;
 exports.syncCustomModelCatalogFromDisk = syncCustomModelCatalogFromDisk;
+exports.parseUrlOrigin = parseUrlOrigin;
 exports.normalizeModelConfig = normalizeModelConfig;
 exports.readModelConfig = readModelConfig;
 exports.writeJsonAtomic = writeJsonAtomic;
@@ -74,6 +75,61 @@ function syncCustomModelCatalogFromDisk(dataDirectory) {
     const models = readModelConfig(modelsPath);
     const identities = (0, model_identity_1.readModelIdentitiesSnapshot)(resolvedDir, models);
     return (0, catalog_manifest_1.writeCustomModelCatalog)(resolvedDir, models, identities);
+}
+const GATEWAY_PRESERVED_LOCAL_FIELDS = [
+    'enabled',
+    'reasoningEffort',
+    'compactionThresholdPercent',
+    'compactionReasoningEffort',
+    'nativeRoles',
+    'fallbackModels',
+    'maxRetries',
+    'timeoutMs',
+];
+function parseUrlOrigin(value) {
+    if (typeof value !== 'string' || !value.trim())
+        return undefined;
+    try {
+        return new URL(value).origin;
+    }
+    catch {
+        return undefined;
+    }
+}
+function canonicalValue(value) {
+    if (Array.isArray(value))
+        return value.map((item) => canonicalValue(item));
+    if (value && typeof value === 'object') {
+        const out = {};
+        for (const key of Object.keys(value).sort()) {
+            const child = value[key];
+            if (child !== undefined)
+                out[key] = canonicalValue(child);
+        }
+        return out;
+    }
+    return value;
+}
+function safeDecodeSecret(value, codec) {
+    try {
+        return decodeSecret(value, codec);
+    }
+    catch {
+        return undefined;
+    }
+}
+function gatewayEntriesEqual(prev, next, codec) {
+    const prevSecret = safeDecodeSecret(prev.apiKey, codec);
+    const nextSecret = safeDecodeSecret(next.apiKey, codec);
+    if (prevSecret === undefined || nextSecret === undefined || prevSecret !== nextSecret)
+        return false;
+    const prevRest = { ...prev };
+    delete prevRest.apiKey;
+    delete prevRest.encrypted;
+    const nextRest = { ...next };
+    delete nextRest.apiKey;
+    delete nextRest.encrypted;
+    return JSON.stringify(canonicalValue(prevRest)) === JSON.stringify(canonicalValue(nextRest));
 }
 function object(value) {
     if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -182,6 +238,9 @@ function hasEncryptedSecretPrefix(value) {
 }
 function isMaskedSecret(value) {
     return typeof value === 'string' && (value === '********' || /^\*{3,}$/.test(value));
+}
+function nonEmptyEmail(value) {
+    return typeof value === 'string' && value.trim() ? value : undefined;
 }
 function decodeSecret(value, codec) {
     if (!value || value === 'none')
@@ -443,6 +502,11 @@ class ModelStore {
                 const stored = previous.find((item) => item.id === account.id);
                 const pending = this.pendingAccount?.(account.id);
                 const source = stored || pending;
+                if (!nonEmptyEmail(account.email)) {
+                    const fallbackEmail = nonEmptyEmail(stored?.email) ?? nonEmptyEmail(pending?.email);
+                    if (fallbackEmail)
+                        account.email = fallbackEmail;
+                }
                 for (const field of ['accessToken', 'refreshToken', 'clientSecret']) {
                     const value = account[field];
                     if (isMaskedSecret(value) || value === undefined) {
@@ -637,6 +701,100 @@ class ModelStore {
     }
     importAsync(payload) {
         return this.withWriteLockAsync(() => this.applyImport(payload));
+    }
+    applyReconcileGatewayModels(incoming, options) {
+        const targetOrigin = parseUrlOrigin(options.gatewayOrigin);
+        if (!targetOrigin)
+            throw new Error('Invalid gateway origin');
+        const pruneRemoved = options.pruneRemoved !== false;
+        const models = this.read();
+        const seen = new Set();
+        const incomingGatewayNames = new Set();
+        let added = 0;
+        let updated = 0;
+        let removed = 0;
+        let skippedCollisions = 0;
+        for (const item of incoming) {
+            const normalizedName = item.name?.startsWith('models/') ? item.name : `models/${item.name || ''}`;
+            if (seen.has(normalizedName))
+                throw new Error(`Duplicate model in gateway sync: ${normalizedName}`);
+            seen.add(normalizedName);
+            const index = models.findIndex((m) => m.name === normalizedName);
+            const existing = index >= 0 ? models[index] : undefined;
+            if (existing && existing.gateway !== true) {
+                skippedCollisions += 1;
+                continue;
+            }
+            incomingGatewayNames.add(normalizedName);
+            const candidate = { ...item, name: normalizedName, gateway: true };
+            if (existing) {
+                for (const field of GATEWAY_PRESERVED_LOCAL_FIELDS) {
+                    if (existing[field] !== undefined) {
+                        candidate[field] = existing[field];
+                    }
+                }
+                const existingDisplay = typeof existing.displayName === 'string' ? existing.displayName.trim() : '';
+                const slug = normalizedName.replace(/^models\/gateway-/, '');
+                const defaultExtLabel = `${typeof existing.externalModelName === 'string' ? existing.externalModelName : ''} (Gateway)`;
+                const defaultSlugLabel = `${slug} (Gateway)`;
+                if (existingDisplay && existingDisplay !== defaultExtLabel && existingDisplay !== defaultSlugLabel) {
+                    candidate.displayName = existing.displayName;
+                }
+            }
+            const prepared = this.prepare(candidate, existing);
+            if (existing?.customHeaders !== undefined) {
+                prepared.customHeaders = existing.customHeaders;
+                if (existing.encryptedHeaders !== undefined) {
+                    prepared.encryptedHeaders = existing.encryptedHeaders;
+                }
+            }
+            if (!existing) {
+                models.push(prepared);
+                added += 1;
+            }
+            else if (!gatewayEntriesEqual(existing, prepared, this.codec)) {
+                models[index] = prepared;
+                updated += 1;
+            }
+        }
+        let nextModels = models;
+        if (pruneRemoved) {
+            const removedNames = new Set();
+            nextModels = models.filter((entry) => {
+                if (entry.gateway === true &&
+                    parseUrlOrigin(entry.apiUrl) === targetOrigin &&
+                    !incomingGatewayNames.has(entry.name)) {
+                    removedNames.add(entry.name);
+                    removed += 1;
+                    return false;
+                }
+                return true;
+            });
+            if (removedNames.size > 0) {
+                nextModels = nextModels.map((entry) => Array.isArray(entry.fallbackModels)
+                    ? { ...entry, fallbackModels: entry.fallbackModels.filter((fb) => !removedNames.has(fb)) }
+                    : entry);
+            }
+        }
+        const changed = added > 0 || updated > 0 || removed > 0;
+        if (changed) {
+            writeJsonAtomic(this.filename, { models: nextModels });
+            this.syncCatalog(nextModels);
+        }
+        return {
+            added,
+            updated,
+            removed,
+            skippedCollisions,
+            count: incomingGatewayNames.size,
+            changed,
+        };
+    }
+    reconcileGatewayModels(incoming, options) {
+        return this.withWriteLock(() => this.applyReconcileGatewayModels(incoming, options));
+    }
+    reconcileGatewayModelsAsync(incoming, options) {
+        return this.withWriteLockAsync(() => this.applyReconcileGatewayModels(incoming, options));
     }
     export() {
         return {

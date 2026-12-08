@@ -25,6 +25,7 @@ import * as codec from '../vault/crypto-store';
 import { createModelManager } from '../catalog/model-management';
 import { createModelActions } from '../catalog/model-actions';
 import { startProxy, stopProxy, loadCustomModels } from '../engine/server';
+import { invalidateCustomModelsCache } from '../engine/model-cache';
 import { createModelDelegation } from '../catalog/model-delegation';
 
 export interface ServiceOptions {
@@ -114,7 +115,10 @@ const ready=fragment.has('code')?fetch('/_addon/redeem',{method:'POST',headers:{
 const bridge={invoke:async(channel,...args)=>{
  await ready;
  const response=await fetch('/_addon/rpc',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(sessionStorage.getItem(key)||'')},body:JSON.stringify({channel,args})});
- const value=await response.json();if(!response.ok)throw new Error(value.error||'Management request failed');return value;
+ let value=null;try{value=await response.json();}catch{}
+ if(response.status===401){const statusEl=document.getElementById('connection-status');if(statusEl)statusEl.textContent='Session expired (proxy may have restarted). Run custgrav proxy start --open to reconnect.';}
+ if(!response.ok||value===null||value===undefined){throw new Error((value&&typeof value==='object'&&typeof value.error==='string'&&value.error)||(response.status===401?'Session expired (proxy may have restarted). Run custgrav proxy start --open to reconnect.':'Management request failed (proxy may be restarting or unavailable).'));}
+ return value;
 }};
 ready.then(()=>{if(!sessionStorage.getItem(key))document.getElementById('connection-status').textContent='Run custgrav proxy start --open again to connect.';});
 `;
@@ -132,12 +136,20 @@ export async function startStandaloneService(
   };
   const bodyTimeoutMs = options.bodyTimeoutMs ?? DEFAULT_BODY_TIMEOUT_MS;
   let activePort = options.port;
+  let restartScheduled = false;
   const actions = createModelActions(manager, {
     onRestartRuntime: () => {
+      invalidateCustomModelsCache();
       loadCustomModels();
       return { mode: 'proxy-reload', message: 'Proxy runtime and model catalog reloaded.' };
     },
     onApplyUpstreamUpdate: async ({ repoRoot, fromCommit, toCommit }) => {
+      if (restartScheduled) {
+        return {
+          mode: 'built',
+          message: `Built ${fromCommit} -> ${toCommit}. A proxy restart is already scheduled; run "custgrav proxy restart" if needed.`,
+        };
+      }
       const binPath = path.join(repoRoot, 'packages', 'cli', 'bin.mjs');
       const hasValidPort = Number.isInteger(activePort) && activePort >= 1 && activePort <= 65535;
       const hasValidDataDir =
@@ -160,12 +172,17 @@ export async function startStandaloneService(
         options.dataDirectory,
         ...(options.advertiseModelUrl ? ['--model-url'] : []),
       ];
+      const childEnv =
+        process.platform === 'win32'
+          ? { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' }
+          : { ...process.env };
       await new Promise<void>((resolve, reject) => {
         const child = spawn(process.execPath, restartArgs, {
           cwd: repoRoot,
           detached: true,
           stdio: 'ignore',
           windowsHide: true,
+          env: childEnv,
         });
         child.once('error', reject);
         child.once('spawn', () => {
@@ -173,6 +190,11 @@ export async function startStandaloneService(
           resolve();
         });
       });
+      restartScheduled = true;
+      const resetTimer = setTimeout(() => {
+        restartScheduled = false;
+      }, 50_000);
+      resetTimer.unref?.();
       return {
         mode: 'standalone-restart',
         message: `Updated ${fromCommit} -> ${toCommit}. Restarting local proxy…`,

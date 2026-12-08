@@ -54,6 +54,7 @@ Object.defineProperty(exports, "parseDiscoveredReasoningMetadata", { enumerable:
 Object.defineProperty(exports, "parseReasoningEffortList", { enumerable: true, get: function () { return codex_auth_1.parseReasoningEffortList; } });
 const kernel_1 = require("../kernel/index.js");
 const generation_probe_1 = require("../engine/generation-probe");
+const model_cache_1 = require("../engine/model-cache");
 const schema_validator_1 = require("../vault/schema-validator");
 const crypto_store_1 = require("../vault/crypto-store");
 const google_accounts_1 = require("../fleet/google-accounts");
@@ -133,15 +134,15 @@ function requestJson(urlValue, headers = {}, allowUnauthorized = false, method =
                 const status = res.statusCode || 502;
                 const text = Buffer.concat(chunks).toString('utf8');
                 try {
-                    finish(undefined, { status, data: text ? JSON.parse(text) : {} });
+                    finish(undefined, { status, data: text ? JSON.parse(text) : {}, headers: res.headers });
                 }
                 catch {
-                    finish(undefined, { status, data: null });
+                    finish(undefined, { status, data: null, headers: res.headers });
                 }
             });
         });
         timer = setTimeout(() => {
-            finish(new Error('Connection timed out after 10 seconds'));
+            finish(new Error(`Connection timed out after ${Math.round(timeoutMs / 1000)} seconds`));
             req.destroy();
         }, timeoutMs);
         req.on('error', (error) => finish(error));
@@ -439,6 +440,9 @@ function execFileAsync(file, args, options) {
             windowsHide: true,
             encoding: 'utf8',
             maxBuffer: 4 * 1024 * 1024,
+            ...(process.platform === 'win32'
+                ? { env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' } }
+                : {}),
         }, (error, stdout, stderr) => {
             if (error) {
                 const rawDetail = (stderr || stdout || error.message || '')
@@ -647,6 +651,12 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
         ...overrides,
     };
     let updateInProgress = false;
+    let lastFailedBuildCommit = '';
+    let lastFailedBuildRequiresCi = false;
+    let lastGatewayEtag;
+    let lastGatewayEtagUrl;
+    let lastGatewaySyncAt = 0;
+    let inFlightGatewaySync;
     const pending = new Map();
     let loginController;
     function pendingAccount(id) {
@@ -875,6 +885,15 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
         }
         if (connection.dashboardUrl)
             connection.dashboardUrl = checkedUrl(connection.dashboardUrl).toString();
+        const nextAutoSync = typeof input?.autoSync === 'boolean'
+            ? input.autoSync
+            : typeof previous.autoSync === 'boolean'
+                ? previous.autoSync
+                : undefined;
+        if (nextAutoSync !== undefined)
+            connection.autoSync = nextAutoSync;
+        else
+            delete connection.autoSync;
         const useStoredToken = !input || input.token === undefined || (0, model_store_1.isMaskedSecret)(input.token);
         connection.token = useStoredToken
             ? (0, model_store_1.decodeSecret)(previous.token, codec)
@@ -1176,12 +1195,50 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
         };
         await Promise.all(Array.from({ length: Math.min(4, entries.length) }, () => worker()));
     }
-    async function gatewayModels(input) {
+    async function gatewayModels(input, options) {
         const connection = resolveGateway(input);
-        const response = await requestJson(`${connection.url}/models`, { Authorization: `Bearer ${connection.token}` });
+        const headers = { Authorization: `Bearer ${connection.token}` };
+        if (options?.ifNoneMatch)
+            headers['If-None-Match'] = options.ifNoneMatch;
+        const response = await requestJson(`${connection.url}/models`, headers, false, 'GET', undefined, options?.timeoutMs ?? 10000);
+        const rawEtag = response.headers?.etag;
+        const etag = typeof rawEtag === 'string' && rawEtag.trim() ? rawEtag.trim() : undefined;
+        if (response.status === 304) {
+            return { connection, notModified: true, etag, models: [] };
+        }
         if (response.status !== 200)
             throw new Error(statusError(response.status));
-        return { connection, models: parseModels(response.data) };
+        const payload = response.data;
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload) || !Array.isArray(payload.models)) {
+            throw new Error('Invalid gateway models response');
+        }
+        return { connection, notModified: false, etag, models: parseModels(payload) };
+    }
+    function buildIncomingGatewayModels(models, connection) {
+        return models.map((model) => {
+            const validDefaultEffort = model.defaultReasoningEffort &&
+                (!model.supportedReasoningEfforts || model.supportedReasoningEfforts.includes(model.defaultReasoningEffort))
+                ? model.defaultReasoningEffort
+                : undefined;
+            return {
+                name: `models/gateway-${model.id}`,
+                externalModelName: model.id,
+                displayName: `${model.displayName} (Gateway)`,
+                provider: 'google',
+                apiFormat: 'google',
+                gateway: true,
+                contextWindow: model.contextWindow ?? 128000,
+                supportsVision: model.supportsVision ?? false,
+                supportsThinking: model.supportsThinking ?? model.supportedReasoningEfforts?.some((effort) => effort !== 'none') ?? false,
+                ...(model.supportsPdf !== undefined ? { supportsPdf: model.supportsPdf } : {}),
+                ...(model.supportedReasoningEfforts ? { supportedReasoningEfforts: model.supportedReasoningEfforts } : {}),
+                ...(validDefaultEffort ? { defaultReasoningEffort: validDefaultEffort } : {}),
+                ...(model.maxOutputTokens ? { maxOutputTokens: model.maxOutputTokens } : {}),
+                apiUrl: `${connection.url}/v1beta`,
+                apiKey: connection.token,
+                enabled: true,
+            };
+        });
     }
     async function refreshModelMetadata(modelName, externalModelNameOverride) {
         const normalizedName = typeof modelName === 'string' ? modelName.trim() : '';
@@ -1576,11 +1633,21 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
         },
         getGateway() {
             const connection = gatewayRaw();
-            return { ...connection, token: connection.token ? '********' : '' };
+            return {
+                ...connection,
+                token: connection.token ? '********' : '',
+                ...(typeof connection.autoSync === 'boolean' ? { autoSync: connection.autoSync } : {}),
+            };
         },
         saveGateway(input) {
             const connection = resolveGateway(input);
-            (0, model_store_1.writeJsonAtomic)(gatewayFile, { ...connection, token: codec.encryptString(connection.token) });
+            const stored = { ...connection, token: codec.encryptString(connection.token || '') };
+            if (connection.autoSync === undefined)
+                delete stored.autoSync;
+            (0, model_store_1.writeJsonAtomic)(gatewayFile, stored);
+            lastGatewayEtag = undefined;
+            lastGatewayEtagUrl = undefined;
+            lastGatewaySyncAt = 0;
             return { success: true };
         },
         async testGateway(input) {
@@ -1588,36 +1655,158 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
             return { success: true, message: `Gateway authenticated; ${models.length} model aliases available`, models };
         },
         async importGatewayModels(input) {
-            const { connection, models } = await gatewayModels(input);
+            const { connection, models, etag } = await gatewayModels(input);
             if (!models.length)
                 throw new Error('Gateway has no model aliases. Add them in the dashboard first.');
-            const incoming = models.map((model) => {
-                const validDefaultEffort = model.defaultReasoningEffort &&
-                    (!model.supportedReasoningEfforts || model.supportedReasoningEfforts.includes(model.defaultReasoningEffort))
-                    ? model.defaultReasoningEffort
-                    : undefined;
-                return {
-                    name: `models/gateway-${model.id}`,
-                    externalModelName: model.id,
-                    displayName: `${model.displayName} (Gateway)`,
-                    provider: 'google',
-                    apiFormat: 'google',
-                    gateway: true,
-                    contextWindow: model.contextWindow ?? 128000,
-                    supportsVision: model.supportsVision ?? false,
-                    supportsThinking: model.supportsThinking ?? model.supportedReasoningEfforts?.some((effort) => effort !== 'none') ?? false,
-                    ...(model.supportsPdf !== undefined ? { supportsPdf: model.supportsPdf } : {}),
-                    ...(model.supportedReasoningEfforts ? { supportedReasoningEfforts: model.supportedReasoningEfforts } : {}),
-                    ...(validDefaultEffort ? { defaultReasoningEffort: validDefaultEffort } : {}),
-                    ...(model.maxOutputTokens ? { maxOutputTokens: model.maxOutputTokens } : {}),
-                    apiUrl: `${connection.url}/v1beta`,
-                    apiKey: connection.token,
-                    enabled: true,
-                };
+            const incoming = buildIncomingGatewayModels(models, connection);
+            const reconciled = await store.reconcileGatewayModelsAsync(incoming, {
+                gatewayOrigin: new URL(connection.url).origin,
+                pruneRemoved: true,
             });
-            const count = store.import({ models: incoming });
-            (0, model_store_1.writeJsonAtomic)(gatewayFile, { ...connection, token: codec.encryptString(connection.token) });
-            return { success: true, count };
+            const autoSync = connection.autoSync === undefined ? true : connection.autoSync;
+            (0, model_store_1.writeJsonAtomic)(gatewayFile, {
+                ...connection,
+                autoSync,
+                token: codec.encryptString(connection.token || ''),
+            });
+            lastGatewayEtag = etag;
+            lastGatewayEtagUrl = connection.url;
+            lastGatewaySyncAt = dependencies.now();
+            if (reconciled.changed)
+                (0, model_cache_1.invalidateCustomModelsCache)();
+            return { success: true, count: reconciled.count };
+        },
+        async syncGatewayModels(options = {}) {
+            const force = options.force === true;
+            const bypassEtag = options.bypassEtag === true;
+            const minIntervalMs = typeof options.minIntervalMs === 'number' && Number.isFinite(options.minIntervalMs)
+                ? Math.min(300000, Math.max(0, options.minIntervalMs))
+                : 15000;
+            while (inFlightGatewaySync) {
+                if (!bypassEtag)
+                    return inFlightGatewaySync;
+                await inFlightGatewaySync;
+            }
+            const task = (async () => {
+                let tokenForRedact = '';
+                try {
+                    const raw = gatewayRaw();
+                    if (!raw.token) {
+                        return {
+                            success: true,
+                            status: 'skipped',
+                            added: 0,
+                            updated: 0,
+                            removed: 0,
+                            skippedCollisions: 0,
+                            count: 0,
+                            changed: false,
+                            reason: 'unconfigured',
+                        };
+                    }
+                    if (!force && raw.autoSync !== true) {
+                        return {
+                            success: true,
+                            status: 'skipped',
+                            added: 0,
+                            updated: 0,
+                            removed: 0,
+                            skippedCollisions: 0,
+                            count: 0,
+                            changed: false,
+                            reason: 'disabled',
+                        };
+                    }
+                    const now = dependencies.now();
+                    if (!force && lastGatewaySyncAt > 0 && now - lastGatewaySyncAt < minIntervalMs) {
+                        return {
+                            success: true,
+                            status: 'skipped',
+                            added: 0,
+                            updated: 0,
+                            removed: 0,
+                            skippedCollisions: 0,
+                            count: 0,
+                            changed: false,
+                            reason: 'cooldown',
+                        };
+                    }
+                    try {
+                        tokenForRedact = (0, model_store_1.decodeSecret)(raw.token, codec);
+                    }
+                    catch {
+                        tokenForRedact = '';
+                    }
+                    const resolvedUrl = checkedUrl(raw.url).toString().replace(/\/$/, '');
+                    lastGatewaySyncAt = now;
+                    const ifNoneMatch = !bypassEtag && lastGatewayEtag && lastGatewayEtagUrl === resolvedUrl ? lastGatewayEtag : undefined;
+                    const result = await gatewayModels(undefined, {
+                        ifNoneMatch,
+                        timeoutMs: force ? 10000 : 4000,
+                    });
+                    tokenForRedact = result.connection.token || tokenForRedact;
+                    if (result.notModified) {
+                        if (result.etag) {
+                            lastGatewayEtag = result.etag;
+                            lastGatewayEtagUrl = result.connection.url;
+                        }
+                        const gatewayOrigin = new URL(result.connection.url).origin;
+                        const existingCount = store
+                            .read()
+                            .filter((entry) => entry.gateway === true && (0, model_store_1.parseUrlOrigin)(entry.apiUrl) === gatewayOrigin).length;
+                        return {
+                            success: true,
+                            status: 'unchanged',
+                            added: 0,
+                            updated: 0,
+                            removed: 0,
+                            skippedCollisions: 0,
+                            count: existingCount,
+                            changed: false,
+                            reason: 'not-modified',
+                        };
+                    }
+                    const incoming = buildIncomingGatewayModels(result.models, result.connection);
+                    const reconciled = await store.reconcileGatewayModelsAsync(incoming, {
+                        gatewayOrigin: new URL(result.connection.url).origin,
+                        pruneRemoved: true,
+                    });
+                    lastGatewayEtag = result.etag;
+                    lastGatewayEtagUrl = result.connection.url;
+                    if (reconciled.changed)
+                        (0, model_cache_1.invalidateCustomModelsCache)();
+                    return {
+                        success: true,
+                        status: reconciled.changed ? 'synced' : 'unchanged',
+                        ...reconciled,
+                        ...(reconciled.changed ? {} : { reason: 'no-diff' }),
+                    };
+                }
+                catch (error) {
+                    const rawMessage = error instanceof Error ? error.message : String(error || 'Gateway sync failed');
+                    const sanitizedError = (tokenForRedact ? rawMessage.split(tokenForRedact).join('[REDACTED]') : rawMessage).trim();
+                    return {
+                        success: true,
+                        status: 'offline',
+                        added: 0,
+                        updated: 0,
+                        removed: 0,
+                        skippedCollisions: 0,
+                        count: 0,
+                        changed: false,
+                        reason: 'error',
+                        error: sanitizedError || 'Gateway sync failed',
+                    };
+                }
+            })();
+            let settled;
+            settled = task.finally(() => {
+                if (inFlightGatewaySync === settled) {
+                    inFlightGatewaySync = undefined;
+                }
+            });
+            inFlightGatewaySync = settled;
+            return settled;
         },
         async openDashboard() {
             const connection = gatewayRaw();
@@ -1632,7 +1821,7 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
                 'User-Agent': 'custgrav',
             });
             if (response.status !== 200) {
-                throw new Error(response.status === 403
+                throw new Error(response.status === 403 || response.status === 429
                     ? 'GitHub API rate limit reached. Try again later.'
                     : `GitHub update check failed (HTTP ${response.status}).`);
             }
@@ -1763,8 +1952,9 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
                     throw new Error(`Could not resolve upstream origin/${UPSTREAM_BRANCH} commit SHA.`);
                 }
                 const targetCommit = targetFull.slice(0, 7);
+                const targetLower = targetFull.toLowerCase();
                 const runtimeBase = (dependencies.upstreamBaseCommit || inspection.installedCommit || '').trim().toLowerCase();
-                const alreadyMerged = fromFull.toLowerCase() === targetFull.toLowerCase();
+                const alreadyMerged = fromFull.toLowerCase() === targetLower;
                 let repoVersion = '';
                 try {
                     const parsedPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
@@ -1774,9 +1964,11 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
                 catch {
                     /* ignore when mock repoRoot has no package.json */
                 }
-                const runtimeMatchesTarget = runtimeBase.length > 0
-                    ? GIT_SHA_RE.test(runtimeBase) && targetFull.toLowerCase().startsWith(runtimeBase)
-                    : repoVersion.length === 0 || repoVersion === buildInfo.version;
+                const buildFailedForTarget = lastFailedBuildCommit.length > 0 && lastFailedBuildCommit === targetLower;
+                const runtimeMatchesTarget = !buildFailedForTarget &&
+                    (runtimeBase.length > 0
+                        ? GIT_SHA_RE.test(runtimeBase) && targetLower.startsWith(runtimeBase)
+                        : repoVersion.length === 0 || repoVersion === buildInfo.version);
                 if (alreadyMerged && runtimeMatchesTarget) {
                     return {
                         success: true,
@@ -1812,6 +2004,9 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
                         /* proceed to rebuild if running commit is outside shallow history */
                     }
                 }
+                else if (buildFailedForTarget && lastFailedBuildRequiresCi) {
+                    lockfileChanged = true;
+                }
                 const effectiveFrom = alreadyMerged && runtimeBase.length >= 7 ? runtimeBase.slice(0, 7) : fromCommit;
                 const toCommit = toFull.slice(0, 7);
                 const runNpm = (npmArgs, timeout) => process.platform === 'win32'
@@ -1828,6 +2023,8 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
                         await runNpm(['ci', '--ignore-scripts'], 300000);
                     }
                     catch (installError) {
+                        lastFailedBuildCommit = targetLower;
+                        lastFailedBuildRequiresCi = true;
                         const detail = installError instanceof Error ? installError.message : 'npm ci failed.';
                         return {
                             success: false,
@@ -1839,9 +2036,18 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
                         };
                     }
                 }
-                await runNpm(['run', 'build'], 120000);
-                if (!fs.existsSync(path.join(repoRoot, 'packages', 'runtime', 'dist', 'manifest.json'))) {
-                    throw new Error('Build completed without generating packages/runtime/dist/manifest.json.');
+                try {
+                    await runNpm(['run', 'build'], 120000);
+                    if (!fs.existsSync(path.join(repoRoot, 'packages', 'runtime', 'dist', 'manifest.json'))) {
+                        throw new Error('Build completed without generating packages/runtime/dist/manifest.json.');
+                    }
+                    lastFailedBuildCommit = '';
+                    lastFailedBuildRequiresCi = false;
+                }
+                catch (buildError) {
+                    lastFailedBuildCommit = targetLower;
+                    lastFailedBuildRequiresCi = false;
+                    throw buildError;
                 }
                 const outcome = (await onApplyUpdate?.({
                     repoRoot,
@@ -1873,6 +2079,7 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
                 updateInProgress = false;
             }
         },
+        isUpdateInProgress: () => updateInProgress,
         async openUpstreamUrl(targetUrl) {
             const url = isAllowedUpstreamUrl(targetUrl);
             if (!url) {

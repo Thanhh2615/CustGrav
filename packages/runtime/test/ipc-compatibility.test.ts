@@ -168,6 +168,7 @@ describe('standalone custom model addon', () => {
       'storage:save-gateway',
       'storage:test-gateway',
       'storage:import-gateway-models',
+      'storage:sync-gateway-models',
       'storage:open-gateway-dashboard',
       'storage:google-login',
       'storage:google-login-cancel',
@@ -223,6 +224,158 @@ describe('standalone custom model addon', () => {
       success: false,
       updateCommand: expect.stringContaining('git pull --ff-only'),
     });
+  });
+
+  it('resets relaunchScheduled when quit throws and after 50s fallback, and refuses dangling symlink at helperPath', async () => {
+    const fixture = createFixture();
+    const relaunch = vi.fn();
+    let shouldThrow = true;
+    const quit = vi.fn(() => {
+      if (shouldThrow) throw new Error('simulated quit failure');
+    });
+    (fixture.app as Record<string, unknown>).relaunch = relaunch;
+    (fixture.app as Record<string, unknown>).quit = quit;
+    vi.useFakeTimers();
+    try {
+      await expect(fixture.invoke('storage:restart-runtime')).resolves.toMatchObject({
+        success: true,
+        mode: 'app-relaunch',
+      });
+      await vi.advanceTimersByTimeAsync(150);
+      expect(relaunch).toHaveBeenCalledTimes(1);
+      expect(quit).toHaveBeenCalledTimes(1);
+
+      // Because quit() threw, relaunchScheduled must have reset so a retry is not ignored
+      shouldThrow = false;
+      await expect(fixture.invoke('storage:restart-runtime')).resolves.toMatchObject({
+        success: true,
+        mode: 'app-relaunch',
+      });
+      await vi.advanceTimersByTimeAsync(150);
+      expect(relaunch).toHaveBeenCalledTimes(2);
+      expect(quit).toHaveBeenCalledTimes(2);
+
+      // Even if quit() does not throw (e.g., before-quit cancels exit), 50s fallback resets relaunchScheduled
+      await vi.advanceTimersByTimeAsync(50_000);
+      await expect(fixture.invoke('storage:restart-runtime')).resolves.toMatchObject({
+        success: true,
+        mode: 'app-relaunch',
+      });
+      await vi.advanceTimersByTimeAsync(150);
+      expect(relaunch).toHaveBeenCalledTimes(3);
+      expect(quit).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Dangling symlink at helperPath must be refused via lstatSync even when existsSync returns false
+    const fakeRepo = mkdtempSync(path.join(tmpdir(), 'custgrav-ipc-repo-'));
+    fixtureHomes.push(fakeRepo);
+    const cliBin = path.join(fakeRepo, 'packages', 'cli', 'bin.mjs');
+    fs.mkdirSync(path.dirname(cliBin), { recursive: true });
+    fs.writeFileSync(cliBin, 'process.exit(0);\n', 'utf8');
+    fs.mkdirSync(path.join(fakeRepo, 'packages', 'runtime', 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(fakeRepo, 'packages', 'runtime', 'dist', 'manifest.json'), '{"version":1}\n', 'utf8');
+
+    const handlers = new Map<string, Handler>();
+    const symlinkHome = mkdtempSync(path.join(tmpdir(), 'custgrav-ipc-symlink-'));
+    fixtureHomes.push(symlinkHome);
+    const wrappedFs = {
+      ...fs,
+      existsSync: (target: fs.PathLike) =>
+        String(target).includes('custgrav-apply-update-') ? false : fs.existsSync(target),
+      lstatSync: ((target: fs.PathLike, ...rest: unknown[]) =>
+        String(target).includes('custgrav-apply-update-')
+          ? ({ isSymbolicLink: () => true } as fs.Stats)
+          : (fs.lstatSync as (...args: unknown[]) => fs.Stats)(target, ...rest)) as typeof fs.lstatSync,
+    };
+    const customIpc = loadModule('customIpc', {
+      electron: {
+        app: { isPackaged: false, getPath: () => symlinkHome, quit: vi.fn(), relaunch: vi.fn() },
+        ipcMain: { handle: (channel: string, handler: Handler) => handlers.set(channel, handler) },
+        shell: { openExternal: vi.fn() },
+      },
+      path,
+      'node:path': path,
+      'node:fs': wrappedFs,
+      'node:child_process': { spawn: vi.fn() },
+      '../vault/crypto-store': {
+        encryptString: (value: string) => value,
+        decryptString: (value: string) => value,
+      },
+      '../catalog/model-management': {
+        createModelManager: (dir: string, codecArg: unknown, openExt: (u: string) => Promise<void>) =>
+          createModelManager(dir, codecArg as { encryptString(v: string): string; decryptString(v: string): string }, openExt, {
+            inspectAutoUpdate: () => ({
+              canAutoUpdate: true,
+              mode: 'desktop-staged',
+              repoRoot: fakeRepo,
+              resources: fakeRepo,
+              currentBranch: 'main',
+              updateCommand: 'git pull --ff-only',
+            }),
+            runCommand: async (_file, args) => {
+              if (args.includes('HEAD')) return { stdout: '1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', stderr: '' };
+              if (args.includes('origin/main')) return { stdout: '2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', stderr: '' };
+              return { stdout: '', stderr: '' };
+            },
+          }),
+      },
+      '../catalog/model-actions': { createModelActions },
+    }, { Error });
+    customIpc.registerCustomModelHandlers();
+    const applyHandler = handlers.get('storage:apply-upstream-update')!;
+    await expect(applyHandler({ senderFrame: { url: 'https://127.0.0.1:50999/' } })).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining('Refusing to overwrite symlinked updater helper path'),
+    });
+  });
+
+  it('rejects storage:restart-runtime while storage:apply-upstream-update is in flight', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'custgrav-actions-lock-'));
+    fixtureHomes.push(home);
+    let releaseGit!: () => void;
+    const gitGate = new Promise<void>((resolve) => {
+      releaseGit = resolve;
+    });
+    const manager = createModelManager(
+      home,
+      {
+        encryptString: (v) => v,
+        decryptString: (v) => v,
+      },
+      async () => undefined,
+      {
+        inspectAutoUpdate: () => ({
+          canAutoUpdate: true,
+          mode: 'desktop-staged',
+          repoRoot: home,
+          currentBranch: 'main',
+          updateCommand: 'git pull --ff-only && npm run build && custgrav up',
+        }),
+        runCommand: async () => {
+          await gitGate;
+          throw new Error('stop after gate');
+        },
+      },
+    );
+    const onRestartRuntime = vi.fn(() => ({ mode: 'app-relaunch' as const, message: 'Restarting Antigravity…' }));
+    const actions = createModelActions(manager, { onRestartRuntime });
+
+    const pendingUpdate = actions['storage:apply-upstream-update']() as Promise<{ success: boolean }>;
+    await expect(actions['storage:restart-runtime']()).resolves.toEqual({
+      success: false,
+      error: 'An update is currently running. Wait for it to finish before restarting.',
+    });
+    expect(onRestartRuntime).not.toHaveBeenCalled();
+
+    releaseGit();
+    await expect(pendingUpdate).resolves.toMatchObject({ success: false });
+    await expect(actions['storage:restart-runtime']()).resolves.toMatchObject({
+      success: true,
+      mode: 'app-relaunch',
+    });
+    expect(onRestartRuntime).toHaveBeenCalledTimes(1);
   });
 
   it('persists, masks, edits and deletes models using the existing configuration location', async () => {
@@ -423,5 +576,19 @@ describe('standalone custom model addon', () => {
     expect(fixture.showOpenDialog).not.toHaveBeenCalled();
     expect(fixture.showItemInFolder).not.toHaveBeenCalled();
     expect(fixture.writeFile).not.toHaveBeenCalled();
+  });
+
+  it('validates storage:sync-gateway-models options payload and returns unconfigured when no gateway token is stored', async () => {
+    const fixture = createFixture();
+    await expect(fixture.invoke('storage:sync-gateway-models', ['invalid'])).resolves.toEqual({
+      success: false,
+      error: 'Invalid gateway sync options',
+    });
+    await expect(fixture.invoke('storage:sync-gateway-models', { force: true, minIntervalMs: 5000 })).resolves.toMatchObject({
+      success: true,
+      status: 'skipped',
+      changed: false,
+      reason: 'unconfigured',
+    });
   });
 });

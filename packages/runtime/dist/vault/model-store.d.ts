@@ -15,6 +15,19 @@ export interface ReasoningEffortTarget {
     externalModelName?: string;
     apiFormat?: string;
 }
+export interface GatewayReconcileOptions {
+    gatewayOrigin: string;
+    pruneRemoved?: boolean;
+}
+export interface GatewayReconcileResult {
+    added: number;
+    updated: number;
+    removed: number;
+    skippedCollisions: number;
+    count: number;
+    changed: boolean;
+}
+export declare function parseUrlOrigin(value: unknown): string | undefined;
 export interface ModelEntry {
     name: string;
     provider: string;
@@ -107,6 +120,9 @@ export declare class ModelStore {
     private applyImport;
     import(payload: unknown): number;
     importAsync(payload: unknown): Promise<number>;
+    private applyReconcileGatewayModels;
+    reconcileGatewayModels(incoming: ModelEntry[], options: GatewayReconcileOptions): GatewayReconcileResult;
+    reconcileGatewayModelsAsync(incoming: ModelEntry[], options: GatewayReconcileOptions): Promise<GatewayReconcileResult>;
     export(): {
         version: number;
         models: ModelEntry[];

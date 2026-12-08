@@ -4,8 +4,12 @@ const __electron = require('electron');
 const __modules = {
   './types': function (exports, module) {
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.requireSuccess = exports.storageAPI = exports.STATIC_GOOGLE_PROVIDERS = exports.STATIC_ANTHROPIC_PROVIDERS = exports.LEGACY_ANTHROPIC_PROVIDERS = exports.ADAPTIVE_ANTHROPIC_PATTERN = exports.NO_THINK_PREFIX_PATTERN = exports.STANDARD_DEFAULT_EFFORTS = exports.NORMAL_REASONING_EFFORTS = exports.PROVIDER_DISPLAY_LABELS = exports.UI_PREFS_KEY = exports.PICKER_CACHE_KEY = void 0;
+exports.storageAPI = exports.STATIC_GOOGLE_PROVIDERS = exports.STATIC_ANTHROPIC_PROVIDERS = exports.LEGACY_ANTHROPIC_PROVIDERS = exports.ADAPTIVE_ANTHROPIC_PATTERN = exports.NO_THINK_PREFIX_PATTERN = exports.STANDARD_DEFAULT_EFFORTS = exports.NORMAL_REASONING_EFFORTS = exports.PROVIDER_DISPLAY_LABELS = exports.UI_PREFS_KEY = exports.PICKER_CACHE_KEY = void 0;
 exports.createPreloadState = createPreloadState;
+exports.requireSuccess = requireSuccess;
+exports.assertIpcValue = assertIpcValue;
+exports.assertIpcArray = assertIpcArray;
+exports.formatErrorMessage = formatErrorMessage;
 /** Shared types, constants, runtime state, and IPC bridge for the sandboxed custom-model preload. */
 const electron_1 = __electron;
 exports.PICKER_CACHE_KEY = 'agy_custom_models_picker_cache_v1';
@@ -75,9 +79,12 @@ function createPreloadState() {
         knownNativeLabels: new Set(),
         customCatalogLabels: new Map(),
         ambiguousCustomModels: new Set(),
+        pendingApplyNotice: undefined,
         onSyncModelTriggerEffort: () => { },
         onRenderCustomModelsList: async () => { },
         onModelsChanged: async () => { },
+        onNotifyConfigChange: () => { },
+        onRequestRestart: () => { },
         onRenderGoogleFleet: () => { },
         onRefreshFleetQuotas: async () => { },
         onFindSettingsMount: () => null,
@@ -107,17 +114,40 @@ exports.storageAPI = {
     applyUpstreamUpdate: () => electron_1.ipcRenderer.invoke('storage:apply-upstream-update'),
     openUpstreamUrl: (url) => electron_1.ipcRenderer.invoke('storage:open-upstream-url', url),
     restartRuntime: () => electron_1.ipcRenderer.invoke('storage:restart-runtime'),
+    syncGatewayModels: (options) => electron_1.ipcRenderer.invoke('storage:sync-gateway-models', options),
 };
-const requireSuccess = (result) => {
+function requireSuccess(result) {
     if (!result?.success)
         throw new Error(result?.error || 'The operation could not be completed.');
     return result;
-};
-exports.requireSuccess = requireSuccess;
+}
+function assertIpcValue(value, fallbackError) {
+    if (value && typeof value === 'object' && 'success' in value && value.success === false) {
+        const err = value.error;
+        throw new Error(typeof err === 'string' && err.trim() ? err : fallbackError);
+    }
+    return value;
+}
+function assertIpcArray(value, fallbackError) {
+    const checked = assertIpcValue(value, fallbackError);
+    if (!Array.isArray(checked))
+        throw new Error(fallbackError);
+    return checked;
+}
+function formatErrorMessage(error, fallback) {
+    if (error instanceof Error && error.message.trim())
+        return error.message;
+    if (typeof error === 'string') {
+        const cleaned = error.replace(/^Error:\s*/i, '').trim();
+        if (cleaned)
+            return cleaned;
+    }
+    return fallback;
+}
   },
   './theme-and-dom': function (exports, module) {
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.NATIVE_REFRESH_PATH = exports.NATIVE_SEARCH_PATH = exports.NATIVE_CHEVRON_RIGHT_PATH = void 0;
+exports.NATIVE_REFRESH_PATH = exports.NATIVE_SEARCH_PATH = exports.NATIVE_CHEVRON_RIGHT_PATH = exports.DEFAULT_UPDATE_CMD = exports.DEFAULT_UPSTREAM_REPO = void 0;
 exports.formatProviderDisplayName = formatProviderDisplayName;
 exports.sanitizeUpdateCommand = sanitizeUpdateCommand;
 exports.readUiPrefs = readUiPrefs;
@@ -173,6 +203,7 @@ exports.installStyles = installStyles;
 exports.hideUiTooltip = hideUiTooltip;
 exports.attachTooltip = attachTooltip;
 exports.openModal = openModal;
+exports.openConfirmModal = openConfirmModal;
 exports.isSettingsContent = isSettingsContent;
 exports.findRefreshButton = findRefreshButton;
 exports.captureScrollPosition = captureScrollPosition;
@@ -191,25 +222,29 @@ function formatProviderDisplayName(provider) {
         .map((part) => (/^[A-Z0-9]{2,}$/.test(part) ? part : part.charAt(0).toUpperCase() + part.slice(1)))
         .join(' ');
 }
+exports.DEFAULT_UPSTREAM_REPO = 'Thanhh2615/CustGrav';
+exports.DEFAULT_UPDATE_CMD = 'git pull --ff-only && npm run build && custgrav up';
 const ALLOWED_UPDATE_COMMANDS = new Set([
-    'git pull --ff-only && npm run build && custgrav up',
+    exports.DEFAULT_UPDATE_CMD,
     'git pull --ff-only && npm ci --ignore-scripts && npm run build && custgrav up',
     'npm ci --ignore-scripts && npm run build && custgrav up',
+    'npm i -g custgrav@latest',
 ]);
 function sanitizeUpdateCommand(raw) {
     if (typeof raw === 'string' && ALLOWED_UPDATE_COMMANDS.has(raw.trim()))
         return raw.trim();
-    return 'git pull --ff-only && npm run build && custgrav up';
+    return exports.DEFAULT_UPDATE_CMD;
 }
 function isSafeGithubRepoUrl(raw) {
     if (typeof raw !== 'string')
         return false;
     try {
         const parsed = new URL(raw);
+        const lowerPath = parsed.pathname.toLowerCase();
         return (parsed.origin === 'https://github.com' &&
             !parsed.username &&
             !parsed.password &&
-            (parsed.pathname === '/Thanhh2615/CustGrav' || parsed.pathname.startsWith('/Thanhh2615/CustGrav/')));
+            (lowerPath === '/thanhh2615/custgrav' || lowerPath.startsWith('/thanhh2615/custgrav/')));
     }
     catch {
         return false;
@@ -500,10 +535,10 @@ function createCustomModelIconSvg(size = 14) {
     grad.setAttribute('gradientUnits', 'userSpaceOnUse');
     const stop1 = document.createElementNS(ns, 'stop');
     stop1.setAttribute('offset', '0%');
-    stop1.setAttribute('stop-color', '#34D399');
+    stop1.setAttribute('stop-color', 'var(--agy-brand-start, #34D399)');
     const stop2 = document.createElementNS(ns, 'stop');
     stop2.setAttribute('offset', '100%');
-    stop2.setAttribute('stop-color', '#22D3EE');
+    stop2.setAttribute('stop-color', 'var(--agy-brand-end, #22D3EE)');
     grad.append(stop1, stop2);
     defs.append(grad);
     svg.append(defs);
@@ -852,7 +887,7 @@ function createInfoIcon(menu) {
         cloned.style.removeProperty('color');
         return cloned;
     }
-    return createNativeSvg(NATIVE_INFO_PATH, 13);
+    return createNativeSvg(NATIVE_INFO_PATH, 14);
 }
 function projectPickerModel(model) {
     return {
@@ -962,7 +997,8 @@ function element(tag, className = '', text = '') {
 }
 function setStatus(target, text, error = false) {
     target.textContent = text;
-    target.className = `agy-status${error ? ' agy-error' : ''}`;
+    target.classList.add('agy-status');
+    target.classList.toggle('agy-error', error);
 }
 function statusNode() {
     const node = element('div', 'agy-status');
@@ -986,15 +1022,18 @@ let isActionBusy = () => false;
 function setActionBusyGuard(guard) {
     isActionBusy = guard;
 }
-function button(label, action, status, primary = false, size = 'sm') {
+function button(label, action, status, primary = false, size = 'sm', options) {
     const node = element('button', `agy-btn agy-button agy-button-${size}${primary ? ' agy-primary' : ''}`, label);
     node.type = 'button';
+    if (options?.bypassBusyGuard)
+        node.dataset.agyBypassBusy = 'true';
     node.addEventListener('click', async () => {
         // Fleet saves read and replace complete model records. Other settings
         // actions must not submit an older record while that transaction is pending.
-        if (node.disabled || isActionBusy())
+        if (node.disabled || (!options?.bypassBusyGuard && isActionBusy()))
             return;
         node.disabled = true;
+        node.dataset.agyBusy = 'true';
         try {
             await action();
         }
@@ -1004,7 +1043,10 @@ function button(label, action, status, primary = false, size = 'sm') {
                 setStatus(target, error instanceof Error ? error.message : String(error), true);
         }
         finally {
-            node.disabled = false;
+            delete node.dataset.agyBusy;
+            if (node.dataset.agyLocked !== 'true' && !options?.keepDisabled?.()) {
+                node.disabled = false;
+            }
         }
     });
     return node;
@@ -1075,6 +1117,11 @@ function attachFieldInfo(control, tipText) {
         head = element('span', 'agy-field-head');
         label.insertBefore(head, titleNode);
         head.append(titleNode);
+    }
+    const existingInfo = head.querySelector(':scope > .agy-field-info');
+    if (existingInfo) {
+        attachTooltip(existingInfo, tipText);
+        return;
     }
     const infoBtn = element('button', 'agy-field-info');
     infoBtn.type = 'button';
@@ -1175,6 +1222,8 @@ function readJson(input, title) {
     }
 }
 function readNumber(input, title, minimum = 0) {
+    if (input.validity?.badInput)
+        throw new Error(`${title} must be a whole number of at least ${minimum}.`);
     if (!input.value.trim())
         return undefined;
     const value = Number(input.value);
@@ -1200,20 +1249,22 @@ function installStyles() {
     const style = element('style');
     style.id = 'agy-manager-style';
     style.textContent = `
-    #agy-custom-models-section,#agy-modal-overlay,#agy-update-toast{font-family:var(--font-sans,inherit);font-size:var(--text-base,14px);line-height:var(--text-base--line-height,1.428571);font-weight:var(--font-weight-normal,400);color:var(--foreground,#ededed);box-sizing:border-box}
-    #agy-custom-models-section *,#agy-modal-overlay *,#agy-update-toast *{box-sizing:border-box}
-    #agy-custom-models-section [hidden],#agy-modal-overlay [hidden],#agy-update-toast[hidden],#agy-update-toast [hidden]{display:none!important}
+    :root{--agy-brand-start:#34D399;--agy-brand-end:#22D3EE;--agy-primary-fb:#2f71e3;--agy-primary-ink-fb:#4d8df6;--agy-muted-fb:#8b8c94;--agy-success-fb:#4cc38a;--agy-error-fb:#e5484d;--agy-warn-fb:#e5a93c;--agy-toast-shadow-fb:0 12px 32px rgb(0 0 0 / 0.44)}
+    @media(prefers-color-scheme:light){:root{--agy-brand-start:#059669;--agy-brand-end:#0284c7;--agy-primary-fb:#1d4ed8;--agy-primary-ink-fb:#1d4ed8;--agy-muted-fb:#525252;--agy-success-fb:#16a34a;--agy-error-fb:#dc2626;--agy-warn-fb:#b45309;--agy-toast-shadow-fb:0 8px 24px rgb(0 0 0 / 0.12)}}
+    #agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast{font-family:var(--font-sans,inherit);font-size:var(--text-base,14px);line-height:var(--text-base--line-height,1.428571);font-weight:var(--font-weight-normal,400);color:var(--foreground,#ededed);box-sizing:border-box}
+    #agy-custom-models-section *,#agy-modal-overlay *,.agy-modal-overlay *,#agy-update-toast *{box-sizing:border-box}
+    #agy-custom-models-section [hidden],#agy-modal-overlay [hidden],.agy-modal-overlay [hidden],#agy-update-toast[hidden],#agy-update-toast [hidden]{display:none!important}
     .agy-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
     #agy-custom-models-section{margin:16px 0 0;padding:0;border:none;border-radius:0;background:transparent;min-width:0;display:flex;flex-direction:column;gap:16px}
     .agy-section-header{display:flex;flex-direction:column;gap:4px}
-    #agy-custom-models-section h2,#agy-custom-models-section h3{font-size:var(--text-base,14px);line-height:var(--text-base--line-height,1.428571);margin:0;color:var(--foreground,#ededed);font-weight:var(--font-weight-medium,500);letter-spacing:0;--agy-gsf-wdth:94}
-    #agy-modal-overlay h2{font-size:var(--text-lg,16px);line-height:var(--text-lg--line-height,1.5);margin:0;color:var(--foreground,#ededed);font-weight:var(--font-weight-medium,500);letter-spacing:0}
+    #agy-custom-models-section h2,#agy-custom-models-section h3{font-size:var(--text-base,14px);line-height:var(--text-base--line-height,1.428571);margin:0;color:var(--foreground,#ededed);font-weight:var(--font-weight-medium,500);letter-spacing:0}
+    #agy-modal-overlay h2,.agy-modal-overlay h2{font-size:var(--text-lg,16px);line-height:var(--text-lg--line-height,1.5);margin:0;color:var(--foreground,#ededed);font-weight:var(--font-weight-medium,500);letter-spacing:0}
     .agy-toolbar,.agy-actions,.agy-group-heading,.agy-row,.agy-row-top{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
     .agy-toolbar{justify-content:space-between;margin:0}
-    .agy-section-subtitle{margin:0;color:var(--muted-foreground,#8b8c94);font-size:var(--text-sm,12px);line-height:1.333333;font-weight:var(--font-weight-normal,400)}
+    .agy-section-subtitle{margin:0;color:var(--muted-foreground,var(--agy-muted-fb));font-size:var(--text-sm,12px);line-height:1.333333;font-weight:var(--font-weight-normal,400)}
     .agy-actions{margin:0;gap:8px}
     #agy-custom-models-section>.agy-actions{margin:0}
-    .agy-muted{margin:0;color:var(--muted-foreground,#8b8c94);font-size:var(--text-sm,12px);line-height:1.4;font-weight:var(--font-weight-normal,400);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+    .agy-muted{margin:0;color:var(--muted-foreground,var(--agy-muted-fb));font-size:var(--text-sm,12px);line-height:1.4;font-weight:var(--font-weight-normal,400);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
     .agy-controls-card,.agy-group-card,.agy-update-card,.agy-empty-card{border:1px solid var(--card-border,var(--border,rgb(255 255 255 / 0.08)));border-radius:var(--radius-xl,12px);background:color-mix(in srgb,var(--card,#161618) 65%,transparent);overflow:hidden}
     .agy-controls-card{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
     .agy-control-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 16px;border-left:1px solid var(--border,rgb(255 255 255 / 0.06))}
@@ -1222,10 +1273,10 @@ function installStyles() {
     .agy-control-label{font-size:var(--text-compact,13px);line-height:1.38;font-weight:var(--font-weight-medium,500);color:var(--foreground,#ededed)}
     .agy-control-desc{font-size:var(--text-sm,12px);line-height:1.333333}
     .agy-switch{appearance:none;position:relative;display:inline-flex;align-items:center;width:32px;height:18px;padding:0;border:none;border-radius:9999px;background-color:var(--secondary,rgb(255 255 255 / 0.14));cursor:pointer;flex-shrink:0;transition:background-color 140ms cubic-bezier(0.22,1,0.36,1)}
-    .agy-switch[aria-checked="true"]{background-color:var(--primary,#2f71e3)}
-    .agy-switch-thumb{display:inline-block;width:14px;height:14px;border-radius:9999px;background-color:#ffffff;box-shadow:0 1px 2px rgb(0 0 0 / 0.24);transform:translateX(2px);transition:transform 140ms cubic-bezier(0.22,1,0.36,1)}
+    .agy-switch[aria-checked="true"]{background-color:var(--primary,var(--agy-primary-fb))}
+    .agy-switch-thumb{display:inline-block;width:14px;height:14px;border-radius:9999px;background-color:var(--primary-foreground,#ffffff);box-shadow:0 1px 2px rgb(0 0 0 / 0.24);transform:translateX(2px);transition:transform 140ms cubic-bezier(0.22,1,0.36,1)}
     .agy-switch[aria-checked="true"] .agy-switch-thumb{transform:translateX(16px)}
-    .agy-switch:focus-visible,.agy-group-toggle:focus-visible,.agy-tab:focus-visible,.agy-field-info:focus-visible{outline:2px solid var(--nux-focus-ring,var(--focus-ring-color,color-mix(in srgb,var(--primary,#2f71e3) 50%,transparent)));outline-offset:2px}
+    .agy-switch:focus-visible,.agy-group-toggle:focus-visible,.agy-tab:focus-visible,.agy-field-info:focus-visible{outline:2px solid var(--nux-focus-ring,var(--focus-ring-color,color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 50%,transparent)));outline-offset:2px}
     #agy-config-tools-panel{display:flex;flex-direction:column;gap:12px}
     .agy-tools-bar{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:4px;border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-lg,8px);background:color-mix(in srgb,var(--card,#161618) 45%,transparent)}
     #agy-custom-models-section[data-config-open="false"] .agy-group-actions,#agy-custom-models-section[data-config-open="false"] .agy-row-secondary{display:none!important}
@@ -1235,10 +1286,10 @@ function installStyles() {
     .agy-group-header-info{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 220px}
     .agy-group-title-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
     .agy-group-toggle{appearance:none;display:inline-flex;align-items:center;gap:8px;padding:0;margin:0;border:none;border-radius:4px;background:transparent;color:var(--foreground,#ededed);cursor:pointer;text-align:left}
-    .agy-group-chevron{color:var(--muted-foreground,#8b8c94);transition:transform 140ms cubic-bezier(0.22,1,0.36,1);transform:rotate(90deg);flex-shrink:0}
-    .agy-group-toggle[aria-expanded="false"] .agy-group-chevron{transform:rotate(0deg)}
-    .agy-group-endpoint{padding-left:24px;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11px;letter-spacing:0.01em}
-    .agy-badge{display:inline-flex;align-items:center;padding:0;border-radius:4px;border:none;background:transparent;color:var(--muted-foreground,#8b8c94);font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11px;line-height:1.3;font-weight:var(--font-weight-normal,400);font-variant-numeric:tabular-nums}
+    .agy-group-chevron,.agy-fleet-chevron{color:var(--muted-foreground,var(--agy-muted-fb));transition:transform 140ms cubic-bezier(0.22,1,0.36,1);transform:rotate(90deg);flex-shrink:0}
+    .agy-group-toggle[aria-expanded="false"] .agy-group-chevron,.agy-fleet-toggle[aria-expanded="false"] .agy-fleet-chevron{transform:rotate(0deg)}
+    .agy-group-endpoint{padding-left:24px;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:var(--text-xs,11px);letter-spacing:0.01em}
+    .agy-badge{display:inline-flex;align-items:center;padding:0;border-radius:4px;border:none;background:transparent;color:var(--muted-foreground,var(--agy-muted-fb));font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:var(--text-xs,11px);line-height:1.3;font-weight:var(--font-weight-normal,400);font-variant-numeric:tabular-nums}
     .agy-group-count::before{content:"·";margin-right:8px;opacity:0.45}
     .agy-empty-card{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 16px;flex-wrap:wrap}
     #agy-custom-models-content .agy-row{flex-direction:column;align-items:stretch;gap:8px;border:none;border-top:1px solid var(--border,rgb(255 255 255 / 0.06));border-radius:0;padding:12px 16px;margin:0;background:transparent;transition:background-color 140ms cubic-bezier(0.22,1,0.36,1)}
@@ -1246,106 +1297,124 @@ function installStyles() {
     .agy-row-top{justify-content:space-between;align-items:center;gap:8px 16px}
     .agy-group-card>.agy-row:first-child{border-top:none}
     .agy-row:hover{background:color-mix(in srgb,var(--foreground,#ededed) 2.5%,transparent)}
-    #agy-modal-overlay .agy-row{border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-lg,8px);padding:8px 12px;margin-top:8px;background:var(--muted,rgb(255 255 255 / 0.04))}
+    #agy-modal-overlay .agy-row,.agy-modal-overlay .agy-row{border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-lg,8px);padding:8px 12px;margin-top:8px;background:var(--muted,rgb(255 255 255 / 0.04))}
+    .agy-diag-row-stack{flex-direction:column;align-items:stretch;gap:4px}
     .agy-row-info{flex:1 1 240px;min-width:160px;display:flex;flex-direction:column;gap:4px;overflow-wrap:anywhere}
     .agy-row-title{display:flex;align-items:center;gap:8px;font-size:var(--text-base,14px);font-weight:var(--font-weight-medium,500);line-height:1.35;color:var(--foreground,#ededed)}
     .agy-row-name{font-weight:var(--font-weight-medium,500);color:inherit}
-    .agy-row[data-enabled="false"] .agy-row-title{color:var(--muted-foreground,#8b8c94);font-weight:var(--font-weight-normal,400)}
+    .agy-row[data-enabled="false"] .agy-row-title{color:var(--muted-foreground,var(--agy-muted-fb));font-weight:var(--font-weight-normal,400)}
     .agy-row[data-enabled="false"] .agy-row-name{font-weight:var(--font-weight-normal,400)}
     .agy-row-sub{display:flex;align-items:center;gap:0;flex-wrap:wrap;row-gap:4px}
-    .agy-row-id{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:var(--text-sm,12px);line-height:1.333333;margin:0;color:var(--muted-foreground,#8b8c94)}
+    .agy-row-id{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:var(--text-sm,12px);line-height:1.333333;margin:0;color:var(--muted-foreground,var(--agy-muted-fb))}
     .agy-row-meta{display:inline-flex;align-items:center;gap:0;flex-wrap:wrap;row-gap:4px}
     .agy-pill{display:inline-flex;align-items:center;gap:4px;padding:0;border:none;border-radius:0;background:transparent;font-size:var(--text-sm,12px);line-height:1.333333;font-weight:var(--font-weight-normal,400);color:var(--secondary-foreground,#bcbdc6);font-variant-numeric:tabular-nums}
-    .agy-row-meta>.agy-pill::before{content:"·";margin:0 8px;color:var(--muted-foreground,#8b8c94);opacity:0.45}
-    .agy-pill-status[data-enabled="true"]{color:var(--success,#4cc38a)}
-    .agy-pill-status[data-enabled="false"]{color:var(--muted-foreground,#8b8c94)}
-    .agy-pill-accent{color:var(--primary,#4d8df6);font-weight:var(--font-weight-medium,500)}
+    .agy-row-meta>.agy-pill::before{content:"·";margin:0 8px;color:var(--muted-foreground,var(--agy-muted-fb));opacity:0.45}
+    .agy-pill-status[data-enabled="true"]{color:var(--success,var(--agy-success-fb))}
+    .agy-pill-status[data-enabled="false"]{color:var(--muted-foreground,var(--agy-muted-fb))}
+    .agy-pill-accent{color:var(--primary,var(--agy-primary-ink-fb));font-weight:var(--font-weight-medium,500)}
     .agy-row-primary{flex-shrink:0;gap:8px}
     .agy-row-secondary{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--border,rgb(255 255 255 / 0.06))}
     .agy-action-sep{width:1px;height:12px;margin:0 4px;background:var(--border,rgb(255 255 255 / 0.1));flex-shrink:0}
-    :where(#agy-custom-models-section,#agy-modal-overlay,#agy-update-toast) .agy-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;font-family:var(--font-sans,inherit);font-size:var(--text-compact,13px);font-weight:var(--font-weight-medium,500);line-height:1;height:28px;padding:0 12px;color:var(--secondary-foreground,#bcbdc6);background-color:var(--secondary,rgb(255 255 255 / 0.075));border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-md,6px);cursor:pointer;white-space:nowrap;user-select:none;transition:background-color 140ms cubic-bezier(0.22,1,0.36,1),border-color 140ms cubic-bezier(0.22,1,0.36,1),color 140ms cubic-bezier(0.22,1,0.36,1),opacity 140ms cubic-bezier(0.22,1,0.36,1),transform 120ms cubic-bezier(0.22,1,0.36,1)}
-    :where(#agy-custom-models-section,#agy-modal-overlay,#agy-update-toast) .agy-btn svg{width:14px;height:14px;flex-shrink:0;opacity:0.78}
-    :where(#agy-custom-models-section,#agy-modal-overlay,#agy-update-toast) .agy-btn:active:not(:disabled){transform:scale(0.98)}
-    :where(#agy-custom-models-section,#agy-modal-overlay,#agy-update-toast) .agy-btn.agy-button-xs{height:24px;padding:0 8px;font-size:var(--text-sm,12px);gap:4px}
-    :where(#agy-custom-models-section,#agy-modal-overlay,#agy-update-toast) .agy-btn.agy-btn-ghost{background-color:transparent;border-color:transparent;color:var(--muted-foreground,#8b8c94)}
-    :where(#agy-custom-models-section,#agy-modal-overlay,#agy-update-toast) .agy-btn.agy-btn-ghost:hover{background-color:color-mix(in srgb,var(--foreground,#ededed) 8%,transparent);border-color:var(--border,rgb(255 255 255 / 0.08));color:var(--foreground,#ededed)}
-    :where(#agy-custom-models-section,#agy-modal-overlay,#agy-update-toast) .agy-btn.agy-btn-state-on{background-color:color-mix(in srgb,var(--success,#4cc38a) 12%,transparent);border-color:color-mix(in srgb,var(--success,#4cc38a) 26%,transparent);color:var(--success,#4cc38a)}
-    :where(#agy-custom-models-section,#agy-modal-overlay,#agy-update-toast) .agy-btn.agy-btn-role-on{color:var(--primary,#4d8df6);border-color:color-mix(in srgb,var(--primary,#2f71e3) 34%,transparent);background-color:color-mix(in srgb,var(--primary,#2f71e3) 12%,transparent)}
-    :where(#agy-custom-models-section,#agy-modal-overlay,#agy-update-toast) .agy-btn.agy-btn-link{background:transparent;border-color:transparent;color:var(--muted-foreground,#8b8c94);padding:0 4px;font-weight:var(--font-weight-normal,400)}
-    :where(#agy-custom-models-section,#agy-modal-overlay,#agy-update-toast) .agy-btn.agy-btn-link:hover{background:transparent;border-color:transparent;color:var(--foreground,#ededed)}
-    .agy-ui-tooltip{box-sizing:border-box;position:fixed;inset:auto;z-index:1000001;max-width:280px;padding:8px 12px;border:1px solid var(--glass-border,var(--border,rgb(255 255 255 / 0.12)));border-radius:var(--radius-lg,8px);background-color:var(--glass,var(--card,#161618));color:var(--secondary-foreground,#bcbdc6);font-family:var(--font-sans,inherit);font-size:var(--text-sm,12px);line-height:1.45;font-weight:var(--font-weight-normal,400);box-shadow:inset 0 1px 0 var(--glass-highlight,rgb(255 255 255 / 0.08)),var(--glass-shadow,0 8px 20px rgb(0 0 0 / 0.36));pointer-events:none;white-space:normal}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;font-family:var(--font-sans,inherit);font-size:var(--text-compact,13px);font-weight:var(--font-weight-medium,500);line-height:1;height:28px;padding:0 12px;color:var(--secondary-foreground,#bcbdc6);background-color:var(--secondary,rgb(255 255 255 / 0.075));border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-md,6px);cursor:pointer;white-space:nowrap;user-select:none;transition:background-color 140ms cubic-bezier(0.22,1,0.36,1),border-color 140ms cubic-bezier(0.22,1,0.36,1),color 140ms cubic-bezier(0.22,1,0.36,1),opacity 140ms cubic-bezier(0.22,1,0.36,1),transform 120ms cubic-bezier(0.22,1,0.36,1)}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn svg{width:14px;height:14px;flex-shrink:0;opacity:0.78}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn:active:not(:disabled){transform:scale(0.98)}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn.agy-button-xs{height:24px;padding:0 8px;font-size:var(--text-sm,12px);gap:4px}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn.agy-btn-ghost{background-color:transparent;border-color:transparent;color:var(--muted-foreground,var(--agy-muted-fb))}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn.agy-btn-ghost:hover:not(:disabled){background-color:color-mix(in srgb,var(--foreground,#ededed) 8%,transparent);border-color:var(--border,rgb(255 255 255 / 0.08));color:var(--foreground,#ededed)}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn.agy-btn-state-on{background-color:color-mix(in srgb,var(--success,var(--agy-success-fb)) 12%,transparent);border-color:color-mix(in srgb,var(--success,var(--agy-success-fb)) 26%,transparent);color:var(--success,var(--agy-success-fb))}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn.agy-btn-role-on{color:var(--primary,var(--agy-primary-ink-fb));border-color:color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 34%,transparent);background-color:color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 12%,transparent)}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn.agy-btn-link{background:transparent;border-color:transparent;color:var(--muted-foreground,var(--agy-muted-fb));padding:0 4px;font-weight:var(--font-weight-normal,400)}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn.agy-btn-link:hover:not(:disabled){background:transparent;border-color:transparent;color:var(--foreground,#ededed)}
+    .agy-ui-tooltip{box-sizing:border-box;position:fixed;inset:auto;z-index:1000002;max-width:280px;padding:8px 12px;border:1px solid var(--glass-border,var(--border,rgb(255 255 255 / 0.12)));border-radius:var(--radius-lg,8px);background-color:var(--glass,var(--card,#161618));color:var(--secondary-foreground,#bcbdc6);font-family:var(--font-sans,inherit);font-size:var(--text-sm,12px);line-height:1.45;font-weight:var(--font-weight-normal,400);box-shadow:inset 0 1px 0 var(--glass-highlight,rgb(255 255 255 / 0.08)),var(--glass-shadow,0 8px 20px rgb(0 0 0 / 0.36));pointer-events:none;white-space:normal}
     .agy-ui-tooltip[hidden]{display:none!important}
     .agy-row-secondary .agy-btn-danger{margin-left:auto}
-    :where(#agy-custom-models-section,#agy-modal-overlay,#agy-update-toast) .agy-btn:hover{color:var(--foreground,#ededed);background-color:color-mix(in srgb,var(--foreground,#ededed) 12%,transparent);border-color:color-mix(in srgb,var(--foreground,#ededed) 14%,transparent)}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn:hover:not(:disabled){color:var(--foreground,#ededed);background-color:color-mix(in srgb,var(--foreground,#ededed) 12%,transparent);border-color:color-mix(in srgb,var(--foreground,#ededed) 14%,transparent)}
     #agy-custom-models-section .agy-tools-bar .agy-btn.agy-button-xs{background-color:transparent;border-color:transparent;color:var(--secondary-foreground,#bcbdc6);height:28px;padding:0 12px;border-radius:4px}
-    #agy-custom-models-section .agy-tools-bar .agy-btn.agy-button-xs:hover{background-color:color-mix(in srgb,var(--foreground,#ededed) 8%,transparent);border-color:transparent;color:var(--foreground,#ededed)}
-    :where(#agy-custom-models-section,#agy-modal-overlay,#agy-update-toast) .agy-btn.agy-btn-state-on:hover{background-color:color-mix(in srgb,var(--success,#4cc38a) 20%,transparent);border-color:color-mix(in srgb,var(--success,#4cc38a) 38%,transparent);color:var(--success,#4cc38a)}
-    :where(#agy-custom-models-section,#agy-modal-overlay,#agy-update-toast) .agy-btn.agy-btn-ghost.agy-btn-role-on:hover{color:var(--primary,#4d8df6);border-color:color-mix(in srgb,var(--primary,#2f71e3) 48%,transparent);background-color:color-mix(in srgb,var(--primary,#2f71e3) 20%,transparent)}
-    :where(#agy-custom-models-section,#agy-modal-overlay,#agy-update-toast) .agy-btn-danger:hover{color:var(--error,#e5484d)!important;border-color:color-mix(in srgb,var(--error,#e5484d) 28%,transparent)!important;background-color:color-mix(in srgb,var(--error,#e5484d) 12%,transparent)!important}
-    :where(#agy-custom-models-section,#agy-modal-overlay,#agy-update-toast) .agy-primary{background-color:var(--primary,#2f71e3);border-color:color-mix(in srgb,var(--primary,#2f71e3) 80%,#ffffff 20%);color:var(--primary-foreground,#ffffff);box-shadow:inset 0 1px 0 rgb(255 255 255 / 0.14)}
-    :where(#agy-custom-models-section,#agy-modal-overlay,#agy-update-toast) .agy-primary:hover{background-color:var(--primary,#2f71e3);border-color:color-mix(in srgb,var(--primary,#2f71e3) 80%,#ffffff 20%);color:var(--primary-foreground,#ffffff);opacity:0.92}
-    :where(#agy-custom-models-section,#agy-modal-overlay,#agy-update-toast) .agy-btn-contrast{background-color:var(--foreground,#ededed);border-color:var(--foreground,#ededed);color:var(--card,#141415);box-shadow:inset 0 1px 0 rgb(255 255 255 / 0.25)}
-    :where(#agy-custom-models-section,#agy-modal-overlay,#agy-update-toast) .agy-btn-contrast:hover{background-color:var(--foreground,#ededed);border-color:var(--foreground,#ededed);color:var(--card,#141415);opacity:0.9}
-    :where(#agy-custom-models-section,#agy-modal-overlay,#agy-update-toast) .agy-btn:disabled{opacity:0.48;cursor:wait}
-    #agy-custom-models-section :focus-visible:not(.no-focus-ring),#agy-modal-overlay :focus-visible:not(.no-focus-ring),#agy-update-toast :focus-visible:not(.no-focus-ring){outline:2px solid var(--nux-focus-ring,var(--focus-ring-color,color-mix(in srgb,var(--primary,#2f71e3) 50%,transparent)));outline-offset:2px}
-    .agy-status{color:var(--success,#4cc38a);font-size:var(--text-sm,12px);line-height:1.4;margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.agy-status:empty{display:none;margin:0}.agy-error{color:var(--error,#e5484d)}
+    #agy-custom-models-section .agy-tools-bar .agy-btn.agy-button-xs:hover:not(:disabled){background-color:color-mix(in srgb,var(--foreground,#ededed) 8%,transparent);border-color:transparent;color:var(--foreground,#ededed)}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn.agy-btn-state-on:hover:not(:disabled){background-color:color-mix(in srgb,var(--success,var(--agy-success-fb)) 20%,transparent);border-color:color-mix(in srgb,var(--success,var(--agy-success-fb)) 38%,transparent);color:var(--success,var(--agy-success-fb))}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn.agy-btn-role-on:hover:not(:disabled){color:var(--primary,var(--agy-primary-ink-fb));border-color:color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 48%,transparent);background-color:color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 20%,transparent)}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn.agy-btn-danger{color:var(--error,var(--agy-error-fb));border-color:color-mix(in srgb,var(--error,var(--agy-error-fb)) 22%,transparent);background-color:color-mix(in srgb,var(--error,var(--agy-error-fb)) 8%,transparent)}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn.agy-btn-ghost.agy-btn-danger{background-color:transparent;border-color:transparent;color:var(--muted-foreground,var(--agy-muted-fb))}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn.agy-btn-danger:hover:not(:disabled){color:var(--error,var(--agy-error-fb));border-color:color-mix(in srgb,var(--error,var(--agy-error-fb)) 32%,transparent);background-color:color-mix(in srgb,var(--error,var(--agy-error-fb)) 14%,transparent)}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-primary{background-color:var(--primary,var(--agy-primary-fb));border-color:color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 80%,#ffffff 20%);color:var(--primary-foreground,#ffffff);box-shadow:inset 0 1px 0 rgb(255 255 255 / 0.14)}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-primary:hover:not(:disabled){background-color:var(--primary,var(--agy-primary-fb));border-color:color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 80%,#ffffff 20%);color:var(--primary-foreground,#ffffff);opacity:0.92}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn-contrast{background-color:var(--foreground,#ededed);border-color:var(--foreground,#ededed);color:var(--card,#141415);box-shadow:inset 0 1px 0 rgb(255 255 255 / 0.25)}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn-contrast:hover:not(:disabled){background-color:var(--foreground,#ededed);border-color:var(--foreground,#ededed);color:var(--card,#141415);opacity:0.9}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn:disabled{opacity:0.48;cursor:not-allowed}
+    :where(#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast) .agy-btn:disabled[data-agy-busy="true"]{cursor:wait}
+    #agy-custom-models-section :focus-visible:not(.no-focus-ring),#agy-modal-overlay :focus-visible:not(.no-focus-ring),.agy-modal-overlay :focus-visible:not(.no-focus-ring),#agy-update-toast :focus-visible:not(.no-focus-ring){outline:2px solid var(--nux-focus-ring,var(--focus-ring-color,color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 50%,transparent)));outline-offset:2px}
+    .agy-status{color:var(--success,var(--agy-success-fb));font-size:var(--text-sm,12px);line-height:1.4;margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.agy-status:empty{display:none;margin:0}.agy-error{color:var(--error,var(--agy-error-fb))}
+    .agy-apply-notice{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:8px 12px;border:1px solid var(--border,rgb(255 255 255 / 0.1));border-left:2px solid var(--primary,var(--agy-primary-fb));border-radius:var(--radius-lg,8px);background:color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 5%,var(--card,#161618));font-size:var(--text-sm,12px);line-height:1.4}
+    .agy-apply-notice[data-scope="restart-required"]{border-left-color:var(--agy-warn-fb);background:color-mix(in srgb,var(--agy-warn-fb) 6%,var(--card,#161618))}
+    .agy-apply-notice[data-scope="next-request"]{border-left-color:var(--success,var(--agy-success-fb));background:color-mix(in srgb,var(--success,var(--agy-success-fb)) 5%,var(--card,#161618))}
+    .agy-apply-notice-copy{display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 260px;flex-wrap:wrap}
+    .agy-apply-notice-dot{width:6px;height:6px;border-radius:9999px;flex-shrink:0;background:var(--primary,var(--agy-primary-fb))}
+    .agy-apply-notice[data-scope="restart-required"] .agy-apply-notice-dot{background:var(--agy-warn-fb)}
+    .agy-apply-notice[data-scope="next-request"] .agy-apply-notice-dot{background:var(--success,var(--agy-success-fb))}
+    .agy-apply-notice-title{font-weight:var(--font-weight-medium,500);color:var(--foreground,#ededed)}
+    .agy-apply-notice-actions{display:inline-flex;align-items:center;gap:8px;flex-shrink:0}
     .agy-update-card>.agy-row:first-child{border-top:none}
-    .agy-update-auto{display:inline-flex;align-items:center;gap:8px;font-size:var(--text-sm,12px);color:var(--muted-foreground,#8b8c94);cursor:pointer;user-select:none}
-    .agy-update-auto input{width:auto!important;height:auto!important;margin:0;accent-color:var(--primary,#2f71e3)}
-    .agy-update-banner{display:flex;flex-direction:column;gap:0;margin:0;padding:0;border:none;border-top:1px solid var(--border,rgb(255 255 255 / 0.06));border-left:2px solid var(--success,#4cc38a);border-radius:0;background:color-mix(in srgb,var(--card,#161618) 80%,transparent);font-size:var(--text-sm,12px);line-height:1.4}
+    .agy-update-auto{display:inline-flex;align-items:center;gap:8px;font-size:var(--text-sm,12px);color:var(--muted-foreground,var(--agy-muted-fb));cursor:pointer;user-select:none}
+    .agy-update-auto input{width:auto!important;height:auto!important;margin:0;accent-color:var(--primary,var(--agy-primary-fb))}
+    .agy-update-banner{display:flex;flex-direction:column;gap:0;margin:0;padding:0;border:none;border-top:1px solid var(--border,rgb(255 255 255 / 0.06));border-left:2px solid var(--success,var(--agy-success-fb));border-radius:0;background:color-mix(in srgb,var(--card,#161618) 80%,transparent);font-size:var(--text-sm,12px);line-height:1.4}
     .agy-update-banner:empty{display:none}
-    .agy-update-banner[data-state="available"]{border-left-color:var(--primary,#2f71e3);background:color-mix(in srgb,var(--primary,#2f71e3) 5%,transparent)}
-    .agy-update-banner[data-state="skipped"]{border-left-color:var(--muted-foreground,#8b8c94)}
-    .agy-update-banner[data-state="error"]{border-left-color:var(--error,#e5484d);background:color-mix(in srgb,var(--error,#e5484d) 6%,transparent);color:var(--error,#e5484d)}
+    .agy-update-banner[data-state="available"],.agy-update-banner[data-state="staged"],.agy-update-banner[data-state="restarting"]{border-left-color:var(--primary,var(--agy-primary-fb));background:color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 5%,transparent)}
+    .agy-update-banner[data-state="built"]{border-left-color:var(--agy-warn-fb);background:color-mix(in srgb,var(--agy-warn-fb) 5%,transparent)}
+    .agy-update-banner[data-state="skipped"]{border-left-color:var(--muted-foreground,var(--agy-muted-fb))}
+    .agy-update-banner[data-state="error"]{border-left-color:var(--error,var(--agy-error-fb));background:color-mix(in srgb,var(--error,var(--agy-error-fb)) 6%,transparent);color:var(--error,var(--agy-error-fb))}
     .agy-update-body{display:flex;flex-direction:column;gap:8px;padding:12px 16px}
     .agy-update-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
     .agy-update-summary{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
     .agy-update-label{font-size:var(--text-compact,13px);font-weight:var(--font-weight-medium,500);color:var(--foreground,#ededed)}
-    .agy-update-banner[data-state="error"] .agy-update-label{color:var(--error,#e5484d)}
-    .agy-update-dot{width:6px;height:6px;border-radius:9999px;flex-shrink:0;background:var(--success,#4cc38a)}
-    .agy-update-banner[data-state="available"] .agy-update-dot{background:var(--primary,#2f71e3)}
-    .agy-update-banner[data-state="skipped"] .agy-update-dot{background:var(--muted-foreground,#8b8c94)}
-    .agy-update-banner[data-state="error"] .agy-update-dot{background:var(--error,#e5484d)}
-    .agy-update-sha{display:inline-flex;align-items:center;padding:2px 8px;border:1px solid var(--border,rgb(255 255 255 / 0.1));border-radius:4px;background:var(--muted,rgb(255 255 255 / 0.04));font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11px;line-height:1.3;color:var(--secondary-foreground,#bcbdc6);font-variant-numeric:tabular-nums;white-space:nowrap}
+    .agy-update-banner[data-state="error"] .agy-update-label{color:var(--error,var(--agy-error-fb))}
+    .agy-update-dot{width:6px;height:6px;border-radius:9999px;flex-shrink:0;background:var(--success,var(--agy-success-fb))}
+    .agy-toast-dot,.agy-update-banner[data-state="available"] .agy-update-dot,.agy-update-banner[data-state="staged"] .agy-update-dot,.agy-update-banner[data-state="restarting"] .agy-update-dot{background:var(--primary,var(--agy-primary-fb))}
+    .agy-update-banner[data-state="built"] .agy-update-dot{background:var(--agy-warn-fb)}
+    .agy-update-banner[data-state="skipped"] .agy-update-dot{background:var(--muted-foreground,var(--agy-muted-fb))}
+    .agy-update-banner[data-state="error"] .agy-update-dot{background:var(--error,var(--agy-error-fb))}
+    .agy-update-sha{display:inline-flex;align-items:center;padding:2px 8px;border:1px solid var(--border,rgb(255 255 255 / 0.1));border-radius:4px;background:var(--muted,rgb(255 255 255 / 0.04));font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:var(--text-xs,11px);line-height:1.3;color:var(--secondary-foreground,#bcbdc6);font-variant-numeric:tabular-nums;white-space:nowrap}
     .agy-update-msg{margin:0;color:var(--secondary-foreground,#bcbdc6);font-size:var(--text-sm,12px);line-height:1.45;overflow-wrap:anywhere}
+    .agy-update-manual{display:flex;flex-direction:column;gap:4px}
     .agy-update-notes{display:flex;flex-direction:column;gap:4px;padding:8px 12px;border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-md,6px);background:var(--muted,rgb(255 255 255 / 0.03));max-height:160px;overflow-y:auto}
     .agy-update-notes-body{white-space:pre-wrap;margin-bottom:4px}
-    .agy-update-commit{display:grid;grid-template-columns:64px minmax(0,1fr);gap:8px;align-items:baseline;font-size:11px;line-height:1.4}
-    .agy-update-commit-sha{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);color:var(--muted-foreground,#8b8c94);font-variant-numeric:tabular-nums}
-    .agy-update-cmd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-md,6px);background:color-mix(in srgb,var(--card,#161618) 90%,#000 10%);flex-wrap:wrap}
-    .agy-update-cmd code{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11px;color:var(--foreground,#ededed);overflow-wrap:anywhere}
+    .agy-update-commit{display:grid;grid-template-columns:64px minmax(0,1fr);gap:8px;align-items:baseline;font-size:var(--text-xs,11px);line-height:1.4}
+    .agy-update-commit-sha{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);color:var(--muted-foreground,var(--agy-muted-fb));font-variant-numeric:tabular-nums}
+    .agy-update-cmd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-md,6px);background:color-mix(in srgb,var(--foreground,#ededed) 3%,var(--card,#161618));flex-wrap:wrap}
+    .agy-update-cmd code{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:var(--text-xs,11px);color:var(--foreground,#ededed);overflow-wrap:anywhere}
     .agy-update-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 16px;border-top:1px solid var(--border,rgb(255 255 255 / 0.06));background:color-mix(in srgb,var(--foreground,#ededed) 2%,transparent)}
     .agy-update-foot-group{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
-    #agy-update-toast{position:fixed;right:16px;bottom:16px;z-index:999990;width:408px;max-width:calc(100vw - 32px);border:1px solid var(--border,rgb(255 255 255 / 0.12));border-left:2px solid var(--primary,#2f71e3);border-radius:10px;background:var(--card,#161618);box-shadow:0 12px 32px rgb(0 0 0 / 0.44);overflow:hidden;opacity:1;transform:translateY(0);transition:opacity 180ms cubic-bezier(0.22,1,0.36,1),transform 180ms cubic-bezier(0.22,1,0.36,1)}
+    #agy-update-toast{position:fixed;right:16px;bottom:16px;z-index:999990;width:408px;max-width:calc(100vw - 32px);border:1px solid var(--border,rgb(255 255 255 / 0.12));border-left:2px solid var(--primary,var(--agy-primary-fb));border-radius:var(--radius-lg,10px);background:var(--card,#161618);box-shadow:var(--shadow-lg,var(--agy-toast-shadow-fb));overflow:hidden;opacity:1;transform:translateY(0);transition:opacity 180ms cubic-bezier(0.22,1,0.36,1),transform 180ms cubic-bezier(0.22,1,0.36,1)}
     #agy-update-toast[data-entering="true"]{opacity:0;transform:translateY(8px)}
     .agy-toast-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 12px 8px 16px;border-bottom:1px solid var(--border,rgb(255 255 255 / 0.06))}
     .agy-toast-title{font-size:var(--text-compact,13px);font-weight:var(--font-weight-medium,500);color:var(--foreground,#ededed);display:inline-flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
-    .agy-toast-close{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:none;border-radius:4px;background:transparent;color:var(--muted-foreground,#8b8c94);cursor:pointer;font-size:16px;line-height:1;flex-shrink:0}
+    .agy-toast-close{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:none;border-radius:4px;background:transparent;color:var(--muted-foreground,var(--agy-muted-fb));cursor:pointer;font-size:var(--text-lg,16px);line-height:1;flex-shrink:0}
     .agy-toast-close:hover{background:color-mix(in srgb,var(--foreground,#ededed) 8%,transparent);color:var(--foreground,#ededed)}
     .agy-toast-body{padding:12px 16px;display:flex;flex-direction:column;gap:8px}
     .agy-toast-msg{margin:0;font-size:var(--text-sm,12px);line-height:1.45;color:var(--secondary-foreground,#bcbdc6);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+    .agy-toast-status{margin-top:0}
     .agy-toast-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px 8px 16px;border-top:1px solid var(--border,rgb(255 255 255 / 0.06));background:color-mix(in srgb,var(--foreground,#ededed) 2.5%,transparent)}
-    #agy-custom-models-section label.agy-field,#agy-modal-overlay label.agy-field{display:flex;flex-direction:column;gap:4px;margin-bottom:0;min-width:0;color:var(--secondary-foreground,#bcbdc6);font-size:var(--text-sm,12px);font-weight:var(--font-weight-medium,500);border-radius:0}
-    #agy-modal-overlay label.agy-field{margin-bottom:12px}
+    #agy-custom-models-section label.agy-field,#agy-modal-overlay label.agy-field,.agy-modal-overlay label.agy-field{display:flex;flex-direction:column;gap:4px;margin-bottom:0;min-width:0;color:var(--secondary-foreground,#bcbdc6);font-size:var(--text-sm,12px);font-weight:var(--font-weight-medium,500);border-radius:0}
+    #agy-modal-overlay label.agy-field,.agy-modal-overlay label.agy-field{margin-bottom:12px}
     .agy-field-head{display:inline-flex;align-items:center;gap:4px;min-width:0}
-    .agy-field-info{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;padding:0;margin:0;border:none;border-radius:4px;background:transparent;color:var(--muted-foreground,#8b8c94);cursor:help;flex-shrink:0;transition:color 140ms cubic-bezier(0.22,1,0.36,1),background-color 140ms cubic-bezier(0.22,1,0.36,1)}
+    .agy-field-info{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;padding:0;margin:0;border:none;border-radius:4px;background:transparent;color:var(--muted-foreground,var(--agy-muted-fb));cursor:help;flex-shrink:0;transition:color 140ms cubic-bezier(0.22,1,0.36,1),background-color 140ms cubic-bezier(0.22,1,0.36,1)}
     .agy-field-info:hover{color:var(--foreground,#ededed);background:color-mix(in srgb,var(--foreground,#ededed) 8%,transparent)}
     .agy-field-info svg{width:14px;height:14px;display:block}
-    #agy-custom-models-section input,#agy-modal-overlay input,#agy-modal-overlay select,#agy-modal-overlay textarea{font-family:var(--font-sans,inherit);font-size:var(--text-compact,13px);line-height:1.35;font-weight:var(--font-weight-normal,400);width:100%;height:32px;background-color:transparent;border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-lg,8px);color:var(--foreground,#ededed);padding:0 12px;min-width:0;transition:border-color 140ms cubic-bezier(0.22,1,0.36,1),box-shadow 140ms cubic-bezier(0.22,1,0.36,1)}
-    #agy-custom-models-section input:not([type=checkbox]):focus,#agy-custom-models-section select:focus,#agy-modal-overlay input:not([type=checkbox]):focus,#agy-modal-overlay select:focus,#agy-modal-overlay textarea:focus{outline:none;border-color:var(--primary,#2f71e3);box-shadow:0 0 0 1px var(--focus-ring-color,color-mix(in srgb,var(--primary,#2f71e3) 38%,transparent))}
-    #agy-custom-models-section input[type=checkbox]:focus-visible,#agy-modal-overlay input[type=checkbox]:focus-visible{outline:2px solid var(--nux-focus-ring,var(--focus-ring-color,color-mix(in srgb,var(--primary,#2f71e3) 55%,transparent)));outline-offset:2px;box-shadow:none}
-    #agy-custom-models-section input::placeholder,#agy-modal-overlay input::placeholder,#agy-modal-overlay textarea::placeholder{color:var(--placeholder,var(--muted-foreground,#8b8c94))}
-    #agy-modal-overlay input,#agy-modal-overlay select,#agy-modal-overlay textarea{color:var(--foreground,#ededed);background-color:var(--muted,rgb(255 255 255 / 0.04));border-color:var(--border,rgb(255 255 255 / 0.08))}
-    #agy-modal-overlay select option{background-color:var(--card,#161618);color:var(--foreground,#ededed)}
-    #agy-modal-overlay textarea{height:auto;padding:8px 12px;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:var(--text-sm,12px);line-height:1.45;resize:vertical}
-    #agy-modal-overlay input[type=checkbox]{width:auto;height:auto;accent-color:var(--primary,#2f71e3)}
-    #agy-modal-overlay{position:fixed;inset:0;z-index:999999;background:var(--scrim,rgb(0 0 0 / 0.66));backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:24px;color:var(--foreground,#ededed)}
-    :where(#agy-modal-card){width:680px;max-width:100%;max-height:min(88vh,780px);display:flex;flex-direction:column;overflow:hidden;background-color:var(--card,#161618);border:1px solid var(--border,rgb(255 255 255 / 0.1));border-radius:16px;padding:0;box-shadow:var(--shadow-lg,0 16px 40px rgb(0 0 0 / 0.45))}
-    :where(#agy-modal-card)[data-size="sm"]{width:480px}
-    :where(#agy-modal-card)[data-size="lg"]{width:760px}
+    #agy-custom-models-section input,#agy-custom-models-section select,#agy-custom-models-section textarea,#agy-modal-overlay input,#agy-modal-overlay select,#agy-modal-overlay textarea,.agy-modal-overlay input,.agy-modal-overlay select,.agy-modal-overlay textarea{font-family:var(--font-sans,inherit);font-size:var(--text-compact,13px);line-height:1.35;font-weight:var(--font-weight-normal,400);width:100%;height:32px;background-color:transparent;border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-lg,8px);color:var(--foreground,#ededed);padding:0 12px;min-width:0;transition:border-color 140ms cubic-bezier(0.22,1,0.36,1)}
+    #agy-custom-models-section input:not([type=checkbox]):focus,#agy-custom-models-section select:focus,#agy-custom-models-section textarea:focus,#agy-modal-overlay input:not([type=checkbox]):focus,#agy-modal-overlay select:focus,#agy-modal-overlay textarea:focus,.agy-modal-overlay input:not([type=checkbox]):focus,.agy-modal-overlay select:focus,.agy-modal-overlay textarea:focus{outline:none;border-color:var(--primary,var(--agy-primary-fb));box-shadow:0 0 0 1px var(--focus-ring-color,color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 38%,transparent))}
+    #agy-custom-models-section input[type=checkbox]:focus-visible,#agy-modal-overlay input[type=checkbox]:focus-visible,.agy-modal-overlay input[type=checkbox]:focus-visible{outline:2px solid var(--nux-focus-ring,var(--focus-ring-color,color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 55%,transparent)));outline-offset:2px;box-shadow:none}
+    #agy-custom-models-section input::placeholder,#agy-modal-overlay input::placeholder,#agy-modal-overlay textarea::placeholder,.agy-modal-overlay input::placeholder,.agy-modal-overlay textarea::placeholder{color:var(--placeholder,var(--muted-foreground,var(--agy-muted-fb)))}
+    #agy-modal-overlay input,#agy-modal-overlay select,#agy-modal-overlay textarea,.agy-modal-overlay input,.agy-modal-overlay select,.agy-modal-overlay textarea{color:var(--foreground,#ededed);background-color:var(--muted,rgb(255 255 255 / 0.04));border-color:var(--border,rgb(255 255 255 / 0.08))}
+    #agy-modal-overlay select option,.agy-modal-overlay select option{background-color:var(--card,#161618);color:var(--foreground,#ededed)}
+    #agy-modal-overlay textarea,.agy-modal-overlay textarea{height:auto;padding:8px 12px;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:var(--text-sm,12px);line-height:1.45;resize:vertical}
+    #agy-modal-overlay input[type=checkbox],.agy-modal-overlay input[type=checkbox]{width:auto;height:auto;accent-color:var(--primary,var(--agy-primary-fb))}
+    #agy-modal-overlay,.agy-modal-overlay{position:fixed;inset:0;z-index:999999;background:var(--scrim,rgb(0 0 0 / 0.66));backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:24px;color:var(--foreground,#ededed)}
+    .agy-modal-overlay.agy-modal-stacked{z-index:1000000}
+    :where(#agy-modal-card,.agy-dialog){width:680px;max-width:100%;max-height:min(88vh,780px);display:flex;flex-direction:column;overflow:hidden;background-color:var(--card,#161618);border:1px solid var(--border,rgb(255 255 255 / 0.1));border-radius:var(--radius-xl,16px);padding:0;box-shadow:var(--shadow-lg,0 16px 40px rgb(0 0 0 / 0.45))}
+    :where(#agy-modal-card,.agy-dialog)[data-size="sm"]{width:480px}
+    :where(#agy-modal-card,.agy-dialog)[data-size="lg"]{width:760px}
     .agy-modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 20px;border-bottom:1px solid var(--border,rgb(255 255 255 / 0.08));flex-shrink:0}
     .agy-modal-head-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
-    .agy-modal-subtitle{margin:0;font-size:var(--text-sm,12px);line-height:1.35;color:var(--muted-foreground,#8b8c94)}
+    .agy-modal-subtitle{margin:0;font-size:var(--text-sm,12px);line-height:1.35;color:var(--muted-foreground,var(--agy-muted-fb))}
     .agy-modal-subtitle:empty{display:none}
     .agy-modal-body{padding:16px 20px;overflow-y:auto;flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:0;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--foreground,#ededed) 20%,transparent) transparent}
     .agy-modal-body>p{margin:0 0 12px}
@@ -1355,78 +1424,80 @@ function installStyles() {
     .agy-modal-status:empty{display:none!important;padding:0;border-top:none}
     .agy-modal-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:12px 20px;border-top:1px solid var(--border,rgb(255 255 255 / 0.08));background:color-mix(in srgb,var(--foreground,#ededed) 2%,transparent);flex-shrink:0}
     .agy-modal-foot:empty{display:none}
+    .agy-modal-foot-note{margin:0;font-size:var(--text-xs,11px);line-height:1.4;color:var(--muted-foreground,var(--agy-muted-fb));flex:1 1 200px}
     .agy-tabs{display:flex;align-items:center;gap:4px;margin:0 0 16px;border-bottom:1px solid var(--border,rgb(255 255 255 / 0.08))}
-    .agy-tab{appearance:none;position:relative;padding:8px 12px;margin:0;border:none;border-radius:6px 6px 0 0;background:transparent;color:var(--muted-foreground,#8b8c94);font-family:var(--font-sans,inherit);font-size:var(--text-compact,13px);font-weight:var(--font-weight-medium,500);cursor:pointer;transition:color 140ms cubic-bezier(0.22,1,0.36,1),background-color 140ms cubic-bezier(0.22,1,0.36,1)}
+    .agy-tab{appearance:none;position:relative;padding:8px 12px;margin:0;border:none;border-radius:6px 6px 0 0;background:transparent;color:var(--muted-foreground,var(--agy-muted-fb));font-family:var(--font-sans,inherit);font-size:var(--text-compact,13px);font-weight:var(--font-weight-medium,500);cursor:pointer;transition:color 140ms cubic-bezier(0.22,1,0.36,1),background-color 140ms cubic-bezier(0.22,1,0.36,1)}
     .agy-tab:hover{color:var(--foreground,#ededed);background:color-mix(in srgb,var(--foreground,#ededed) 4%,transparent)}
     .agy-tab[aria-selected="true"]{color:var(--foreground,#ededed)}
-    .agy-tab[aria-selected="true"]::after{content:"";position:absolute;left:8px;right:8px;bottom:-1px;height:2px;border-radius:2px 2px 0 0;background:var(--primary,#2f71e3)}
+    .agy-tab[aria-selected="true"]::after{content:"";position:absolute;left:8px;right:8px;bottom:-1px;height:2px;border-radius:2px 2px 0 0;background:var(--primary,var(--agy-primary-fb))}
     .agy-tab-panel{display:flex;flex-direction:column;gap:16px}
     .agy-form-section{display:flex;flex-direction:column;gap:0}
     .agy-form-section-head{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-bottom:12px;padding-bottom:8px;border-bottom:1px solid var(--border,rgb(255 255 255 / 0.06))}
-    .agy-form-section-actions{display:inline-flex;align-items:center;gap:6px;margin-left:auto}
+    .agy-form-section-actions{display:inline-flex;align-items:center;gap:8px;margin-left:auto}
     .agy-form-section-title{margin:0;font-size:var(--text-sm,12px);line-height:1.333333;font-weight:var(--font-weight-medium,500);color:var(--secondary-foreground,#bcbdc6);letter-spacing:0}
-    .agy-inline-note{margin:-4px 0 12px;font-size:var(--text-sm,12px);line-height:1.4;color:var(--muted-foreground,#8b8c94)}
+    .agy-inline-note{margin:-4px 0 12px;font-size:var(--text-sm,12px);line-height:1.4;color:var(--muted-foreground,var(--agy-muted-fb))}
     .agy-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
     .agy-grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 12px}
     .agy-span-all{grid-column:1 / -1}
     @keyframes agy-discovery-enter{from{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:translateY(0)}}
-    .agy-discovery-panel{display:flex;flex-direction:column;gap:6px;margin:0 0 12px;padding:10px 12px;border:1px solid var(--border,rgb(255 255 255 / 0.1));border-radius:var(--radius-lg,8px);background:var(--muted,rgb(255 255 255 / 0.025));animation:agy-discovery-enter 160ms cubic-bezier(0.22,1,0.36,1)}
+    .agy-discovery-panel{display:flex;flex-direction:column;gap:8px;margin:0 0 12px;padding:12px;border:1px solid var(--border,rgb(255 255 255 / 0.1));border-radius:var(--radius-lg,8px);background:var(--muted,rgb(255 255 255 / 0.025));animation:agy-discovery-enter 160ms cubic-bezier(0.22,1,0.36,1)}
     .agy-discovery-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
-    .agy-discovery-title{display:inline-flex;align-items:baseline;gap:6px;font-size:var(--text-sm,12px);font-weight:var(--font-weight-medium,500);color:var(--foreground,#ededed)}
-    .agy-discovery-total{font-size:var(--text-xs,11px);font-weight:var(--font-weight-normal,400);color:var(--muted-foreground,#8b8c94);font-variant-numeric:tabular-nums}
+    .agy-discovery-title{display:inline-flex;align-items:baseline;gap:8px;font-size:var(--text-sm,12px);font-weight:var(--font-weight-medium,500);color:var(--foreground,#ededed)}
+    .agy-discovery-total{font-size:var(--text-xs,11px);font-weight:var(--font-weight-normal,400);color:var(--muted-foreground,var(--agy-muted-fb));font-variant-numeric:tabular-nums}
     .agy-discovery-search-wrap{position:relative;display:flex;align-items:center}
-    #agy-modal-overlay .agy-discovery-search-wrap input{height:30px;padding:0 28px 0 30px;border-radius:var(--radius-md,6px);background-color:var(--card,#161618)}
+    #agy-modal-overlay .agy-discovery-search-wrap input{height:32px;padding:0 28px 0 32px;border-radius:var(--radius-md,4px);background-color:var(--card,#161618)}
     #agy-discovery-search::-webkit-search-cancel-button{-webkit-appearance:none;appearance:none}
-    .agy-discovery-search-icon{position:absolute;left:9px;display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;color:var(--muted-foreground,#8b8c94);pointer-events:none;opacity:0.78}
+    .agy-discovery-search-icon{position:absolute;left:8px;display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;color:var(--muted-foreground,var(--agy-muted-fb));pointer-events:none;opacity:0.78}
     .agy-discovery-search-icon svg{width:14px;height:14px;display:block}
-    .agy-discovery-search-clear{appearance:none;position:absolute;right:5px;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:none;border-radius:4px;background:transparent;color:var(--muted-foreground,#8b8c94);font-size:14px;line-height:1;cursor:pointer;transition:color 140ms cubic-bezier(0.22,1,0.36,1),background-color 140ms cubic-bezier(0.22,1,0.36,1)}
+    .agy-discovery-search-clear{appearance:none;position:absolute;right:4px;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:none;border-radius:4px;background:transparent;color:var(--muted-foreground,var(--agy-muted-fb));font-size:var(--text-base,14px);line-height:1;cursor:pointer;transition:color 140ms cubic-bezier(0.22,1,0.36,1),background-color 140ms cubic-bezier(0.22,1,0.36,1)}
     .agy-discovery-search-clear:hover{color:var(--foreground,#ededed);background:color-mix(in srgb,var(--foreground,#ededed) 8%,transparent)}
-    .agy-discovery{display:flex;flex-direction:column;gap:6px;margin:0;min-width:0}
+    .agy-discovery{display:flex;flex-direction:column;gap:8px;margin:0;min-width:0}
     .agy-discovery-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:0}
-    .agy-discovery-summary{font-size:var(--text-xs,11px);color:var(--muted-foreground,#8b8c94);font-variant-numeric:tabular-nums}
-    .agy-discovery-list{display:flex;flex-direction:column;gap:2px;max-height:176px;overflow-y:auto;padding:2px;margin:0;border:1px solid var(--border,rgb(255 255 255 / 0.06));border-radius:var(--radius-md,6px);background:color-mix(in srgb,var(--card,#161618) 65%,transparent);scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--foreground,#ededed) 20%,transparent) transparent}
-    .agy-discovery-empty{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:12px;color:var(--muted-foreground,#8b8c94);font-size:var(--text-sm,12px)}
+    .agy-discovery-summary{font-size:var(--text-xs,11px);color:var(--muted-foreground,var(--agy-muted-fb));font-variant-numeric:tabular-nums}
+    .agy-discovery-list{display:flex;flex-direction:column;gap:2px;max-height:176px;overflow-y:auto;padding:2px;margin:0;border:1px solid var(--border,rgb(255 255 255 / 0.06));border-radius:var(--radius-md,4px);background:color-mix(in srgb,var(--card,#161618) 65%,transparent);scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--foreground,#ededed) 20%,transparent) transparent}
+    .agy-discovery-empty{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:12px;color:var(--muted-foreground,var(--agy-muted-fb));font-size:var(--text-sm,12px)}
     .agy-discovery-empty p{margin:0}
     .agy-choice{display:flex;align-items:center;gap:8px;padding:0 4px 0 8px;border:1px solid transparent;border-radius:4px;min-width:0;transition:background-color 140ms cubic-bezier(0.22,1,0.36,1),border-color 140ms cubic-bezier(0.22,1,0.36,1)}
     .agy-choice:hover{background:color-mix(in srgb,var(--foreground,#ededed) 5%,transparent)}
-    .agy-choice[data-picked="true"]{background:color-mix(in srgb,var(--primary,#2f71e3) 10%,transparent);border-color:color-mix(in srgb,var(--primary,#2f71e3) 30%,transparent)}
+    .agy-choice[data-picked="true"]{background:color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 10%,transparent);border-color:color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 30%,transparent)}
     .agy-choice-check{flex-shrink:0;margin:0;cursor:pointer}
-    .agy-choice-pick{appearance:none;flex:1 1 auto;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px;border:none;border-radius:4px;background:transparent;color:var(--foreground,#ededed);font-family:var(--font-sans,inherit);font-size:var(--text-sm,12px);line-height:1.3;text-align:left;cursor:pointer}
+    .agy-choice-pick{appearance:none;flex:1 1 auto;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:4px 8px;border:none;border-radius:4px;background:transparent;color:var(--foreground,#ededed);font-family:var(--font-sans,inherit);font-size:var(--text-sm,12px);line-height:1.3;text-align:left;cursor:pointer}
     .agy-choice-main{display:flex;align-items:baseline;gap:8px;min-width:0;flex:1 1 auto;overflow:hidden}
     .agy-choice-name{font-weight:var(--font-weight-medium,500);color:var(--foreground,#ededed);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0;max-width:48%}
-    .agy-choice-id{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:var(--text-xs,11px);color:var(--muted-foreground,#8b8c94);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+    .agy-choice-id{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:var(--text-xs,11px);color:var(--muted-foreground,var(--agy-muted-fb));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
     .agy-choice-id-only{font-size:var(--text-sm,12px);color:var(--foreground,#ededed)}
-    .agy-choice-meta{display:inline-flex;align-items:center;gap:8px;flex-shrink:0;font-size:var(--text-xs,11px);color:var(--muted-foreground,#8b8c94);font-variant-numeric:tabular-nums;white-space:nowrap}
-    .agy-choice-cue{font-size:var(--text-xs,11px);font-weight:var(--font-weight-medium,500);color:var(--muted-foreground,#8b8c94);opacity:0;min-width:48px;text-align:right;transition:opacity 140ms cubic-bezier(0.22,1,0.36,1),color 140ms cubic-bezier(0.22,1,0.36,1)}
+    .agy-choice-meta{display:inline-flex;align-items:center;gap:8px;flex-shrink:0;font-size:var(--text-xs,11px);color:var(--muted-foreground,var(--agy-muted-fb));font-variant-numeric:tabular-nums;white-space:nowrap}
+    .agy-choice-cue{font-size:var(--text-xs,11px);font-weight:var(--font-weight-medium,500);color:var(--muted-foreground,var(--agy-muted-fb));opacity:0;min-width:48px;text-align:right;transition:opacity 140ms cubic-bezier(0.22,1,0.36,1),color 140ms cubic-bezier(0.22,1,0.36,1)}
     .agy-choice:hover .agy-choice-cue,.agy-choice-pick:focus-visible .agy-choice-cue{opacity:1;color:var(--foreground,#ededed)}
-    .agy-choice[data-picked="true"] .agy-choice-cue{opacity:1;color:var(--primary,#4d8df6)}
-    .agy-discovery-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--border,rgb(255 255 255 / 0.06))}
+    .agy-choice[data-picked="true"] .agy-choice-cue{opacity:1;color:var(--primary,var(--agy-primary-ink-fb))}
+    .agy-discovery-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--border,rgb(255 255 255 / 0.06))}
     .agy-discovery-pager{display:inline-flex;align-items:center;gap:4px}
-    .agy-discovery-page-info{font-size:var(--text-xs,11px);color:var(--muted-foreground,#8b8c94);padding:0 6px;font-variant-numeric:tabular-nums;white-space:nowrap}
+    .agy-discovery-page-info{font-size:var(--text-xs,11px);color:var(--muted-foreground,var(--agy-muted-fb));padding:0 8px;font-variant-numeric:tabular-nums;white-space:nowrap}
     .agy-discovery-foot-actions{display:inline-flex;align-items:center;gap:8px;margin-left:auto}
-    :where(#agy-modal-overlay) .agy-btn.agy-discovery-static-disabled:disabled{cursor:default}
+    :where(#agy-modal-overlay,.agy-modal-overlay) .agy-btn.agy-discovery-static-disabled:disabled{cursor:default}
     .agy-effort-field{display:flex;flex-direction:column;gap:8px;margin-bottom:12px;color:var(--secondary-foreground,#bcbdc6);font-size:var(--text-sm,12px);font-weight:var(--font-weight-medium,500)}
     .agy-effort-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
     .agy-effort-checks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
-    .agy-effort-check{display:inline-flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-md,6px);background:var(--muted,rgb(255 255 255 / 0.03));color:var(--foreground,#ededed);font-size:var(--text-sm,12px);font-weight:var(--font-weight-normal,400);cursor:pointer;transition:border-color 140ms cubic-bezier(0.22,1,0.36,1),background-color 140ms cubic-bezier(0.22,1,0.36,1)}
+    .agy-effort-check{display:inline-flex;align-items:center;gap:8px;padding:8px;border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-md,6px);background:var(--muted,rgb(255 255 255 / 0.03));color:var(--foreground,#ededed);font-size:var(--text-sm,12px);font-weight:var(--font-weight-normal,400);cursor:pointer;transition:border-color 140ms cubic-bezier(0.22,1,0.36,1),background-color 140ms cubic-bezier(0.22,1,0.36,1)}
     .agy-effort-check:hover{border-color:color-mix(in srgb,var(--foreground,#ededed) 18%,transparent);background:color-mix(in srgb,var(--foreground,#ededed) 6%,transparent)}
     .agy-check-row{display:flex;align-items:center;gap:8px;padding:8px 12px;margin-bottom:8px;border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-md,6px);background:var(--muted,rgb(255 255 255 / 0.03));color:var(--foreground,#ededed);font-size:var(--text-sm,12px);cursor:pointer}
     .agy-stat-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0}
     .agy-stat-card{display:flex;flex-direction:column;gap:2px;padding:8px 12px;border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-lg,8px);background:var(--muted,rgb(255 255 255 / 0.03))}
-    .agy-stat-label{font-size:11px;color:var(--muted-foreground,#8b8c94)}
-    .agy-stat-value{font-size:16px;font-weight:var(--font-weight-medium,500);color:var(--foreground,#ededed);font-variant-numeric:tabular-nums}
-    .agy-code-preview{margin:4px 0 0;padding:12px;max-height:280px;overflow:auto;border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-lg,8px);background:color-mix(in srgb,var(--card,#161618) 85%,#000 15%);font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11px;line-height:1.5;color:var(--secondary-foreground,#bcbdc6);white-space:pre-wrap;word-break:break-word}
-    #agy-modal-overlay details{border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-lg,8px);margin:0;padding:12px;background:var(--muted,rgb(255 255 255 / 0.02))}
-    #agy-modal-overlay summary{cursor:pointer;font-size:var(--text-compact,13px);font-weight:var(--font-weight-medium,500);color:var(--secondary-foreground,#bcbdc6);user-select:none}
-    #agy-modal-overlay details[open]>summary{margin-bottom:12px;color:var(--foreground,#ededed)}
+    .agy-stat-label{font-size:var(--text-xs,11px);color:var(--muted-foreground,var(--agy-muted-fb))}
+    .agy-stat-value{font-size:var(--text-lg,16px);font-weight:var(--font-weight-medium,500);color:var(--foreground,#ededed);font-variant-numeric:tabular-nums}
+    .agy-code-preview{margin:4px 0 0;padding:12px;max-height:280px;overflow:auto;border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-lg,8px);background:color-mix(in srgb,var(--foreground,#ededed) 4%,var(--card,#161618));font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:var(--text-xs,11px);line-height:1.5;color:var(--secondary-foreground,#bcbdc6);white-space:pre-wrap;word-break:break-word}
+    #agy-modal-overlay details,.agy-modal-overlay details{border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-lg,8px);margin:0;padding:12px;background:var(--muted,rgb(255 255 255 / 0.02))}
+    #agy-modal-overlay summary,.agy-modal-overlay summary{cursor:pointer;font-size:var(--text-compact,13px);font-weight:var(--font-weight-medium,500);color:var(--secondary-foreground,#bcbdc6);user-select:none}
+    #agy-modal-overlay details[open]>summary,.agy-modal-overlay details[open]>summary{margin-bottom:12px;color:var(--foreground,#ededed)}
     .agy-subcard{padding:12px;border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-lg,8px);background:var(--muted,rgb(255 255 255 / 0.025));margin-bottom:12px}
-    .agy-fleet{margin:0;border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-xl,12px);padding:12px 16px;background:color-mix(in srgb,var(--card,#161618) 55%,transparent);min-width:0}.agy-fleet-table{width:100%;border-collapse:separate;border-spacing:0 8px;text-align:left;table-layout:fixed}.agy-fleet-table td{padding:0}.agy-fleet-card{background:transparent;border:none;border-top:1px solid var(--border,rgb(255 255 255 / 0.06));border-radius:0;padding:12px 0 0;min-width:0}.agy-fleet-card-header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.agy-fleet-card-header .agy-actions{margin:0}.agy-fleet-label{font-size:var(--text-base,14px);font-weight:var(--font-weight-medium,500);overflow-wrap:anywhere}.agy-fleet-pools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:8px;margin-top:8px}.agy-fleet-pool{border:1px solid var(--border,rgb(255 255 255 / 0.06));border-radius:var(--radius-lg,8px);padding:12px;background:var(--muted,rgb(255 255 255 / 0.02));min-width:0}.agy-fleet-pool .agy-actions{margin-bottom:0}.agy-fleet-account-state{margin-top:4px}.agy-pool-badge{display:inline-block;padding:2px 8px;border-radius:4px;background:var(--secondary,rgb(255 255 255 / 0.075));color:var(--secondary-foreground,#bcbdc6);font-size:var(--text-xs,11px);font-weight:var(--font-weight-medium,500)}.agy-pool-preferred,.agy-plan-pro{color:var(--success,#4cc38a)}.agy-pool-disabled{color:var(--error,#e5484d)}.agy-fleet-quotas{display:grid;gap:8px;margin:8px 0}.agy-quota-group{display:grid;gap:4px}.agy-quota-group-title{font-size:var(--text-xs,11px);font-weight:var(--font-weight-medium,500);color:var(--secondary-foreground,#bcbdc6)}.agy-quota-bucket{min-width:0}.agy-quota-heading{display:flex;justify-content:space-between;gap:8px;font-size:var(--text-sm,12px);flex-wrap:wrap;font-variant-numeric:tabular-nums}.agy-quota-bucket progress{display:block;width:100%;height:6px;margin:4px 0;accent-color:var(--success,#4cc38a)}.agy-quota-bucket[data-exhausted="true"] progress{accent-color:var(--error,#e5484d)}.agy-quota-bucket[data-exhausted="true"] .agy-quota-value{color:var(--error,#e5484d)}.agy-quota-reset{font-size:var(--text-xs,11px);color:var(--muted-foreground,#8b8c94)}.agy-fleet-fallback{display:flex;align-items:center;gap:8px;font-size:var(--text-sm,12px)}.agy-fleet-fallback input{width:auto!important;accent-color:var(--success,#4cc38a)}.agy-fleet-details[hidden]{display:none}
+    .agy-fleet{margin:0;border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-xl,12px);padding:12px 16px;background:color-mix(in srgb,var(--card,#161618) 55%,transparent);min-width:0}.agy-fleet-table{width:100%;border-collapse:separate;border-spacing:0 8px;text-align:left;table-layout:fixed}.agy-fleet-table td{padding:0}.agy-fleet-card{background:transparent;border:none;border-top:1px solid var(--border,rgb(255 255 255 / 0.06));border-radius:0;padding:12px 0 0;min-width:0}.agy-fleet-card-header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.agy-fleet-card-header .agy-actions{margin:0}.agy-fleet-label{font-size:var(--text-base,14px);font-weight:var(--font-weight-medium,500);overflow-wrap:anywhere}.agy-fleet-pools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:8px;margin-top:8px}.agy-fleet-pool{border:1px solid var(--border,rgb(255 255 255 / 0.06));border-radius:var(--radius-lg,8px);padding:12px;background:var(--muted,rgb(255 255 255 / 0.02));min-width:0}.agy-fleet-pool .agy-actions{margin-bottom:0}.agy-fleet-account-state{margin-top:4px}.agy-pool-badge{display:inline-block;padding:2px 8px;border-radius:4px;background:var(--secondary,rgb(255 255 255 / 0.075));color:var(--secondary-foreground,#bcbdc6);font-size:var(--text-xs,11px);font-weight:var(--font-weight-medium,500)}.agy-pool-preferred,.agy-plan-pro{color:var(--success,var(--agy-success-fb))}.agy-pool-disabled{color:var(--error,var(--agy-error-fb))}.agy-fleet-quotas{display:grid;gap:8px;margin:8px 0}.agy-quota-group{display:grid;gap:4px}.agy-quota-group-title{font-size:var(--text-xs,11px);font-weight:var(--font-weight-medium,500);color:var(--secondary-foreground,#bcbdc6)}.agy-quota-bucket{min-width:0}.agy-quota-heading{display:flex;justify-content:space-between;gap:8px;font-size:var(--text-sm,12px);flex-wrap:wrap;font-variant-numeric:tabular-nums}.agy-quota-bucket progress{display:block;width:100%;height:6px;margin:4px 0;accent-color:var(--success,var(--agy-success-fb))}.agy-quota-bucket[data-exhausted="true"] progress{accent-color:var(--error,var(--agy-error-fb))}.agy-quota-bucket[data-exhausted="true"] .agy-quota-value{color:var(--error,var(--agy-error-fb))}.agy-quota-reset{font-size:var(--text-xs,11px);color:var(--muted-foreground,var(--agy-muted-fb));font-variant-numeric:tabular-nums}.agy-fleet-fallback{display:flex;align-items:center;gap:8px;font-size:var(--text-sm,12px)}.agy-fleet-fallback input{width:auto!important;accent-color:var(--success,var(--agy-success-fb))}.agy-fleet-details[hidden]{display:none}
     #agy-fleet-target-pool{font:inherit;color:inherit;background:var(--muted,rgb(255 255 255 / 0.04));border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-lg,8px);padding:4px 8px;max-width:240px}#agy-fleet-target-pool option{background:var(--card,#161618);color:var(--foreground,#ededed)}
     .agy-model-search-box{padding:4px 4px 8px}
-    .agy-model-search-input{box-sizing:border-box;width:100%;font-family:var(--font-sans,inherit);font-size:var(--text-compact,13px);line-height:var(--text-compact--line-height,1.428571);color:var(--foreground,inherit);background:var(--muted,rgb(255 255 255 / 0.04));border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-lg,8px);padding:6px 12px;outline:none;box-shadow:none;transition:border-color 140ms cubic-bezier(0.22,1,0.36,1)}
-    .agy-model-search-input::placeholder{color:var(--placeholder,var(--muted-foreground,#8b8c94))}
-    .agy-model-search-input:focus,.agy-model-search-input:focus-visible{outline:none;box-shadow:none;border-color:color-mix(in srgb,var(--foreground,#ffffff) 22%,transparent)}
-    .agy-model-no-results{padding:8px;color:var(--muted-foreground,#8b8c94);font-size:var(--text-sm,12px)}
+    .agy-model-search-input{box-sizing:border-box;width:100%;font-family:var(--font-sans,inherit);font-size:var(--text-compact,13px);line-height:var(--text-compact--line-height,1.428571);color:var(--foreground,inherit);background:var(--muted,rgb(255 255 255 / 0.04));border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-lg,8px);padding:8px 12px;outline:none;box-shadow:none;transition:border-color 140ms cubic-bezier(0.22,1,0.36,1)}
+    .agy-model-search-input::placeholder{color:var(--placeholder,var(--muted-foreground,var(--agy-muted-fb)))}
+    .agy-model-search-input:focus{outline:none;border-color:var(--primary,var(--agy-primary-fb));box-shadow:0 0 0 1px var(--focus-ring-color,color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 38%,transparent))}
+    .agy-model-search-input:focus-visible{outline:2px solid var(--nux-focus-ring,var(--focus-ring-color,color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 50%,transparent)));outline-offset:1px}
+    .agy-model-no-results{padding:8px;color:var(--muted-foreground,var(--agy-muted-fb));font-size:var(--text-sm,12px)}
     .agy-trigger-effort{opacity:0.7;font-weight:inherit;flex-shrink:0;white-space:nowrap}
     .opacity-70>.agy-trigger-effort{opacity:1}
     .agy-custom-model-icon{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;flex:none;pointer-events:none;vertical-align:middle}
@@ -1435,7 +1506,7 @@ function installStyles() {
     [data-agy-icon-overlay="true"]{position:relative}
     .agy-custom-model-icon[data-overlay="true"]{position:absolute;left:8px;top:50%;transform:translateY(-50%)}
     .agy-custom-model-icon.agy-trigger-icon{margin-right:4px}
-    .agy-reasoning-control{display:inline-flex;align-items:center;flex:1 1 auto;min-width:0;margin-left:0;gap:6px;pointer-events:none}
+    .agy-reasoning-control{display:inline-flex;align-items:center;flex:1 1 auto;min-width:0;margin-left:0;gap:8px;pointer-events:none}
     .agy-reasoning-value{flex:none;margin-left:0;font-size:var(--text-sm,12px);font-weight:var(--font-weight-normal,400);line-height:var(--text-sm--line-height,1.333333);color:inherit;opacity:0.7;white-space:nowrap;pointer-events:none}
     [data-testid="orchestrator-picker-row"] .agy-reasoning-value{font-size:inherit;line-height:inherit}
     .flex[data-agy-reasoning-row]>:first-child:not(.agy-custom-model-icon):not([data-agy-icon-slot="true"]),.flex[data-agy-reasoning-row]>.agy-custom-model-icon+*,.flex[data-agy-reasoning-row]>[data-agy-icon-slot="true"]+*{flex:0 1 auto;min-width:0;overflow:hidden}
@@ -1446,9 +1517,10 @@ function installStyles() {
     [data-agy-effort-selected="true"]:is(:hover,:focus,:focus-visible,:focus-within,[data-highlighted],[data-agy-effort-open="true"])>[data-agy-effort-accessory]{display:none!important}
     [data-agy-effort-selected="true"]:is(:hover,:focus,:focus-visible,:focus-within,[data-highlighted],[data-agy-effort-open="true"])>.agy-reasoning-control>.agy-reasoning-trigger{display:inline-flex!important}
     .agy-reasoning-trigger{appearance:none;display:inline-flex;align-items:center;justify-content:center;margin-left:auto;padding:0 0 0 4px;width:auto;height:14px;border:none;border-radius:4px;background:transparent;color:inherit;opacity:0.5;cursor:pointer;flex-shrink:0;pointer-events:auto;outline:none;transition:opacity 140ms cubic-bezier(0.22,1,0.36,1)}
-    .agy-reasoning-trigger:hover,.agy-reasoning-trigger[aria-expanded="true"],.agy-reasoning-trigger[data-expanded="true"],.agy-reasoning-trigger:focus-visible{opacity:0.85}
+    .agy-reasoning-trigger:hover,.agy-reasoning-trigger[aria-expanded="true"],.agy-reasoning-trigger[data-expanded="true"],.agy-reasoning-trigger:focus-visible{opacity:0.9}
+    .agy-reasoning-trigger:focus-visible{outline:2px solid var(--nux-focus-ring,var(--focus-ring-color,color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 50%,transparent)));outline-offset:2px}
     .agy-reasoning-trigger[aria-disabled="true"],.agy-reasoning-trigger[data-disabled="true"],.agy-reasoning-trigger:disabled,.agy-reasoning-option:disabled{opacity:.45;cursor:wait}
-    .agy-reasoning-panel{box-sizing:border-box;position:fixed;inset:auto;margin:0;z-index:6000;display:flex;flex-direction:column;gap:2px;min-width:160px;max-width:224px;padding:4px;border:1px solid var(--glass-border,var(--border,rgb(255 255 255 / 0.085)));border-radius:10px;background-color:var(--glass,var(--card,#161618));color:var(--foreground,inherit);font-family:var(--font-sans,inherit);font-size:var(--text-compact,13px);line-height:var(--text-compact--line-height,1.428571);font-weight:var(--font-weight-normal,400);box-shadow:inset 0 1px 0 var(--glass-highlight,rgb(255 255 255 / 0.085)),var(--glass-shadow,0 4px 6px -1px rgb(0 0 0 / 0.25));outline:none;overflow:visible;opacity:1;transform:translateX(0) scaleX(1);transition:opacity 150ms var(--ease-expo-out,cubic-bezier(0.16,1,0.3,1)),transform 150ms var(--ease-expo-out,cubic-bezier(0.16,1,0.3,1))}
+    .agy-reasoning-panel{box-sizing:border-box;position:fixed;inset:auto;margin:0;z-index:6000;display:flex;flex-direction:column;gap:2px;min-width:160px;max-width:224px;padding:4px;border:1px solid var(--glass-border,var(--border,rgb(255 255 255 / 0.085)));border-radius:var(--radius-lg,10px);background-color:var(--glass,var(--card,#161618));color:var(--foreground,inherit);font-family:var(--font-sans,inherit);font-size:var(--text-compact,13px);line-height:var(--text-compact--line-height,1.428571);font-weight:var(--font-weight-normal,400);box-shadow:inset 0 1px 0 var(--glass-highlight,rgb(255 255 255 / 0.085)),var(--glass-shadow,0 4px 6px -1px rgb(0 0 0 / 0.25));outline:none;overflow:visible;opacity:1;transform:translateX(0) scaleX(1);transition:opacity 150ms cubic-bezier(0.22,1,0.36,1),transform 150ms cubic-bezier(0.22,1,0.36,1)}
     .agy-reasoning-panel[data-side="right"]{transform-origin:left top}
     .agy-reasoning-panel[data-side="left"]{transform-origin:right top}
     .agy-reasoning-panel[data-starting-style]{opacity:0;transform:translateY(-8px) scaleY(0.95)}
@@ -1458,21 +1530,24 @@ function installStyles() {
     .agy-reasoning-panel::before{content:"";position:absolute;top:0;bottom:0;width:12px}
     .agy-reasoning-panel[data-side="right"]::before{left:-12px}
     .agy-reasoning-panel[data-side="left"]::before{right:-12px}
-    .agy-reasoning-header{position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;padding:4px 8px;font-size:var(--text-sm,12px);font-weight:var(--font-weight-medium,500);line-height:var(--text-sm--line-height,1.333333);color:var(--muted-foreground,#8b8c94);user-select:none}
-    .agy-reasoning-info{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;margin:0;border:none;border-radius:4px;background:transparent;flex-shrink:0;color:var(--muted-foreground,#8b8c94);cursor:pointer;outline:none;transition:color 140ms cubic-bezier(0.22,1,0.36,1),background-color 140ms cubic-bezier(0.22,1,0.36,1)}
-    .agy-reasoning-info:hover,.agy-reasoning-info:focus-visible,.agy-reasoning-info[aria-expanded="true"]{color:var(--foreground,#ffffff);background-color:var(--secondary,rgb(255 255 255 / 0.075))}
-    .agy-reasoning-tooltip{position:absolute;bottom:calc(100% + 8px);right:0;z-index:6010;width:max-content;max-width:224px;padding:8px 12px;border:1px solid var(--glass-border,var(--border,rgb(255 255 255 / 0.085)));border-radius:8px;background-color:var(--glass,var(--card,#161618));color:var(--secondary-foreground,#bcbdc6);font-family:var(--font-sans,inherit);font-size:var(--text-sm,12px);line-height:1.4;font-weight:var(--font-weight-normal,400);box-shadow:inset 0 1px 0 var(--glass-highlight,rgb(255 255 255 / 0.085)),var(--glass-shadow,0 4px 6px -1px rgb(0 0 0 / 0.25));white-space:normal;text-align:left;user-select:text;pointer-events:auto}
+    .agy-reasoning-header{position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;padding:4px 8px;font-size:var(--text-sm,12px);font-weight:var(--font-weight-medium,500);line-height:var(--text-sm--line-height,1.333333);color:var(--muted-foreground,var(--agy-muted-fb));user-select:none}
+    .agy-reasoning-info{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;margin:0;border:none;border-radius:4px;background:transparent;flex-shrink:0;color:var(--muted-foreground,var(--agy-muted-fb));cursor:pointer;outline:none;transition:color 140ms cubic-bezier(0.22,1,0.36,1),background-color 140ms cubic-bezier(0.22,1,0.36,1)}
+    .agy-reasoning-info:hover,.agy-reasoning-info:focus-visible,.agy-reasoning-info[aria-expanded="true"]{color:var(--foreground,#ededed);background-color:var(--secondary,rgb(255 255 255 / 0.075))}
+    .agy-reasoning-info:focus-visible{outline:2px solid var(--nux-focus-ring,var(--focus-ring-color,color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 50%,transparent)));outline-offset:1px}
+    .agy-reasoning-tooltip{position:absolute;bottom:calc(100% + 8px);right:0;z-index:6010;width:max-content;max-width:min(224px,calc(100vw - 16px));padding:8px 12px;border:1px solid var(--glass-border,var(--border,rgb(255 255 255 / 0.085)));border-radius:var(--radius-lg,8px);background-color:var(--glass,var(--card,#161618));color:var(--secondary-foreground,#bcbdc6);font-family:var(--font-sans,inherit);font-size:var(--text-sm,12px);line-height:1.4;font-weight:var(--font-weight-normal,400);box-shadow:inset 0 1px 0 var(--glass-highlight,rgb(255 255 255 / 0.085)),var(--glass-shadow,0 4px 6px -1px rgb(0 0 0 / 0.25));white-space:normal;text-align:left;user-select:text;pointer-events:auto}
+    .agy-reasoning-panel[data-side="right"] .agy-reasoning-tooltip{left:0;right:auto}
     .agy-reasoning-tooltip[data-placement="bottom"]{top:calc(100% + 4px);bottom:auto}
     .agy-reasoning-tooltip[hidden]{display:none!important}
     .agy-reasoning-options{display:flex;flex-direction:column;gap:2px;overflow-y:auto;min-height:0}
-    .agy-reasoning-option{appearance:none;display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;box-sizing:border-box;font-family:inherit;font-size:var(--text-compact,1em);font-weight:var(--font-weight-normal,400);line-height:var(--text-compact--line-height,1.428571);color:var(--secondary-foreground,#bcbdc6);background:transparent;border:none;border-radius:var(--radius-md,6px);padding:4px 8px;cursor:pointer;text-align:left;white-space:nowrap;user-select:none;outline:none;transition:background-color 140ms cubic-bezier(0.22,1,0.36,1),color 140ms cubic-bezier(0.22,1,0.36,1)}
-    .agy-reasoning-option:hover,.agy-reasoning-option:focus-visible{background-color:var(--secondary,rgb(255 255 255 / 0.075));color:var(--foreground,#ffffff)}
-    .agy-reasoning-option[aria-checked="true"]{color:var(--foreground,#ffffff)}
+    .agy-reasoning-option{appearance:none;display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;box-sizing:border-box;font-family:inherit;font-size:var(--text-compact,13px);font-weight:var(--font-weight-normal,400);line-height:var(--text-compact--line-height,1.428571);color:var(--secondary-foreground,#bcbdc6);background:transparent;border:none;border-radius:var(--radius-md,6px);padding:4px 8px;cursor:pointer;text-align:left;white-space:nowrap;user-select:none;outline:none;transition:background-color 140ms cubic-bezier(0.22,1,0.36,1),color 140ms cubic-bezier(0.22,1,0.36,1)}
+    .agy-reasoning-option:hover,.agy-reasoning-option:focus-visible{background-color:var(--secondary,rgb(255 255 255 / 0.075));color:var(--foreground,#ededed)}
+    .agy-reasoning-option:focus-visible{outline:2px solid var(--nux-focus-ring,var(--focus-ring-color,color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 50%,transparent)));outline-offset:-2px}
+    .agy-reasoning-option[aria-checked="true"]{color:var(--foreground,#ededed)}
     .agy-reasoning-check{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;margin-left:16px;flex-shrink:0;color:inherit;opacity:0}
     .agy-reasoning-check[data-selected="true"]{opacity:1}
-    .agy-reasoning-error{flex-shrink:0;padding:4px 8px 2px;font-size:var(--text-sm,12px);color:var(--error,#e5484d);overflow-wrap:anywhere}.agy-reasoning-error:empty{display:none}
+    .agy-reasoning-error{flex-shrink:0;padding:4px 8px 2px;font-size:var(--text-sm,12px);color:var(--error,var(--agy-error-fb));overflow-wrap:anywhere}.agy-reasoning-error:empty{display:none}
     @media(max-width:680px){.agy-controls-card{grid-template-columns:1fr}.agy-control-row{border-left:none;border-top:1px solid var(--border,rgb(255 255 255 / 0.06))}.agy-controls-card>.agy-control-row:first-child{border-top:none}.agy-grid,.agy-grid-3{grid-template-columns:1fr}.agy-effort-checks,.agy-stat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.agy-modal-head,.agy-modal-body,.agy-modal-foot{padding-left:16px;padding-right:16px}.agy-row .agy-actions{width:100%}.agy-choice-specs{display:none}}
-    @media(prefers-reduced-motion:reduce){#agy-custom-models-section *,#agy-modal-overlay *,#agy-update-toast,#agy-update-toast *,.agy-reasoning-panel,.agy-reasoning-panel *,.agy-reasoning-trigger,.agy-model-search-input{transition:none!important;animation:none!important}}
+    @media(prefers-reduced-motion:reduce){#agy-custom-models-section *,#agy-apply-notice,#agy-modal-overlay *,.agy-modal-overlay *,#agy-update-toast,#agy-update-toast *,.agy-reasoning-panel,.agy-reasoning-panel *,.agy-reasoning-trigger,.agy-model-search-input{transition:none!important;animation:none!important}}
   `;
     document.head.append(style);
 }
@@ -1506,18 +1581,26 @@ function ensureUiTooltip() {
 function attachTooltip(node, text) {
     node.dataset.agyTooltip = text;
     node.setAttribute('aria-description', text);
+    if (node.dataset.agyTooltipBound === '1')
+        return node;
+    node.dataset.agyTooltipBound = '1';
     const show = () => {
         const content = node.dataset.agyTooltip;
         if (!content || !node.isConnected)
             return;
         const tip = ensureUiTooltip();
         tip.textContent = content;
+        tip.style.left = '0px';
+        tip.style.top = '0px';
         tip.hidden = false;
         const rect = node.getBoundingClientRect();
         const tipRect = tip.getBoundingClientRect();
         const width = tipRect.width || 220;
         const height = tipRect.height || 36;
-        const top = rect.top >= height + 12 ? rect.top - height - 6 : rect.bottom + 6;
+        const viewportH = window.innerHeight || 768;
+        const rawTop = rect.top >= height + 16 ? rect.top - height - 8 : rect.bottom + 8;
+        const maxTop = Math.max(8, viewportH - height - 8);
+        const top = Math.max(8, Math.min(rawTop, maxTop));
         const rawLeft = rect.left + rect.width / 2 - width / 2;
         const maxLeft = Math.max(8, (window.innerWidth || 1024) - width - 8);
         const left = Math.max(8, Math.min(rawLeft, maxLeft));
@@ -1530,38 +1613,128 @@ function attachTooltip(node, text) {
     node.addEventListener('blur', hideUiTooltip);
     return node;
 }
+const activeModals = [];
+let modalKeyListenerInstalled = false;
+let modalStackSeq = 0;
+function pruneDisconnectedModals() {
+    for (let i = activeModals.length - 1; i >= 0; i--) {
+        if (!activeModals[i].overlay.isConnected)
+            activeModals.splice(i, 1);
+    }
+}
+function syncModalKeyListener() {
+    pruneDisconnectedModals();
+    if (activeModals.length > 0 && !modalKeyListenerInstalled) {
+        document.addEventListener('keydown', onModalDocumentKeyDown);
+        modalKeyListenerInstalled = true;
+    }
+    else if (activeModals.length === 0 && modalKeyListenerInstalled) {
+        document.removeEventListener('keydown', onModalDocumentKeyDown);
+        modalKeyListenerInstalled = false;
+    }
+}
+function onModalDocumentKeyDown(event) {
+    pruneDisconnectedModals();
+    const top = activeModals[activeModals.length - 1];
+    if (!top) {
+        syncModalKeyListener();
+        return;
+    }
+    if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        top.close();
+        return;
+    }
+    if (event.key !== 'Tab')
+        return;
+    const controls = Array.from(top.card.querySelectorAll('a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),summary,[tabindex]:not([tabindex="-1"]),[contenteditable="true"]')).filter((node) => !node.closest('[hidden]') &&
+        node.tabIndex !== -1 &&
+        (!node.closest('details:not([open])') || Boolean(node.closest('summary'))));
+    if (controls.length === 0) {
+        event.preventDefault();
+        top.card.tabIndex = -1;
+        top.card.focus();
+        return;
+    }
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    const active = document.activeElement;
+    if (!active || !top.card.contains(active)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+    }
+    else if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+    }
+    else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+    }
+}
 function openModal(state, title, options) {
     hideUiTooltip();
-    state.cancelModalOperation?.();
-    state.cancelModalOperation = undefined;
-    document.getElementById('agy-modal-overlay')?.remove();
-    const previousFocus = document.activeElement;
-    const overlay = element('div');
-    overlay.id = 'agy-modal-overlay';
+    pruneDisconnectedModals();
+    const stacked = options?.stacked === true && activeModals.length > 0;
+    let previousFocus = document.activeElement;
+    if (!stacked) {
+        state.cancelModalOperation?.();
+        state.cancelModalOperation = undefined;
+        for (const existing of [...activeModals]) {
+            if (existing.overlay.contains(previousFocus))
+                previousFocus = null;
+            existing.overlay.remove();
+        }
+        activeModals.length = 0;
+        document.getElementById('agy-modal-overlay')?.remove();
+    }
+    const stackId = ++modalStackSeq;
+    const overlay = element('div', stacked ? 'agy-modal-overlay agy-modal-stacked' : 'agy-modal-overlay');
+    if (!stacked)
+        overlay.id = 'agy-modal-overlay';
     const card = element('div', 'agy-dialog');
-    card.id = 'agy-modal-card';
+    if (!stacked)
+        card.id = 'agy-modal-card';
     if (options?.size && options.size !== 'md')
         card.dataset.size = options.size;
+    const titleId = stacked ? `agy-modal-title-${stackId}` : 'agy-modal-title';
     card.setAttribute('role', 'dialog');
     card.setAttribute('aria-modal', 'true');
-    card.setAttribute('aria-labelledby', 'agy-modal-title');
+    card.setAttribute('aria-labelledby', titleId);
     const header = element('div', 'agy-modal-head agy-toolbar');
     const headCopy = element('div', 'agy-modal-head-copy');
     const heading = element('h2', '', title);
-    heading.id = 'agy-modal-title';
+    heading.id = titleId;
     const subtitle = element('p', 'agy-modal-subtitle', options?.subtitle || '');
     headCopy.append(heading, subtitle);
-    const close = () => {
-        if (!overlay.isConnected)
-            return;
-        hideUiTooltip();
-        state.cancelModalOperation?.();
-        state.cancelModalOperation = undefined;
-        overlay.remove();
-        if (previousFocus?.isConnected)
-            previousFocus.focus({ preventScroll: true });
+    const entry = {
+        overlay,
+        card,
+        close: () => {
+            if (!overlay.isConnected)
+                return;
+            hideUiTooltip();
+            if (!stacked) {
+                state.cancelModalOperation?.();
+                state.cancelModalOperation = undefined;
+            }
+            const idx = activeModals.indexOf(entry);
+            if (idx >= 0)
+                activeModals.splice(idx, 1);
+            overlay.remove();
+            syncModalKeyListener();
+            if (previousFocus?.isConnected) {
+                previousFocus.focus({ preventScroll: true });
+            }
+            else {
+                const parent = activeModals[activeModals.length - 1];
+                parent?.card.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
+            }
+        },
     };
-    const closeBtn = button('Close', close, undefined, false, 'xs');
+    const close = entry.close;
+    const closeBtn = button('Close', close, undefined, false, 'xs', { bypassBusyGuard: true });
     closeBtn.classList.add('agy-btn-ghost');
     header.append(headCopy, closeBtn);
     const body = element('div', 'agy-modal-body');
@@ -1570,31 +1743,19 @@ function openModal(state, title, options) {
     const footer = element('div', 'agy-modal-foot');
     card.append(header, body, status, footer);
     overlay.append(card);
+    let pointerDownInsideCard = false;
+    overlay.addEventListener('mousedown', (event) => {
+        pointerDownInsideCard = event.target !== overlay;
+    });
     overlay.addEventListener('click', (event) => {
-        if (event.target === overlay)
+        const blocked = pointerDownInsideCard;
+        pointerDownInsideCard = false;
+        if (event.target === overlay && !blocked)
             close();
     });
-    overlay.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') {
-            event.preventDefault();
-            close();
-        }
-        if (event.key !== 'Tab')
-            return;
-        const controls = Array.from(card.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),summary')).filter((node) => !node.closest('[hidden]') &&
-            node.tabIndex !== -1 &&
-            (!node.closest('details:not([open])') || Boolean(node.closest('summary'))));
-        const first = controls[0], last = controls[controls.length - 1];
-        if (event.shiftKey && document.activeElement === first) {
-            event.preventDefault();
-            last?.focus();
-        }
-        else if (!event.shiftKey && document.activeElement === last) {
-            event.preventDefault();
-            first?.focus();
-        }
-    });
+    activeModals.push(entry);
     document.body.append(overlay);
+    syncModalKeyListener();
     closeBtn.focus();
     return {
         body,
@@ -1605,6 +1766,29 @@ function openModal(state, title, options) {
             subtitle.textContent = text;
         },
     };
+}
+function openConfirmModal(state, options) {
+    const { body, status, footer, close } = openModal(state, options.title, {
+        subtitle: options.subtitle,
+        size: options.size ?? 'sm',
+        stacked: options.stacked,
+    });
+    body.append(element('p', '', options.message));
+    if (options.detail)
+        body.append(element('p', 'agy-muted', options.detail));
+    const cancelBtn = button(options.cancelLabel || 'Cancel', close, undefined, false, 'sm', {
+        bypassBusyGuard: true,
+    });
+    const confirmBtn = button(options.confirmLabel, async () => {
+        await options.onConfirm(status, close);
+    }, status, options.tone === 'primary', 'sm');
+    if (options.tone === 'danger')
+        confirmBtn.classList.add('agy-btn-danger');
+    const actions = element('div', 'agy-actions');
+    actions.append(cancelBtn, confirmBtn);
+    footer.append(element('span'), actions);
+    confirmBtn.focus();
+    return { close };
 }
 const nonSettingsContent = '#agy-custom-models-section,#agy-modal-overlay,button,nav,[role="tablist"],article,[role="article"],pre,code,' +
     '[data-testid="conversation-view"],[data-testid="autoscroll-viewport"],[role="log"]';
@@ -1651,11 +1835,85 @@ exports.createGoogleFleetPanel = createGoogleFleetPanel;
 const electron_1 = __electron;
 const types_1 = __load("./types");
 const theme_and_dom_1 = __load("./theme-and-dom");
+function formatAccountQuotaSummary(quota) {
+    if (!quota || typeof quota !== 'object' || Array.isArray(quota)) {
+        return 'Account verified. Generation was not tested.';
+    }
+    const record = quota;
+    const identityParts = [
+        typeof record.email === 'string' && record.email.trim() ? record.email.trim() : '',
+        typeof record.planTier === 'string' && record.planTier.trim() ? record.planTier.trim() : '',
+    ].filter(Boolean);
+    const header = `Account verified${identityParts.length ? ` (${identityParts.join(' · ')})` : ''}.`;
+    const parts = [header];
+    if (Array.isArray(record.buckets)) {
+        if (!record.buckets.length) {
+            parts.push('No quota buckets reported.');
+        }
+        else {
+            const summaries = record.buckets.slice(0, 4).map((raw) => {
+                const bucket = raw && typeof raw === 'object' ? raw : {};
+                const name = bucket.displayName || bucket.id || 'Quota';
+                const remaining = typeof bucket.remainingFraction === 'number' && Number.isFinite(bucket.remainingFraction)
+                    ? `${Math.round(Math.max(0, Math.min(1, bucket.remainingFraction)) * 100)}% remaining`
+                    : 'remaining unknown';
+                return `${name}: ${remaining}`;
+            });
+            const extra = record.buckets.length > 4 ? ` (+${record.buckets.length - 4} more)` : '';
+            parts.push(`${summaries.join(', ')}${extra}.`);
+        }
+    }
+    else if (typeof record.remaining === 'number' && Number.isFinite(record.remaining)) {
+        parts.push(`Quota remaining: ${record.remaining}.`);
+    }
+    parts.push('Generation was not tested.');
+    return parts.join(' ');
+}
+function formatPoolStatusSummary(result) {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) {
+        return 'Google pool status retrieved.';
+    }
+    const record = result;
+    if (Array.isArray(record.accounts)) {
+        if (!record.accounts.length)
+            return 'Google pool status: no active accounts tracked yet.';
+        const lines = record.accounts.map((raw) => {
+            if (!raw || typeof raw !== 'object')
+                return 'Account: unknown';
+            const entry = raw;
+            const id = typeof entry.id === 'string' ? entry.id.trim() : '';
+            const label = typeof entry.label === 'string' ? entry.label.trim() : '';
+            const name = label && id && label !== id ? `${label} (${id})` : label || id || 'Account';
+            const state = typeof entry.status === 'string' && entry.status.trim() ? entry.status.trim() : 'ready';
+            const segments = [`${name}: ${state}`];
+            if (typeof entry.inFlight === 'number' && Number.isFinite(entry.inFlight)) {
+                segments.push(`${entry.inFlight} in flight`);
+            }
+            if (typeof entry.requests === 'number' && Number.isFinite(entry.requests)) {
+                const ok = typeof entry.succeeded === 'number' && Number.isFinite(entry.succeeded) ? entry.succeeded : 0;
+                segments.push(`${ok}/${entry.requests} ok`);
+            }
+            if (typeof entry.lastError === 'string' && entry.lastError.trim()) {
+                segments.push(entry.lastError.trim());
+            }
+            else if (entry.quotaExhausted === true) {
+                segments.push('quota exhausted');
+            }
+            return segments.join(' · ');
+        });
+        const noun = record.accounts.length === 1 ? 'account' : 'accounts';
+        return [`Google pool status (${record.accounts.length} ${noun}):`, ...lines].join('\n');
+    }
+    if (typeof record.message === 'string' && record.message.trim())
+        return record.message.trim();
+    return 'Google pool status retrieved.';
+}
 function createGoogleAccountPanel(state, parent, initialAccounts, modelName) {
     let accounts = initialAccounts.map((account) => ({ ...account }));
     const locallyEdited = new Set();
     let accountOperationAttempt = 0;
     let accountOperationPending = false;
+    let editingAccountId;
     const panel = (0, theme_and_dom_1.element)('details');
     panel.open = true;
     panel.append((0, theme_and_dom_1.element)('summary', '', 'Google accounts'));
@@ -1665,23 +1923,36 @@ function createGoogleAccountPanel(state, parent, initialAccounts, modelName) {
     const editor = (0, theme_and_dom_1.element)('div');
     const status = (0, theme_and_dom_1.statusNode)();
     const randomId = () => `account-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    const addAccount = (account) => {
+    const addAccount = (account, replaceId) => {
         if (!account.id || (!account.refreshToken && !account.accessToken))
             throw new Error('An account needs an ID and a refresh token or access token.');
         if (account.refreshToken && !account.clientId)
             throw new Error('An OAuth client ID is required with a refresh token.');
+        const replaceIndex = replaceId && replaceId !== account.id ? accounts.findIndex((value) => value.id === replaceId) : -1;
         const index = accounts.findIndex((value) => value.id === account.id);
         if (index < 0) {
-            if (accounts.length >= 50)
-                throw new Error('A model can contain at most 50 Google accounts.');
-            accounts.push(account);
+            if (replaceIndex >= 0 && replaceId) {
+                accounts[replaceIndex] = account;
+                locallyEdited.delete(replaceId);
+            }
+            else {
+                if (accounts.length >= 50)
+                    throw new Error('A model can contain at most 50 Google accounts.');
+                accounts.push(account);
+            }
         }
-        else
+        else {
             accounts[index] = account;
+            if (replaceId && replaceId !== account.id) {
+                accounts = accounts.filter((value) => value.id !== replaceId);
+                locallyEdited.delete(replaceId);
+            }
+        }
         locallyEdited.add(account.id);
         renderAccounts();
     };
     function editAccount(account) {
+        editingAccountId = account?.id;
         editor.replaceChildren();
         editor.append((0, theme_and_dom_1.element)('h3', '', account ? 'Edit account' : 'Add account credentials'));
         const accountGrid = (0, theme_and_dom_1.element)('div', 'agy-grid');
@@ -1702,6 +1973,7 @@ function createGoogleAccountPanel(state, parent, initialAccounts, modelName) {
             const updated = {
                 id: accountId,
                 label: label.value.trim(),
+                email: account?.email,
                 clientId: clientId.value.trim(),
                 clientSecret: clientSecret.value.trim(),
                 refreshToken: refresh.value.trim(),
@@ -1717,13 +1989,15 @@ function createGoogleAccountPanel(state, parent, initialAccounts, modelName) {
                 accountId !== account.id &&
                 [updated.refreshToken, updated.accessToken, updated.clientSecret].some(theme_and_dom_1.isMaskedSecret))
                 throw new Error('Keep the account ID unchanged when using masked credentials.');
-            addAccount(updated);
-            if (account && accountId !== account.id)
-                accounts = accounts.filter((value) => value.id !== account.id);
+            addAccount(updated, account?.id);
+            editingAccountId = undefined;
             editor.replaceChildren();
             renderAccounts();
             (0, theme_and_dom_1.setStatus)(status, 'Account updated. Save the model to keep these changes.');
-        }, status), (0, theme_and_dom_1.button)('Cancel account edit', () => editor.replaceChildren(), status));
+        }, status), (0, theme_and_dom_1.button)('Cancel account edit', () => {
+            editingAccountId = undefined;
+            editor.replaceChildren();
+        }, status));
         editor.append(actions);
     }
     function renderAccounts() {
@@ -1735,19 +2009,30 @@ function createGoogleAccountPanel(state, parent, initialAccounts, modelName) {
             const info = (0, theme_and_dom_1.element)('div', 'agy-row-info');
             info.append((0, theme_and_dom_1.element)('strong', '', account.label || account.id), (0, theme_and_dom_1.element)('div', 'agy-muted', `${account.id} · ${account.enabled === false ? 'Disabled' : 'Enabled'}${account.project ? ` · ${account.project}` : ''}`));
             const actions = (0, theme_and_dom_1.element)('div', 'agy-actions');
+            const removeAccountBtn = (0, theme_and_dom_1.button)('Remove account', () => {
+                accounts = accounts.filter((value) => value.id !== account.id);
+                locallyEdited.delete(account.id);
+                if (editingAccountId === account.id) {
+                    editingAccountId = undefined;
+                    editor.replaceChildren();
+                }
+                renderAccounts();
+                (0, theme_and_dom_1.setStatus)(status, 'Account removed. Save the model to keep these changes.');
+            }, status);
+            removeAccountBtn.classList.add('agy-btn-danger');
             actions.append((0, theme_and_dom_1.button)('Edit account', () => editAccount(account), status), (0, theme_and_dom_1.button)(account.enabled === false ? 'Enable account' : 'Disable account', () => {
                 account.enabled = account.enabled === false;
                 renderAccounts();
+                (0, theme_and_dom_1.setStatus)(status, account.enabled === false
+                    ? 'Account disabled. Save the model to keep these changes.'
+                    : 'Account enabled. Save the model to keep these changes.');
             }, status), (0, theme_and_dom_1.button)('Test account', async () => {
                 (0, theme_and_dom_1.setStatus)(status, 'Checking account access and quota…');
                 const result = await electron_1.ipcRenderer.invoke('storage:google-test-account', modelName && !locallyEdited.has(account.id)
                     ? { modelName, accountId: account.id }
                     : { account, ...(modelName ? { modelName } : {}) });
                 (0, types_1.requireSuccess)(result);
-                (0, theme_and_dom_1.setStatus)(status, result.message ||
-                    (result.quota
-                        ? `Account verified. Quota: ${JSON.stringify(result.quota)}`
-                        : 'Account verified. Generation was not tested.'));
+                (0, theme_and_dom_1.setStatus)(status, result.message || formatAccountQuotaSummary(result.quota));
             }, status), (0, theme_and_dom_1.button)('Prepare account', async () => {
                 if (accountOperationPending)
                     throw new Error('Wait for the current Google account operation or cancel it.');
@@ -1781,11 +2066,7 @@ function createGoogleAccountPanel(state, parent, initialAccounts, modelName) {
                     if (state.cancelModalOperation === cancel)
                         state.cancelModalOperation = undefined;
                 }
-            }, status), (0, theme_and_dom_1.button)('Remove account', () => {
-                accounts = accounts.filter((value) => value.id !== account.id);
-                locallyEdited.delete(account.id);
-                renderAccounts();
-            }, status));
+            }, status), removeAccountBtn);
             row.append(info, actions);
             list.append(row);
         }
@@ -1795,7 +2076,7 @@ function createGoogleAccountPanel(state, parent, initialAccounts, modelName) {
         const result = await electron_1.ipcRenderer.invoke('storage:google-pool-status');
         if (result?.success === false)
             (0, types_1.requireSuccess)(result);
-        (0, theme_and_dom_1.setStatus)(status, JSON.stringify(result, null, 2));
+        (0, theme_and_dom_1.setStatus)(status, formatPoolStatusSummary(result));
     }, status));
     const login = (0, theme_and_dom_1.element)('details');
     login.append((0, theme_and_dom_1.element)('summary', '', 'Sign in with Google'));
@@ -1884,7 +2165,7 @@ function createGoogleAccountPanel(state, parent, initialAccounts, modelName) {
             accountJson.value = await selected.text();
         }
         catch (error) {
-            (0, theme_and_dom_1.setStatus)(status, String(error), true);
+            (0, theme_and_dom_1.setStatus)(status, (0, types_1.formatErrorMessage)(error, 'Could not read the credential file.'), true);
         }
     });
     importer.append((0, theme_and_dom_1.button)('Import accounts', () => {
@@ -1895,27 +2176,76 @@ function createGoogleAccountPanel(state, parent, initialAccounts, modelName) {
         catch {
             throw new Error('Account credentials must be valid JSON.');
         }
-        const root = data;
-        const values = Array.isArray(data) ? data : root?.accounts || root?.googleAccounts || [data];
-        if (!Array.isArray(values) || !values.length || values.length + accounts.length > 50)
+        const root = data && typeof data === 'object' && !Array.isArray(data)
+            ? data
+            : undefined;
+        const values = Array.isArray(data)
+            ? data
+            : root && 'accounts' in root
+                ? root.accounts
+                : root && 'googleAccounts' in root
+                    ? root.googleAccounts
+                    : [data];
+        if (!Array.isArray(values) || !values.length)
             throw new Error('Import between 1 and 50 accounts.');
         const incoming = values.map((value) => {
             if (!value || typeof value !== 'object' || Array.isArray(value))
                 throw new Error('Each account must be a JSON object.');
             const entry = value;
-            const text = (key, alternate = key) => String(entry[key] || entry[alternate] || '');
+            const text = (key, alternate) => {
+                const keys = alternate ? [key, alternate] : [key];
+                for (const candidate of keys) {
+                    if (!(candidate in entry) || entry[candidate] === undefined || entry[candidate] === null)
+                        continue;
+                    const raw = entry[candidate];
+                    if (typeof raw !== 'string')
+                        throw new Error(`Account field "${candidate}" must be a string.`);
+                    const trimmed = raw.trim();
+                    if (trimmed)
+                        return trimmed;
+                }
+                return '';
+            };
+            const resolveId = () => {
+                if (!('id' in entry) || entry.id === undefined || entry.id === null)
+                    return randomId();
+                if (typeof entry.id !== 'string' || !entry.id.trim()) {
+                    throw new Error('Account ID must be a non-empty string.');
+                }
+                return entry.id.trim();
+            };
+            const parseExpiresAt = () => {
+                const raw = entry.expiresAt;
+                if (raw === undefined || raw === null)
+                    return undefined;
+                if (typeof raw === 'string' && !raw.trim())
+                    return undefined;
+                if (typeof raw !== 'number' && typeof raw !== 'string') {
+                    throw new Error('Account token expiry must be a positive whole number in milliseconds.');
+                }
+                const parsed = typeof raw === 'number' ? raw : Number(raw.trim());
+                if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+                    throw new Error('Account token expiry must be a positive whole number in milliseconds.');
+                }
+                return parsed;
+            };
+            const rawEndpoint = text('cloudCodeEndpoint');
+            const cloudCodeEndpoint = rawEndpoint ? (0, theme_and_dom_1.validUrl)(rawEndpoint) : undefined;
+            const email = text('email');
+            const expiresAt = parseExpiresAt();
             const account = {
-                id: text('id') || randomId(),
+                id: resolveId(),
                 label: text('label', 'accountEmail') || 'Imported account',
+                ...(email ? { email } : {}),
                 refreshToken: text('refreshToken', 'refresh_token'),
                 accessToken: text('accessToken', 'access_token'),
                 clientId: text('clientId', 'client_id'),
                 clientSecret: text('clientSecret', 'client_secret'),
                 project: text('project', 'quota_project_id'),
                 ...(entry.authMode === 'custom' || entry.authMode === 'antigravity' ? { authMode: entry.authMode } : {}),
-                ...(entry.cloudCodeEndpoint ? { cloudCodeEndpoint: text('cloudCodeEndpoint') } : {}),
+                ...(cloudCodeEndpoint ? { cloudCodeEndpoint } : {}),
                 enabled: entry.enabled !== false,
-                ...(entry.expiresAt != null ? { expiresAt: Number(entry.expiresAt) } : {}),
+                ...(expiresAt !== undefined ? { expiresAt } : {}),
             };
             if (!account.refreshToken && !account.accessToken)
                 throw new Error('An imported account must contain a refresh token or access token.');
@@ -1923,11 +2253,18 @@ function createGoogleAccountPanel(state, parent, initialAccounts, modelName) {
                 throw new Error('An imported refresh token requires its OAuth client ID.');
             return account;
         });
+        const mergedIds = new Set(accounts.map((existing) => existing.id));
+        for (const account of incoming)
+            mergedIds.add(account.id);
+        if (mergedIds.size > 50)
+            throw new Error('A model can contain at most 50 Google accounts.');
         for (const account of incoming)
             addAccount(account);
         accountJson.value = '';
         file.value = '';
-        (0, theme_and_dom_1.setStatus)(status, `Imported ${incoming.length} accounts. Save the model to encrypt and retain them.`);
+        const noun = incoming.length === 1 ? 'account' : 'accounts';
+        const pronoun = incoming.length === 1 ? 'it' : 'them';
+        (0, theme_and_dom_1.setStatus)(status, `Imported ${incoming.length} ${noun}. Save the model to encrypt and retain ${pronoun}.`);
     }, status));
     panel.append(list, actions, editor, login, importer, status);
     parent.append(panel);
@@ -1988,63 +2325,94 @@ function createGoogleFleetPanel(state) {
         ]);
     }
     async function connectFleetAccount(modelName, replaceAccountId) {
-        const { body, status, close } = (0, theme_and_dom_1.openModal)(state, replaceAccountId ? 'Reconnect Google account' : 'Add Google account');
+        if (state.fleetBusy)
+            throw new Error('Wait for the current account change to finish.');
+        const { body, status, footer, close } = (0, theme_and_dom_1.openModal)(state, replaceAccountId ? 'Reconnect Google account' : 'Add Google account');
         body.append((0, theme_and_dom_1.element)('p', 'agy-muted', `Complete Google sign-in in your browser. The account is saved to ${modelName}.`));
-        state.cancelModalOperation = () => {
-            void electron_1.ipcRenderer.invoke('storage:google-login-cancel');
+        const footerActions = (0, theme_and_dom_1.element)('div', 'agy-actions');
+        footerActions.append((0, theme_and_dom_1.button)('Cancel', close, undefined, false, 'sm', { bypassBusyGuard: true }));
+        footer.append((0, theme_and_dom_1.element)('span'), footerActions);
+        const cancelLogin = () => {
+            void electron_1.ipcRenderer.invoke('storage:google-login-cancel').catch(() => { });
         };
+        state.cancelModalOperation = cancelLogin;
         (0, theme_and_dom_1.setStatus)(status, 'Waiting for Google sign-in…');
         try {
-            const result = (await electron_1.ipcRenderer.invoke('storage:google-login', { authMode: 'antigravity' }));
-            if (!body.isConnected)
-                return;
-            (0, types_1.requireSuccess)(result);
-            if (!result.account)
-                throw new Error('Google did not return an account.');
-            (0, types_1.requireSuccess)(await electron_1.ipcRenderer.invoke('storage:google-link-account', {
-                modelName,
-                accountId: result.account.id,
-                ...(replaceAccountId ? { replaceAccountId } : {}),
-            }));
-            quotaCache.clear();
-            state.cancelModalOperation = undefined;
-            close();
-            await state.onModelsChanged();
+            await runFleetAction(async () => {
+                const result = (await electron_1.ipcRenderer.invoke('storage:google-login', {
+                    authMode: 'antigravity',
+                }));
+                if (!body.isConnected)
+                    return;
+                (0, types_1.requireSuccess)(result);
+                if (!result.account)
+                    throw new Error('Google did not return an account.');
+                (0, types_1.requireSuccess)(await electron_1.ipcRenderer.invoke('storage:google-link-account', {
+                    modelName,
+                    accountId: result.account.id,
+                    ...(replaceAccountId ? { replaceAccountId } : {}),
+                }));
+                quotaCache.clear();
+                state.onNotifyConfigChange('next-request', replaceAccountId ? 'Google account reconnected.' : 'Google account added.');
+                if (!body.isConnected)
+                    return;
+                close();
+            }, { showFleetError: false });
         }
         catch (error) {
             if (body.isConnected)
-                (0, theme_and_dom_1.setStatus)(status, error instanceof Error ? error.message : String(error), true);
+                (0, theme_and_dom_1.setStatus)(status, (0, types_1.formatErrorMessage)(error, 'Could not connect Google account.'), true);
+        }
+        finally {
+            if (state.cancelModalOperation === cancelLogin)
+                state.cancelModalOperation = undefined;
         }
     }
     function removeFleetAccount(account, modelName) {
         const { body, status, close } = (0, theme_and_dom_1.openModal)(state, 'Remove Google account');
         body.append((0, theme_and_dom_1.element)('p', '', `Remove ${account.email || account.label || account.id} from ${modelName}? This model will be disabled if no enabled account remains. Other model pools and your IDE login are preserved.`));
-        body.append((0, theme_and_dom_1.button)('Remove account', async () => {
-            (0, types_1.requireSuccess)(await electron_1.ipcRenderer.invoke('storage:google-remove-account', { modelName, accountId: account.id }));
-            quotaCache.clear();
+        const removeBtn = (0, theme_and_dom_1.button)('Remove account', async () => {
+            await runFleetAction(async () => {
+                const owner = state.modelList.find((model) => model.name === modelName);
+                const remainingEnabled = Array.isArray(owner?.googleAccounts)
+                    ? owner.googleAccounts.some((item) => item.id !== account.id && item.enabled !== false)
+                    : false;
+                const autoDisabledPool = Boolean(owner && owner.enabled !== false && !remainingEnabled);
+                (0, types_1.requireSuccess)(await electron_1.ipcRenderer.invoke('storage:google-remove-account', { modelName, accountId: account.id }));
+                quotaCache.clear();
+                state.onNotifyConfigChange(autoDisabledPool ? 'new-session' : 'next-request', autoDisabledPool
+                    ? `${modelName} was disabled because no enabled Google accounts remain.`
+                    : 'Google account removed from pool.');
+            }, { showFleetError: false });
             close();
-            await state.onModelsChanged();
-        }, status), (0, theme_and_dom_1.button)('Cancel', close));
+        }, status);
+        removeBtn.classList.add('agy-btn-danger');
+        body.append(removeBtn, (0, theme_and_dom_1.button)('Cancel', close, undefined, false, 'sm', { bypassBusyGuard: true }));
     }
-    async function runFleetAction(action) {
+    async function runFleetAction(action, options) {
         if (state.fleetBusy)
             throw new Error('Wait for the current account change to finish.');
+        const showFleetError = options?.showFleetError !== false;
         state.fleetBusy = true;
         fleetError = '';
         renderGoogleFleet();
-        const disabledStates = new Map();
-        const roots = document.querySelectorAll('#agy-custom-models-section, #agy-modal-overlay');
+        const disabledControls = [];
+        const roots = document.querySelectorAll('#agy-custom-models-section, #agy-modal-overlay, .agy-modal-overlay');
         for (const root of roots) {
             for (const control of root.querySelectorAll('button,input,select,textarea')) {
-                disabledStates.set(control, control.disabled);
+                if (control.dataset.agyBypassBusy === 'true' || control.disabled)
+                    continue;
+                control.dataset.agyFleetDisabled = '1';
                 control.disabled = true;
+                disabledControls.push(control);
             }
         }
         try {
             await action();
         }
         catch (error) {
-            fleetError = error instanceof Error ? error.message : String(error);
+            if (showFleetError)
+                fleetError = (0, types_1.formatErrorMessage)(error, 'Account change failed.');
             throw error;
         }
         finally {
@@ -2055,19 +2423,25 @@ function createGoogleFleetPanel(state) {
             }
             finally {
                 state.fleetBusy = false;
-                for (const [control, wasDisabled] of disabledStates) {
-                    if (control.isConnected)
-                        control.disabled = wasDisabled;
+                for (const control of disabledControls) {
+                    if (control.dataset.agyFleetDisabled !== '1')
+                        continue;
+                    delete control.dataset.agyFleetDisabled;
+                    if (control.isConnected && control.dataset.agyLocked !== 'true' && control.dataset.agyBusy !== 'true') {
+                        control.disabled = false;
+                    }
                 }
                 renderGoogleFleet();
                 void refreshFleetQuotas();
             }
         }
     }
-    async function updateFleetAccounts(members, update, updateAvailability = false) {
+    async function updateFleetAccounts(members, update, updateAvailability = false, changeReason = 'Google account configuration updated.') {
         // Read current records and save each owner once. A card is a display grouping;
         // its members retain their original IDs, credentials, projects and endpoints.
-        const current = await types_1.storageAPI.getCustomModels();
+        const current = (0, types_1.assertIpcArray)(await types_1.storageAPI.getCustomModels(), 'Could not load custom models.');
+        let poolAutoDisabled = false;
+        let updatedAny = false;
         for (const owner of current) {
             const selected = new Set(members.filter((m) => m.owner.name === owner.name).map((m) => m.account.id));
             if (!selected.size || !Array.isArray(owner.googleAccounts))
@@ -2076,11 +2450,17 @@ function createGoogleFleetPanel(state) {
             const updated = accounts.map((account) => (selected.has(account.id) ? update(account) : account));
             const hadEnabled = accounts.some((account) => account.enabled !== false);
             const hasEnabled = updated.some((account) => account.enabled !== false);
+            if (updateAvailability && owner.enabled !== false && !hasEnabled)
+                poolAutoDisabled = true;
             (0, types_1.requireSuccess)(await types_1.storageAPI.saveCustomModel({
                 ...owner,
                 googleAccounts: updated,
                 ...(updateAvailability ? { enabled: hasEnabled ? (hadEnabled ? owner.enabled : true) : false } : {}),
             }));
+            updatedAny = true;
+        }
+        if (updatedAny) {
+            state.onNotifyConfigChange(poolAutoDisabled ? 'new-session' : 'next-request', poolAutoDisabled ? 'Google model pool disabled because no enabled accounts remain.' : changeReason);
         }
     }
     function editFleetLabel(identity, members) {
@@ -2088,24 +2468,51 @@ function createGoogleFleetPanel(state) {
         body.append((0, theme_and_dom_1.element)('p', 'agy-muted', `Update the label for ${identity}. Use a model pool's account editor to change its credentials or project.`));
         const label = (0, theme_and_dom_1.field)(body, 'Account label', 'agy-fleet-account-label', members[0]?.account.label || '');
         body.append((0, theme_and_dom_1.button)('Save account label', async () => {
-            await runFleetAction(() => updateFleetAccounts(members, (account) => ({ ...account, label: label.value.trim() })));
+            await runFleetAction(() => updateFleetAccounts(members, (account) => ({ ...account, label: label.value.trim() }), false, 'Google account label updated.'), { showFleetError: false });
             close();
-        }, status, true), (0, theme_and_dom_1.button)('Cancel', close));
+        }, status, true), (0, theme_and_dom_1.button)('Cancel', close, undefined, false, 'sm', { bypassBusyGuard: true }));
     }
     function removeFleetMemberships(identity, members) {
         const { body, status, close } = (0, theme_and_dom_1.openModal)(state, 'Remove account from fleet');
         body.append((0, theme_and_dom_1.element)('p', '', `Remove ${identity} from ${members.length} assigned model pool${members.length === 1 ? '' : 's'}?`), (0, theme_and_dom_1.element)('p', 'agy-muted', 'Model definitions and other accounts are preserved. Pools without enabled accounts will be disabled.'));
-        body.append((0, theme_and_dom_1.button)('Remove from all pools', async () => {
+        const removeAllBtn = (0, theme_and_dom_1.button)('Remove from all pools', async () => {
             await runFleetAction(async () => {
+                const removedByModel = new Map();
                 for (const { owner, account } of members) {
                     (0, types_1.requireSuccess)(await electron_1.ipcRenderer.invoke('storage:google-remove-account', {
                         modelName: owner.name,
                         accountId: account.id,
                     }));
+                    let ids = removedByModel.get(owner.name);
+                    if (!ids) {
+                        ids = new Set();
+                        removedByModel.set(owner.name, ids);
+                    }
+                    ids.add(account.id);
                 }
-            });
+                let autoDisabledPool = false;
+                for (const [ownerName, removedIds] of removedByModel) {
+                    const owner = state.modelList.find((model) => model.name === ownerName);
+                    if (!owner || owner.enabled === false)
+                        continue;
+                    const remainingEnabled = Array.isArray(owner.googleAccounts)
+                        ? owner.googleAccounts.some((item) => !removedIds.has(item.id) && item.enabled !== false)
+                        : false;
+                    if (!remainingEnabled) {
+                        autoDisabledPool = true;
+                        break;
+                    }
+                }
+                if (removedByModel.size > 0) {
+                    state.onNotifyConfigChange(autoDisabledPool ? 'new-session' : 'next-request', autoDisabledPool
+                        ? 'Google account removed; a model pool with no enabled accounts was disabled.'
+                        : 'Google account removed from fleet.');
+                }
+            }, { showFleetError: false });
             close();
-        }, status), (0, theme_and_dom_1.button)('Cancel', close));
+        }, status);
+        removeAllBtn.classList.add('agy-btn-danger');
+        body.append(removeAllBtn, (0, theme_and_dom_1.button)('Cancel', close, undefined, false, 'sm', { bypassBusyGuard: true }));
     }
     function relativeQuotaReset(value) {
         const diff = Date.parse(value) - Date.now();
@@ -2145,25 +2552,25 @@ function createGoogleFleetPanel(state) {
             const title = bucket.groupName || 'Reported quota';
             groups.set(title, [...(groups.get(title) || []), bucket]);
         }
-        for (const [title, buckets] of groups) {
+        for (const [groupTitle, groupBuckets] of groups) {
             const group = (0, theme_and_dom_1.element)('div', 'agy-quota-group');
-            group.append((0, theme_and_dom_1.element)('div', 'agy-quota-group-title', title));
-            for (const bucket of buckets) {
+            group.append((0, theme_and_dom_1.element)('div', 'agy-quota-group-title', groupTitle));
+            for (const bucket of groupBuckets) {
                 const block = (0, theme_and_dom_1.element)('div', 'agy-quota-bucket');
                 const fraction = bucket.remainingFraction;
                 const known = typeof fraction === 'number' && Number.isFinite(fraction);
                 block.dataset.exhausted = String(known && fraction <= 0);
-                const title = bucket.displayName ||
+                const bucketTitle = bucket.displayName ||
                     { weekly: 'Weekly limit', five_hour: 'Five-hour limit', daily: 'Daily limit' }[bucket.id] ||
                     bucket.id;
                 const heading = (0, theme_and_dom_1.element)('div', 'agy-quota-heading');
-                heading.append((0, theme_and_dom_1.element)('span', 'agy-muted', title), (0, theme_and_dom_1.element)('span', 'agy-quota-value', known ? `${Math.round(Math.max(0, Math.min(1, fraction)) * 100)}% remaining` : 'Remaining quota unknown'));
+                heading.append((0, theme_and_dom_1.element)('span', 'agy-muted', bucketTitle), (0, theme_and_dom_1.element)('span', 'agy-quota-value', known ? `${Math.round(Math.max(0, Math.min(1, fraction)) * 100)}% remaining` : 'Remaining quota unknown'));
                 block.append(heading);
                 if (known) {
                     const progress = (0, theme_and_dom_1.element)('progress');
                     progress.max = 1;
                     progress.value = Math.max(0, Math.min(1, fraction));
-                    progress.setAttribute('aria-label', `${bucket.groupName || ''} ${title} remaining quota`.trim());
+                    progress.setAttribute('aria-label', `${bucket.groupName || ''} ${bucketTitle} remaining quota`.trim());
                     block.append(progress);
                 }
                 if (bucket.resetTime) {
@@ -2184,6 +2591,8 @@ function createGoogleFleetPanel(state) {
             return;
         const container = document.getElementById('agy-google-account-pool-section');
         if (!container?.isConnected || container.hidden)
+            return;
+        if (fleetCollapsed && !force)
             return;
         const members = fleetMembers(state.modelList).filter(({ owner, account }) => force || Date.now() - (quotaCache.get(quotaKey(owner, account))?.at || 0) >= 120000);
         if (!members.length)
@@ -2210,7 +2619,7 @@ function createGoogleFleetPanel(state) {
                 }
                 catch (error) {
                     if (fleetEpoch === epoch)
-                        quotaCache.set(key, { error: error instanceof Error ? error.message : String(error), at: Date.now() });
+                        quotaCache.set(key, { error: (0, types_1.formatErrorMessage)(error, 'Could not check quota.'), at: Date.now() });
                 }
             }
         }
@@ -2240,7 +2649,7 @@ function createGoogleFleetPanel(state) {
             if (!keys.has(key))
                 quotaCache.delete(key);
         const header = (0, theme_and_dom_1.element)('div', 'agy-toolbar');
-        const collapse = (0, theme_and_dom_1.button)(`${fleetCollapsed ? '▸' : '▾'} Google account fleet · ${rows.length} account${rows.length === 1 ? '' : 's'}`, () => {
+        const collapse = (0, theme_and_dom_1.button)('', () => {
             fleetCollapsed = !fleetCollapsed;
             try {
                 localStorage.setItem('agy_google_fleet_collapsed', String(fleetCollapsed));
@@ -2248,10 +2657,16 @@ function createGoogleFleetPanel(state) {
             catch { }
             renderGoogleFleet();
             document.getElementById('agy-fleet-collapse')?.focus({ preventScroll: true });
+            if (!fleetCollapsed)
+                void refreshFleetQuotas();
         });
+        collapse.classList.add('agy-fleet-toggle');
         collapse.id = 'agy-fleet-collapse';
         collapse.setAttribute('aria-expanded', String(!fleetCollapsed));
         collapse.setAttribute('aria-controls', 'agy-fleet-details');
+        const chevron = (0, theme_and_dom_1.createNativeSvg)(theme_and_dom_1.NATIVE_CHEVRON_RIGHT_PATH, 14);
+        chevron.classList.add('agy-fleet-chevron');
+        collapse.append(chevron, (0, theme_and_dom_1.element)('span', '', `Google account fleet · ${rows.length} account${rows.length === 1 ? '' : 's'}`));
         header.append(collapse);
         const actions = (0, theme_and_dom_1.element)('div', 'agy-actions');
         const targetPool = (0, theme_and_dom_1.element)('select', 'no-focus-ring');
@@ -2268,7 +2683,7 @@ function createGoogleFleetPanel(state) {
             fleetTargetPool = targetPool.value;
         };
         actions.append(targetPool);
-        const add = (0, theme_and_dom_1.button)('+ Add Account', () => connectFleetAccount(targetPool.value));
+        const add = (0, theme_and_dom_1.button)('Add account', () => connectFleetAccount(targetPool.value));
         add.id = 'agy-pool-add-account-btn';
         const refresh = (0, theme_and_dom_1.button)(fleetRefreshing ? 'Refreshing quotas…' : 'Refresh quotas', () => refreshFleetQuotas(true));
         refresh.id = 'agy-fleet-refresh';
@@ -2291,13 +2706,19 @@ function createGoogleFleetPanel(state) {
             const enabled = fallbackInput.checked;
             try {
                 await runFleetAction(async () => {
-                    for (const model of await types_1.storageAPI.getCustomModels()) {
+                    const models = (0, types_1.assertIpcArray)(await types_1.storageAPI.getCustomModels(), 'Could not load custom models.');
+                    let savedAny = false;
+                    for (const model of models) {
                         if (model.provider !== 'google-cloudcode')
                             continue;
                         (0, types_1.requireSuccess)(await types_1.storageAPI.saveCustomModel({
                             ...model,
                             googlePool: { ...(model.googlePool || {}), nativeFailoverEnabled: enabled },
                         }));
+                        savedAny = true;
+                    }
+                    if (savedAny) {
+                        state.onNotifyConfigChange('next-request', `Native Google request fallback ${enabled ? 'enabled' : 'disabled'}.`);
                     }
                 });
             }
@@ -2327,9 +2748,16 @@ function createGoogleFleetPanel(state) {
             const activeCount = members.filter(({ account }) => account.enabled !== false).length;
             identity.append((0, theme_and_dom_1.element)('span', `agy-fleet-account-state agy-pool-badge${activeCount === 0 ? ' agy-pool-disabled' : ''}`, activeCount === 0 ? 'Disabled' : activeCount === members.length ? 'Enabled' : 'Partially enabled'));
             const accountActions = (0, theme_and_dom_1.element)('div', 'agy-actions agy-fleet-account-actions');
+            const removeFromFleetBtn = (0, theme_and_dom_1.button)('Remove from fleet', () => removeFleetMemberships(accountIdentity, members));
+            removeFromFleetBtn.classList.add('agy-btn-danger');
             accountActions.append((0, theme_and_dom_1.button)(activeCount ? 'Disable account' : 'Enable account', async () => {
-                await runFleetAction(() => updateFleetAccounts(members, (account) => ({ ...account, enabled: activeCount === 0 }), true));
-            }), (0, theme_and_dom_1.button)('Edit label', () => editFleetLabel(accountIdentity, members)), (0, theme_and_dom_1.button)('Remove from fleet', () => removeFleetMemberships(accountIdentity, members)));
+                try {
+                    await runFleetAction(() => updateFleetAccounts(members, (account) => ({ ...account, enabled: activeCount === 0 }), true, activeCount ? 'Google account disabled.' : 'Google account enabled.'));
+                }
+                catch {
+                    /* runFleetAction displays the persisted error in fleet status. */
+                }
+            }), (0, theme_and_dom_1.button)('Edit label', () => editFleetLabel(accountIdentity, members)), removeFromFleetBtn);
             cardHeader.append(identity, accountActions);
             card.append(cardHeader);
             const pools = (0, theme_and_dom_1.element)('div', 'agy-fleet-pools');
@@ -2353,17 +2781,25 @@ function createGoogleFleetPanel(state) {
                 renderPoolQuota(quota, cached);
                 const rowActions = (0, theme_and_dom_1.element)('div', 'agy-actions');
                 const choose = (0, theme_and_dom_1.button)(preferred ? 'Automatic' : 'Use preferred', async () => {
-                    await runFleetAction(async () => {
-                        (0, types_1.requireSuccess)(await electron_1.ipcRenderer.invoke('storage:google-select-account', {
-                            modelName: owner.name,
-                            ...(preferred ? {} : { accountId: account.id }),
-                        }));
-                    });
+                    try {
+                        await runFleetAction(async () => {
+                            (0, types_1.requireSuccess)(await electron_1.ipcRenderer.invoke('storage:google-select-account', {
+                                modelName: owner.name,
+                                ...(preferred ? {} : { accountId: account.id }),
+                            }));
+                            state.onNotifyConfigChange('next-request', preferred ? 'Google account selection reset to automatic.' : 'Preferred Google account updated.');
+                        });
+                    }
+                    catch {
+                        /* runFleetAction displays the persisted error in fleet status. */
+                    }
                 });
                 choose.disabled = !enabled;
+                const removePoolBtn = (0, theme_and_dom_1.button)('Remove', () => removeFleetAccount(account, owner.name));
+                removePoolBtn.classList.add('agy-btn-danger');
                 rowActions.append(choose, account.authMode === 'antigravity'
                     ? (0, theme_and_dom_1.button)('Reconnect', () => connectFleetAccount(owner.name, account.id))
-                    : (0, theme_and_dom_1.button)('Edit account', () => state.onOpenModelModal(owner)), (0, theme_and_dom_1.button)('Remove', () => removeFleetAccount(account, owner.name)));
+                    : (0, theme_and_dom_1.button)('Edit account', () => state.onOpenModelModal(owner)), removePoolBtn);
                 pool.append(quota, rowActions);
                 pools.append(pool);
             }
@@ -2380,8 +2816,10 @@ function createGoogleFleetPanel(state) {
         container.replaceChildren(header, status, wrap);
         if (state.fleetBusy) {
             for (const control of container.querySelectorAll('button,input,select')) {
-                if (control !== collapse)
+                if (control !== collapse && control.dataset.agyBypassBusy !== 'true' && !control.disabled) {
+                    control.dataset.agyFleetDisabled = '1';
                     control.disabled = true;
+                }
             }
         }
         restoreScroll();
@@ -2404,6 +2842,40 @@ const electron_1 = __electron;
 const types_1 = __load("./types");
 const theme_and_dom_1 = __load("./theme-and-dom");
 const google_fleet_panel_1 = __load("./google-fleet-panel");
+function pluralModels(count) {
+    return `${count} model${count === 1 ? '' : 's'}`;
+}
+function hasRolesOrCompaction(entry) {
+    return ((Array.isArray(entry.nativeRoles) && entry.nativeRoles.length > 0) ||
+        entry.compactionThresholdPercent !== undefined ||
+        Boolean(entry.compactionReasoningEffort));
+}
+function sameStringArray(a, b) {
+    const listA = Array.isArray(a) ? a.filter((v) => typeof v === 'string') : [];
+    const listB = Array.isArray(b) ? b.filter((v) => typeof v === 'string') : [];
+    return listA.length === listB.length && listA.every((v, i) => v === listB[i]);
+}
+function classifyModelSaveScope(saved, existing, mode) {
+    if (mode !== 'edit' || !existing) {
+        return hasRolesOrCompaction(saved) ? 'restart-required' : 'new-session';
+    }
+    const restartFieldChanged = (saved.compactionThresholdPercent ?? undefined) !== (existing.compactionThresholdPercent ?? undefined) ||
+        (saved.compactionReasoningEffort || undefined) !== (existing.compactionReasoningEffort || undefined) ||
+        !sameStringArray(saved.nativeRoles, existing.nativeRoles);
+    if (restartFieldChanged)
+        return 'restart-required';
+    const catalogFieldChanged = saved.name !== existing.name ||
+        (saved.displayName || '') !== (existing.displayName || '') ||
+        (saved.description || '') !== (existing.description || '') ||
+        (saved.enabled !== false) !== (existing.enabled !== false) ||
+        (saved.contextWindow ?? undefined) !== (existing.contextWindow ?? undefined) ||
+        (saved.maxOutputTokens ?? undefined) !== (existing.maxOutputTokens ?? undefined) ||
+        (saved.supportsThinking ?? undefined) !== (existing.supportsThinking ?? undefined) ||
+        (saved.supportsVision ?? undefined) !== (existing.supportsVision ?? undefined) ||
+        !sameStringArray(saved.supportedReasoningEfforts, existing.supportedReasoningEfforts) ||
+        (saved.thinkingBudget ?? undefined) !== (existing.thinkingBudget ?? undefined);
+    return catalogFieldChanged ? 'new-session' : 'next-request';
+}
 function createModelManagerPanel(state, googleFleet) {
     let renderVersion = 0;
     function stripTransientNativeFields(entry) {
@@ -2446,7 +2918,7 @@ function createModelManagerPanel(state, googleFleet) {
         const { body, status, close } = (0, theme_and_dom_1.openModal)(state, 'Delete model');
         body.append((0, theme_and_dom_1.element)('p', '', `Delete “${model.displayName || model.name}”?`), (0, theme_and_dom_1.element)('p', 'agy-muted', 'This removes the saved model configuration from this app.'));
         const actions = (0, theme_and_dom_1.element)('div', 'agy-actions');
-        actions.append((0, theme_and_dom_1.button)('Cancel', close), (0, theme_and_dom_1.button)('Delete model', async () => {
+        const confirmDeleteBtn = (0, theme_and_dom_1.button)('Delete model', async () => {
             const visibleRows = Array.from(document.querySelectorAll('#agy-custom-models-content [data-model-name]'));
             const deletedIndex = visibleRows.findIndex((row) => row.dataset.modelName === model.name);
             const adjacentNames = [
@@ -2455,6 +2927,7 @@ function createModelManagerPanel(state, googleFleet) {
             ].map((row) => row.dataset.modelName);
             (0, theme_and_dom_1.setStatus)(status, 'Deleting model…');
             (0, types_1.requireSuccess)(await types_1.storageAPI.deleteCustomModel(model.name));
+            state.onNotifyConfigChange('new-session', `Deleted model "${model.displayName || model.name}".`);
             // The user may have closed this dialog while storage was updating.
             const dialogStillOpen = body.isConnected;
             if (dialogStillOpen)
@@ -2471,7 +2944,9 @@ function createModelManagerPanel(state, googleFleet) {
                 const nextFocus = Array.from(adjacentRow?.querySelectorAll('button') || []).find((button) => button.textContent === 'Delete') || document.getElementById('agy-add-model');
                 nextFocus?.focus({ preventScroll: true });
             }
-        }, status, true));
+        }, status, false);
+        confirmDeleteBtn.classList.add('agy-btn-danger');
+        actions.append((0, theme_and_dom_1.button)('Cancel', close, undefined, false, 'sm', { bypassBusyGuard: true }), confirmDeleteBtn);
         body.append(actions);
     }
     async function renderCustomModelsList() {
@@ -2481,7 +2956,7 @@ function createModelManagerPanel(state, googleFleet) {
             return;
         const version = ++renderVersion;
         try {
-            const models = await types_1.storageAPI.getCustomModels();
+            const models = (0, types_1.assertIpcArray)(await types_1.storageAPI.getCustomModels(), 'Could not load custom models.');
             if (version !== renderVersion || !target.isConnected)
                 return;
             const restoreScroll = (0, theme_and_dom_1.captureScrollPosition)(target);
@@ -2494,10 +2969,13 @@ function createModelManagerPanel(state, googleFleet) {
             if (sectionEl)
                 sectionEl.dataset.configOpen = String(prefs.showConfig);
             const content = document.createDocumentFragment();
+            const totalByGroup = new Map();
             const groups = new Map();
             let hiddenDisabledCount = 0;
             let matchingCount = 0;
             for (const model of models) {
+                const key = `${model.provider}\n${model.apiUrl}`;
+                totalByGroup.set(key, [...(totalByGroup.get(key) || []), model]);
                 if (state.searchTerm &&
                     !`${model.displayName} ${model.name} ${model.externalModelName} ${model.provider}`
                         .toLowerCase()
@@ -2508,7 +2986,6 @@ function createModelManagerPanel(state, googleFleet) {
                     hiddenDisabledCount++;
                     continue;
                 }
-                const key = `${model.provider}\n${model.apiUrl}`;
                 groups.set(key, [...(groups.get(key) || []), model]);
             }
             const disabledDesc = document.getElementById('agy-toggle-disabled-desc');
@@ -2550,7 +3027,9 @@ function createModelManagerPanel(state, googleFleet) {
                 group.dataset.groupKey = groupKey;
                 const header = (0, theme_and_dom_1.element)('div', 'agy-group-heading');
                 const heading = (0, theme_and_dom_1.element)('div', 'agy-group-header-info');
-                const enabledCount = groupModels.filter((model) => model.enabled !== false).length;
+                const totalGroupModels = totalByGroup.get(groupKey) || groupModels;
+                const enabledCount = totalGroupModels.filter((model) => model.enabled !== false).length;
+                const isGroupFiltered = groupModels.length < totalGroupModels.length;
                 const isCollapsed = prefs.collapsedGroups.includes(groupKey);
                 const titleLine = (0, theme_and_dom_1.element)('div', 'agy-group-title-line');
                 const toggleBtn = (0, theme_and_dom_1.element)('button', 'agy-group-toggle no-focus-ring');
@@ -2560,22 +3039,67 @@ function createModelManagerPanel(state, googleFleet) {
                 const chevron = (0, theme_and_dom_1.createNativeSvg)(theme_and_dom_1.NATIVE_CHEVRON_RIGHT_PATH, 16);
                 chevron.classList.add('agy-group-chevron');
                 const groupTitle = (0, theme_and_dom_1.element)('h3', 'agy-group-name', (0, theme_and_dom_1.formatProviderDisplayName)(first.provider));
-                const groupCount = (0, theme_and_dom_1.element)('span', 'agy-badge agy-group-count', `${enabledCount}/${groupModels.length} enabled`);
+                const groupCount = (0, theme_and_dom_1.element)('span', 'agy-badge agy-group-count', isGroupFiltered
+                    ? `${enabledCount}/${totalGroupModels.length} enabled · ${groupModels.length} shown`
+                    : `${enabledCount}/${totalGroupModels.length} enabled`);
                 toggleBtn.append(chevron, groupTitle, groupCount);
                 titleLine.append(toggleBtn);
                 heading.append(titleLine, (0, theme_and_dom_1.element)('div', 'agy-muted agy-group-endpoint', first.apiUrl));
                 const groupStatus = (0, theme_and_dom_1.statusNode)();
                 const actions = (0, theme_and_dom_1.element)('div', 'agy-actions agy-group-actions');
                 actions.hidden = !prefs.showConfig;
-                actions.append((0, theme_and_dom_1.attachTooltip)((0, theme_and_dom_1.button)('Discover models', () => openModelModal(first, 'discover'), groupStatus, false, 'xs'), 'Fetch and add models from this provider endpoint.'));
+                actions.append((0, theme_and_dom_1.attachTooltip)((0, theme_and_dom_1.button)('Discover models', () => openModelModal(first, 'discover'), groupStatus, false, 'xs'), 'Fetch and add models from this provider endpoint'));
                 const allEnabled = groupModels.every((model) => model.enabled !== false);
-                actions.append((0, theme_and_dom_1.attachTooltip)((0, theme_and_dom_1.button)(allEnabled ? 'Disable group' : 'Enable group', async () => {
-                    for (const model of groupModels)
-                        (0, types_1.requireSuccess)(await types_1.storageAPI.saveCustomModel({ ...model, enabled: !allEnabled }));
-                    await modelsChanged();
-                }, groupStatus, false, 'xs'), allEnabled
-                    ? 'Disable every model in this provider group without deleting credentials.'
-                    : 'Enable every model in this provider group.'));
+                const toggleGroupLabel = isGroupFiltered
+                    ? allEnabled
+                        ? 'Disable visible'
+                        : 'Enable visible'
+                    : allEnabled
+                        ? 'Disable group'
+                        : 'Enable group';
+                const toggleGroupTip = isGroupFiltered
+                    ? allEnabled
+                        ? 'Disable the visible models in this provider group without deleting credentials'
+                        : 'Enable the visible models in this provider group'
+                    : allEnabled
+                        ? 'Disable every model in this provider group without deleting credentials'
+                        : 'Enable every model in this provider group';
+                actions.append((0, theme_and_dom_1.attachTooltip)((0, theme_and_dom_1.button)(toggleGroupLabel, async () => {
+                    let savedCount = 0;
+                    let failure;
+                    try {
+                        for (const model of groupModels) {
+                            const latest = state.modelList.find((entry) => entry.name === model.name) || model;
+                            (0, types_1.requireSuccess)(await types_1.storageAPI.saveCustomModel({ ...latest, enabled: !allEnabled }));
+                            savedCount++;
+                        }
+                    }
+                    catch (error) {
+                        failure = error;
+                    }
+                    finally {
+                        if (savedCount > 0) {
+                            await modelsChanged();
+                            state.onNotifyConfigChange('new-session', `${allEnabled ? 'Disabled' : 'Enabled'} ${pluralModels(savedCount)}.`);
+                        }
+                    }
+                    if (failure !== undefined) {
+                        const verb = allEnabled ? 'Disabled' : 'Enabled';
+                        const msg = savedCount > 0
+                            ? `${verb} ${savedCount} of ${pluralModels(groupModels.length)} before error: ${(0, types_1.formatErrorMessage)(failure, 'Save failed.')}`
+                            : (0, types_1.formatErrorMessage)(failure, 'Save failed.');
+                        if (savedCount > 0) {
+                            const liveGroup = Array.from(document.querySelectorAll('#agy-custom-models-content .agy-group')).find((el) => el.dataset.groupKey === groupKey);
+                            const liveStatus = liveGroup?.querySelector(':scope > .agy-status') ||
+                                document.getElementById('agy-main-status');
+                            if (liveStatus) {
+                                (0, theme_and_dom_1.setStatus)(liveStatus, msg, true);
+                                return;
+                            }
+                        }
+                        throw new Error(msg);
+                    }
+                }, groupStatus, false, 'xs'), toggleGroupTip));
                 header.append(heading, actions);
                 const card = (0, theme_and_dom_1.element)('div', 'agy-card agy-group-card');
                 card.id = groupCardId;
@@ -2630,37 +3154,66 @@ function createModelManagerPanel(state, googleFleet) {
                     info.append(rowStatus);
                     const primaryActions = (0, theme_and_dom_1.element)('div', 'agy-actions agy-row-primary');
                     const toggleEnabledBtn = (0, theme_and_dom_1.button)(isEnabled ? 'Disable' : 'Enable', async () => {
-                        (0, types_1.requireSuccess)(await types_1.storageAPI.saveCustomModel({ ...model, enabled: !isEnabled }));
+                        const latest = state.modelList.find((entry) => entry.name === model.name) || model;
+                        const nextEnabled = latest.enabled === false;
+                        (0, types_1.requireSuccess)(await types_1.storageAPI.saveCustomModel({ ...latest, enabled: nextEnabled }));
+                        state.onNotifyConfigChange('new-session', `${nextEnabled ? 'Enabled' : 'Disabled'} ${latest.displayName || latest.name}.`);
                         await modelsChanged();
                     }, rowStatus, false, 'xs');
                     toggleEnabledBtn.setAttribute('aria-pressed', String(isEnabled));
                     if (isEnabled)
                         toggleEnabledBtn.classList.add('agy-btn-state-on');
                     (0, theme_and_dom_1.attachTooltip)(toggleEnabledBtn, isEnabled
-                        ? 'Disable this model in the Antigravity picker while preserving settings.'
-                        : 'Enable this model in the Antigravity picker.');
-                    const editBtn = (0, theme_and_dom_1.attachTooltip)((0, theme_and_dom_1.button)('Edit', () => openModelModal(model, 'edit'), rowStatus, false, 'xs'), 'Edit endpoint, credentials, limits, and advanced settings.');
+                        ? 'Disable this model in the Antigravity picker while preserving settings'
+                        : 'Enable this model in the Antigravity picker');
+                    const editBtn = (0, theme_and_dom_1.attachTooltip)((0, theme_and_dom_1.button)('Edit', () => openModelModal(model, 'edit'), rowStatus, false, 'xs'), 'Edit endpoint, credentials, limits, and advanced settings');
                     primaryActions.append(toggleEnabledBtn, editBtn);
                     rowTop.append(info, primaryActions);
                     const secondaryActions = (0, theme_and_dom_1.element)('div', 'agy-actions agy-row-secondary');
                     secondaryActions.hidden = !prefs.showConfig;
+                    let rowProbeSeq = 0;
+                    const runGuardedRowProbe = async (fn) => {
+                        const seq = ++rowProbeSeq;
+                        try {
+                            const result = await fn();
+                            if (seq !== rowProbeSeq || !row.isConnected || !rowStatus.isConnected)
+                                return undefined;
+                            return result;
+                        }
+                        catch (error) {
+                            if (seq !== rowProbeSeq || !row.isConnected || !rowStatus.isConnected)
+                                return undefined;
+                            throw error;
+                        }
+                    };
                     const testBtn = (0, theme_and_dom_1.button)('Test', async () => {
+                        const latest = state.modelList.find((entry) => entry.name === model.name) || model;
                         (0, theme_and_dom_1.setStatus)(rowStatus, 'Testing…');
-                        const result = (0, types_1.requireSuccess)(await types_1.storageAPI.testModelConnection(model));
+                        const raw = await runGuardedRowProbe(() => types_1.storageAPI.testModelConnection(latest));
+                        if (!raw)
+                            return;
+                        const result = (0, types_1.requireSuccess)(raw);
                         (0, theme_and_dom_1.setStatus)(rowStatus, result.message || 'Connection successful.');
                     }, rowStatus, false, 'xs');
                     testBtn.classList.add('agy-btn-ghost');
-                    (0, theme_and_dom_1.attachTooltip)(testBtn, 'Verify endpoint authentication and model listing without running generation.');
+                    (0, theme_and_dom_1.attachTooltip)(testBtn, 'Verify endpoint authentication and model listing without running generation');
                     const testGenBtn = (0, theme_and_dom_1.button)('Test generation', async () => {
+                        const latest = state.modelList.find((entry) => entry.name === model.name) || model;
                         (0, theme_and_dom_1.setStatus)(rowStatus, 'Sending a short generation test…');
-                        const result = (0, types_1.requireSuccess)(await types_1.storageAPI.testModelGeneration(model));
+                        const raw = await runGuardedRowProbe(() => types_1.storageAPI.testModelGeneration(latest));
+                        if (!raw)
+                            return;
+                        const result = (0, types_1.requireSuccess)(raw);
                         (0, theme_and_dom_1.setStatus)(rowStatus, result.message || 'Generation succeeded.');
                     }, rowStatus, false, 'xs');
                     testGenBtn.classList.add('agy-btn-ghost');
-                    (0, theme_and_dom_1.attachTooltip)(testGenBtn, 'Sends one “Reply with OK.” request with a 1024-token output limit using saved settings. Your provider may charge for the request; no conversation content is sent.');
+                    (0, theme_and_dom_1.attachTooltip)(testGenBtn, 'Sends one “Reply with OK.” request with a 1024-token output limit using saved settings. Your provider may charge for the request; no conversation content is sent');
                     const testToolsBtn = (0, theme_and_dom_1.button)('Test tools', async () => {
+                        const latest = state.modelList.find((entry) => entry.name === model.name) || model;
                         (0, theme_and_dom_1.setStatus)(rowStatus, 'Testing tool calling…');
-                        const result = await types_1.storageAPI.testModelTools(model);
+                        const result = await runGuardedRowProbe(() => types_1.storageAPI.testModelTools(latest));
+                        if (!result)
+                            return;
                         (0, types_1.requireSuccess)(result);
                         const latencySuffix = typeof result.latencyMs === 'number' ? `, ${result.latencyMs} ms` : '';
                         const fallbackSummary = result.roundTripVerified
@@ -2669,10 +3222,13 @@ function createModelManagerPanel(state, googleFleet) {
                         (0, theme_and_dom_1.setStatus)(rowStatus, result.message || fallbackSummary);
                     }, rowStatus, false, 'xs');
                     testToolsBtn.classList.add('agy-btn-ghost');
-                    (0, theme_and_dom_1.attachTooltip)(testToolsBtn, 'Sends a synthetic, side-effect-free ping_check tool call and verifies a 2-turn tool-result round trip. Your provider may charge for the request; no conversation content is sent.');
+                    (0, theme_and_dom_1.attachTooltip)(testToolsBtn, 'Sends a synthetic, side-effect-free ping_check tool call and verifies a 2-turn tool-result round trip. Your provider may charge for the request; no conversation content is sent');
                     const syncBtn = (0, theme_and_dom_1.button)('Sync', async () => {
                         (0, theme_and_dom_1.setStatus)(rowStatus, 'Syncing model metadata…');
-                        const refreshed = (0, types_1.requireSuccess)(await types_1.storageAPI.refreshModelMetadata(model.name));
+                        const rawRefreshed = await runGuardedRowProbe(() => types_1.storageAPI.refreshModelMetadata(model.name));
+                        if (!rawRefreshed)
+                            return;
+                        const refreshed = (0, types_1.requireSuccess)(rawRefreshed);
                         const latest = state.modelList.find((entry) => entry.name === model.name);
                         if (!row.isConnected || !latest)
                             return;
@@ -2728,11 +3284,12 @@ function createModelManagerPanel(state, googleFleet) {
                             updated.maxOutputTokens = refreshed.maxOutputTokens;
                         }
                         (0, types_1.requireSuccess)(await types_1.storageAPI.saveCustomModel(updated));
+                        state.onNotifyConfigChange('new-session', `Synced metadata for ${refreshed.externalModelName || model.externalModelName}.`);
                         await modelsChanged();
                         setRowStatusAfterRender(model.name, `Synced metadata for ${refreshed.externalModelName || model.externalModelName}.`);
                     }, rowStatus, false, 'xs');
                     syncBtn.classList.add('agy-btn-ghost');
-                    (0, theme_and_dom_1.attachTooltip)(syncBtn, 'Sync supported thinking levels, vision support, and token limits from the provider.');
+                    (0, theme_and_dom_1.attachTooltip)(syncBtn, 'Sync supported thinking levels, vision support, and token limits from the provider');
                     const roleToggleButton = (role, label, tip) => {
                         const active = Array.isArray(model.nativeRoles) && model.nativeRoles.includes(role);
                         const roleBtn = (0, theme_and_dom_1.button)(label, async () => {
@@ -2749,6 +3306,7 @@ function createModelManagerPanel(state, googleFleet) {
                             else
                                 delete payload.nativeRoles;
                             (0, types_1.requireSuccess)(await types_1.storageAPI.saveCustomModel(payload));
+                            state.onNotifyConfigChange('restart-required', `Updated ${role} role for ${latest.displayName || latest.name}.`);
                             await modelsChanged();
                         }, rowStatus, false, 'xs');
                         roleBtn.classList.add('agy-btn-ghost');
@@ -2758,14 +3316,14 @@ function createModelManagerPanel(state, googleFleet) {
                         (0, theme_and_dom_1.attachTooltip)(roleBtn, tip);
                         return roleBtn;
                     };
-                    const orchBtn = roleToggleButton('orchestrator', 'Orchestrator', 'Toggle inclusion in the native Orchestrator role selector.');
-                    const execBtn = roleToggleButton('executor', 'Executor', 'Toggle inclusion in the native Executor role selector.');
+                    const orchBtn = roleToggleButton('orchestrator', 'Orchestrator', 'Toggle inclusion in the native Orchestrator role selector');
+                    const execBtn = roleToggleButton('executor', 'Executor', 'Toggle inclusion in the native Executor role selector');
                     const dupBtn = (0, theme_and_dom_1.button)('Duplicate', () => openModelModal(model, 'duplicate'), rowStatus, false, 'xs');
                     dupBtn.classList.add('agy-btn-ghost');
-                    (0, theme_and_dom_1.attachTooltip)(dupBtn, 'Open a pre-filled copy of this model to create another preset.');
+                    (0, theme_and_dom_1.attachTooltip)(dupBtn, 'Open a pre-filled copy of this model to create another preset');
                     const deleteBtn = (0, theme_and_dom_1.button)('Delete', () => openDeleteModelModal(model), rowStatus, false, 'xs');
                     deleteBtn.classList.add('agy-btn-ghost', 'agy-btn-danger');
-                    (0, theme_and_dom_1.attachTooltip)(deleteBtn, 'Delete this saved model configuration.');
+                    (0, theme_and_dom_1.attachTooltip)(deleteBtn, 'Delete this saved model configuration');
                     const effortButtons = model.supportsThinking === false
                         ? []
                         : [
@@ -2777,13 +3335,14 @@ function createModelManagerPanel(state, googleFleet) {
                                 const effortBtn = (0, theme_and_dom_1.button)('Effort variants', async () => {
                                     (0, theme_and_dom_1.setStatus)(rowStatus, 'Creating reasoning variants…');
                                     const result = (0, types_1.requireSuccess)(await electron_1.ipcRenderer.invoke('storage:create-effort-variants', model.name));
+                                    state.onNotifyConfigChange('new-session', `Created ${result.count ?? 3} reasoning variants for ${model.displayName || model.name}.`);
                                     await modelsChanged();
                                     setRowStatusAfterRender(model.name, `Created ${result.count ?? 3} reasoning variants.`);
                                 }, rowStatus, false, 'xs');
                                 effortBtn.classList.add('agy-btn-ghost');
                                 (0, theme_and_dom_1.attachTooltip)(effortBtn, declaredOpenAi
-                                    ? 'Creates up to three copies using thinking levels declared for this model. Existing models and credentials are preserved.'
-                                    : 'Creates three copies with low, medium and high reasoning effort. For Google and Anthropic formats the thinking budgets are 1,024 / 4,096 / 8,192 tokens; existing models and credentials are preserved.');
+                                    ? 'Creates up to three copies using thinking levels declared for this model. Existing models and credentials are preserved'
+                                    : 'Creates three copies with low, medium and high reasoning effort. For Google and Anthropic formats the thinking budgets are 1,024 / 4,096 / 8,192 tokens; existing models and credentials are preserved');
                                 return effortBtn;
                             })(),
                         ];
@@ -2805,7 +3364,11 @@ function createModelManagerPanel(state, googleFleet) {
             restoreScroll();
         }
         catch (error) {
-            (0, theme_and_dom_1.setStatus)(target, error instanceof Error ? error.message : 'Could not load custom models.', true);
+            if (version !== renderVersion || !target.isConnected)
+                return;
+            const errNode = (0, theme_and_dom_1.element)('div', 'agy-status agy-error', (0, types_1.formatErrorMessage)(error, 'Could not load custom models.'));
+            errNode.setAttribute('role', 'status');
+            target.replaceChildren(errNode);
         }
     }
     async function openModelModal(existing, mode = 'edit') {
@@ -2823,7 +3386,7 @@ function createModelManagerPanel(state, googleFleet) {
                 : 'Connect an external endpoint, set a model ID, and choose thinking effort';
         const { body, status, footer, close } = (0, theme_and_dom_1.openModal)(state, modalTitle, { subtitle: modalSubtitle, size: 'lg' });
         try {
-            const presets = await types_1.storageAPI.getPresets();
+            const presets = (0, types_1.assertIpcArray)(await types_1.storageAPI.getPresets(), 'Provider presets are unavailable. Close this dialog and try again.');
             if (!body.isConnected)
                 return;
             state.providersCache = [...presets];
@@ -2850,6 +3413,50 @@ function createModelManagerPanel(state, googleFleet) {
                 { id: 'model-advanced', label: 'Advanced', panel: advancedPanel },
             ], 'model-basics');
             body.append(tabs.nav, basicsPanel, routingPanel, advancedPanel);
+            function focusModalControl(control) {
+                const panel = control.closest('[role="tabpanel"]');
+                if (panel?.hidden && panel.id.startsWith('agy-tabpanel-')) {
+                    tabs.select(panel.id.slice('agy-tabpanel-'.length));
+                }
+                const details = control.closest('details');
+                if (details && !details.open)
+                    details.open = true;
+                if (!control.closest('[hidden]')) {
+                    control.focus({ preventScroll: true });
+                }
+            }
+            function readUrlField(input) {
+                try {
+                    return (0, theme_and_dom_1.validUrl)(input.value);
+                }
+                catch (error) {
+                    focusModalControl(input);
+                    throw error;
+                }
+            }
+            function readNumberField(input, title, minimum = 0) {
+                try {
+                    return (0, theme_and_dom_1.readNumber)(input, title, minimum);
+                }
+                catch (error) {
+                    focusModalControl(input);
+                    throw error;
+                }
+            }
+            function readJsonField(input, title) {
+                try {
+                    return (0, theme_and_dom_1.readJson)(input, title);
+                }
+                catch (error) {
+                    focusModalControl(input);
+                    throw error;
+                }
+            }
+            function failField(control, message) {
+                focusModalControl(control);
+                throw new Error(message);
+            }
+            let modalProbeSeq = 0;
             const endpointSection = (0, theme_and_dom_1.createFormSection)(basicsPanel, 'Endpoint');
             const endpointGrid = (0, theme_and_dom_1.element)('div', 'agy-grid');
             const provider = (0, theme_and_dom_1.selectField)(endpointGrid, 'Provider', 'agy-provider', providers.map((preset) => [preset.id, preset.label]), existing?.provider || providers[0].id);
@@ -2962,7 +3569,7 @@ function createModelManagerPanel(state, googleFleet) {
             ], String(initialPool?.nativeFailoverEnabled === true));
             (0, theme_and_dom_1.attachFieldInfo)(nativeFailover, 'Uses this Google account pool only when a native request for the exact model fails; never changes your IDE sign-in');
             googleConfig.append(poolGrid);
-            const readAccounts = (0, google_fleet_panel_1.createGoogleAccountPanel)(state, googleConfig, Array.isArray(existing?.googleAccounts) ? existing.googleAccounts : [], existing?.name);
+            const readAccounts = (0, google_fleet_panel_1.createGoogleAccountPanel)(state, googleConfig, Array.isArray(existing?.googleAccounts) ? existing.googleAccounts : [], mode === 'edit' ? existing?.name : undefined);
             basicsPanel.append(googleConfig);
             // Tab 2: Routing & limits
             const protocolSection = (0, theme_and_dom_1.createFormSection)(routingPanel, 'Protocol & roles');
@@ -3041,7 +3648,7 @@ function createModelManagerPanel(state, googleFleet) {
                 value,
                 value ? (0, theme_and_dom_1.reasoningEffortLabel)(value) : 'Model default',
             ]), String(seedModel?.compactionReasoningEffort || ''));
-            (0, theme_and_dom_1.attachFieldInfo)(compactionEffort, 'Applied only to recognized IDE continuation summaries. Pick Low for faster summaries or None when supported');
+            (0, theme_and_dom_1.attachFieldInfo)(compactionEffort, 'Applied only to recognized IDE continuation summaries. Pick Low for faster summaries or None when supported; restart IDE after changing');
             const compactionThreshold = (0, theme_and_dom_1.field)(compactionGrid, 'Compaction threshold (%)', 'agy-compaction-threshold', seedModel?.compactionThresholdPercent != null ? String(seedModel.compactionThresholdPercent) : '', 'number');
             compactionThreshold.min = '10';
             compactionThreshold.max = '90';
@@ -3099,7 +3706,8 @@ function createModelManagerPanel(state, googleFleet) {
             const syncMetadataButton = (0, theme_and_dom_1.button)('Sync from provider', async () => {
                 const rawId = modelId.value.trim().replace(/^models\//, '');
                 if (!rawId)
-                    throw new Error('Enter the provider model ID before syncing metadata.');
+                    failField(modelId, 'Enter the provider model ID before syncing metadata.');
+                modalProbeSeq++;
                 (0, theme_and_dom_1.setStatus)(status, 'Syncing model metadata…');
                 let synced;
                 const existingResolvedFormat = existing ? (0, theme_and_dom_1.resolveModelApiFormat)(existing, providers) : '';
@@ -3110,7 +3718,7 @@ function createModelManagerPanel(state, googleFleet) {
                     : 'api-key';
                 const draftAuthMode = isCodexAuthSelected() ? 'codex-local' : 'api-key';
                 const sortEntries = (record) => Object.entries(record || {}).sort(([a], [b]) => a.localeCompare(b));
-                const draftHeaders = (0, theme_and_dom_1.readJson)(headers, 'Custom headers');
+                const draftHeaders = readJsonField(headers, 'Custom headers');
                 const existingHeaders = existing?.customHeaders &&
                     typeof existing.customHeaders === 'object' &&
                     !Array.isArray(existing.customHeaders)
@@ -3173,14 +3781,14 @@ function createModelManagerPanel(state, googleFleet) {
                         !draftIsKeyless &&
                         existingHasStoredKey &&
                         (!trimmedKey || (0, theme_and_dom_1.isMaskedSecret)(trimmedKey))) {
-                        throw new Error('Enter fresh credentials when changing the provider, API URL, or authentication mode before syncing metadata.');
+                        failField(apiKey, 'Enter fresh credentials when changing the provider, API URL, or authentication mode before syncing metadata.');
                     }
                     if (provider.value !== 'google-cloudcode' &&
                         draftAuthMode === 'api-key' &&
                         isOpencode() &&
                         !draftIsKeyless &&
                         (!trimmedKey || trimmedKey === 'none' || ((0, theme_and_dom_1.isMaskedSecret)(trimmedKey) && !existingHasStoredKey))) {
-                        throw new Error('Enter an API key for OpenCode authentication or switch to Keyless request.');
+                        failField(opencodeAuth, 'Enter an API key for OpenCode authentication or switch to Keyless request.');
                     }
                     if (provider.value !== 'google-cloudcode' &&
                         draftAuthMode === 'api-key' &&
@@ -3188,7 +3796,7 @@ function createModelManagerPanel(state, googleFleet) {
                         preset().keyRequired &&
                         !trimmedKey &&
                         !workersConnection()) {
-                        throw new Error('Enter an API key for this provider.');
+                        failField(apiKey, 'Enter an API key for this provider.');
                     }
                     if (draftHeaders) {
                         for (const [hKey, hVal] of Object.entries(draftHeaders)) {
@@ -3196,7 +3804,7 @@ function createModelManagerPanel(state, googleFleet) {
                                 ? existingHeaders[hKey] === hVal
                                 : false;
                             if ((0, theme_and_dom_1.isMaskedSecret)(hVal) && (targetRouteChanged || mode !== 'edit' || !storedMatches)) {
-                                throw new Error(`Enter a fresh value for custom header "${hKey}" before syncing metadata.`);
+                                failField(headers, `Enter a fresh value for custom header "${hKey}" before syncing metadata.`);
                             }
                         }
                     }
@@ -3246,12 +3854,15 @@ function createModelManagerPanel(state, googleFleet) {
                 if (meta.supportsThinking !== undefined) {
                     thinkingSupport.value = String(meta.supportsThinking);
                 }
+                else if (replaceAutoLimits) {
+                    thinkingSupport.value = '';
+                }
                 if (Array.isArray(meta.supportedReasoningEfforts)) {
                     const nextSet = new Set(meta.supportedReasoningEfforts);
                     for (const box of supportedCheckboxes)
                         box.checked = nextSet.has(box.value);
                 }
-                else if (meta.supportsThinking === false) {
+                else if (meta.supportsThinking === false || replaceAutoLimits) {
                     for (const box of supportedCheckboxes)
                         box.checked = false;
                 }
@@ -3266,12 +3877,17 @@ function createModelManagerPanel(state, googleFleet) {
                     if (hasOption)
                         defaultEffort.value = validSyncedDefault;
                 }
-                else if (meta.supportsThinking === false || (syncedDeclared && meta.defaultReasoningEffort)) {
+                else if (meta.supportsThinking === false ||
+                    (syncedDeclared && meta.defaultReasoningEffort) ||
+                    replaceAutoLimits) {
                     defaultEffort.value = '';
                 }
                 updateEffortOptions();
                 if (meta.supportsVision !== undefined) {
                     vision.value = String(meta.supportsVision);
+                }
+                else if (replaceAutoLimits) {
+                    vision.value = '';
                 }
                 const canUpdateContext = !context.value.trim() || (replaceAutoLimits && lastAutoContext !== '' && context.value === lastAutoContext);
                 if (canUpdateContext) {
@@ -3286,11 +3902,21 @@ function createModelManagerPanel(state, googleFleet) {
                         lastAutoContext = '';
                     }
                 }
+                const parsedContext = context.value.trim() ? Number(context.value.trim()) : undefined;
+                const effectiveContext = typeof parsedContext === 'number' && Number.isSafeInteger(parsedContext) && parsedContext > 0
+                    ? parsedContext
+                    : undefined;
+                let nextMaxOutput = meta.maxOutputTokens;
+                if (typeof nextMaxOutput === 'number' &&
+                    typeof effectiveContext === 'number' &&
+                    nextMaxOutput >= effectiveContext) {
+                    nextMaxOutput = effectiveContext > 1 ? effectiveContext - 1 : undefined;
+                }
                 const canUpdateMaxOutput = !maxOutput.value.trim() ||
                     (replaceAutoLimits && lastAutoMaxOutput !== '' && maxOutput.value === lastAutoMaxOutput);
                 if (canUpdateMaxOutput) {
-                    if (typeof meta.maxOutputTokens === 'number') {
-                        const nextVal = String(meta.maxOutputTokens);
+                    if (typeof nextMaxOutput === 'number') {
+                        const nextVal = String(nextMaxOutput);
                         maxOutput.value = nextVal;
                         if (replaceAutoLimits)
                             lastAutoMaxOutput = nextVal;
@@ -3358,6 +3984,7 @@ function createModelManagerPanel(state, googleFleet) {
             const networkGrid = (0, theme_and_dom_1.element)('div', 'agy-grid');
             const timeout = (0, theme_and_dom_1.field)(networkGrid, 'Timeout (ms)', 'agy-timeout', seedModel?.timeout != null ? String(seedModel.timeout) : '', 'number');
             const retries = (0, theme_and_dom_1.field)(networkGrid, 'Max retries (0–5)', 'agy-max-retries', seedModel?.maxRetries != null ? String(seedModel.maxRetries) : '', 'number');
+            retries.min = '0';
             retries.max = '5';
             const rawUrl = (0, theme_and_dom_1.selectField)(networkGrid, 'Endpoint path', 'agy-raw-url', [
                 ['false', 'Normalize for provider'],
@@ -3515,15 +4142,15 @@ function createModelManagerPanel(state, googleFleet) {
                     (authentication['x-auth-key'] && authentication['x-auth-email']));
             }
             function connection() {
-                const endpoint = (0, theme_and_dom_1.validUrl)(apiUrl.value);
-                const customHeaders = (0, theme_and_dom_1.readJson)(headers, 'Custom headers');
+                const endpoint = readUrlField(apiUrl);
+                const customHeaders = readJsonField(headers, 'Custom headers');
                 if (workersConnection()) {
                     if (!/^\/client\/v4\/accounts\/[a-f0-9]{32}\/ai\/v1(?:\/chat\/completions)?\/?$/i.test(new URL(endpoint).pathname))
-                        throw new Error('Replace ACCOUNT_ID in the Cloudflare API URL with your 32-character Account ID.');
+                        failField(apiUrl, 'Replace ACCOUNT_ID in the Cloudflare API URL with your 32-character Account ID.');
                     if (apiFormat.value !== 'openai')
-                        throw new Error('Cloudflare Workers AI requires the OpenAI compatible API format.');
+                        failField(apiFormat, 'Cloudflare Workers AI requires the OpenAI compatible API format.');
                     if (!hasWorkersAuthentication(customHeaders))
-                        throw new Error('Enter a Cloudflare Workers AI API token or authentication headers.');
+                        failField(apiKey, 'Enter a Cloudflare Workers AI API token or authentication headers.');
                 }
                 const codexActive = isCodexAuthSelected();
                 return {
@@ -3552,8 +4179,8 @@ function createModelManagerPanel(state, googleFleet) {
                                     : undefined,
                                 strategy: poolStrategy.value,
                                 nativeFailoverEnabled: nativeFailover.value === 'true',
-                                maxConcurrency: (0, theme_and_dom_1.readNumber)(poolConcurrency, 'Account concurrency', 1),
-                                cooldownMs: (0, theme_and_dom_1.readNumber)(poolCooldown, 'Account cooldown', 1),
+                                maxConcurrency: readNumberField(poolConcurrency, 'Account concurrency', 1),
+                                cooldownMs: readNumberField(poolCooldown, 'Account cooldown', 1),
                             },
                         }
                         : {}),
@@ -3565,30 +4192,33 @@ function createModelManagerPanel(state, googleFleet) {
                     !isCodexAuthSelected() &&
                     !apiKey.value.trim() &&
                     !workersConnection())
-                    throw new Error('Enter an API key for this provider.');
-                if (provider.value === 'google-cloudcode' && !readAccounts().some((account) => account.enabled !== false))
-                    throw new Error('Add and enable at least one Google account.');
-                const maxRetries = (0, theme_and_dom_1.readNumber)(retries, 'Maximum retries');
+                    failField(isOpencode() ? opencodeAuth : apiKey, 'Enter an API key for this provider.');
+                if (provider.value === 'google-cloudcode' &&
+                    enabled.value !== 'false' &&
+                    !readAccounts().some((account) => account.enabled !== false))
+                    failField(googleConfig.querySelector('button') || googleProject, 'Add and enable at least one Google account.');
+                const maxRetries = readNumberField(retries, 'Maximum retries');
                 if (maxRetries != null && maxRetries > 5)
-                    throw new Error('Maximum retries cannot exceed 5.');
-                const compactionThresholdPercent = (0, theme_and_dom_1.readNumber)(compactionThreshold, 'IDE compaction threshold', 10);
+                    failField(retries, 'Maximum retries cannot exceed 5.');
+                const compactionThresholdPercent = readNumberField(compactionThreshold, 'IDE compaction threshold', 10);
                 if (compactionThresholdPercent != null && compactionThresholdPercent > 90)
-                    throw new Error('IDE compaction threshold cannot exceed 90%.');
+                    failField(compactionThreshold, 'IDE compaction threshold cannot exceed 90%.');
                 if (compactionThresholdPercent != null && !context.value.trim())
-                    throw new Error('Set the actual context window before configuring the IDE compaction threshold.');
-                const customHeaders = (0, theme_and_dom_1.readJson)(headers, 'Custom headers');
+                    failField(context, 'Set the actual context window before configuring the IDE compaction threshold.');
+                const customHeaders = readJsonField(headers, 'Custom headers');
                 if (customHeaders && Object.values(customHeaders).some((value) => typeof value !== 'string'))
-                    throw new Error('Custom header values must be strings.');
+                    failField(headers, 'Custom header values must be strings.');
                 const backgroundGuardMaxTokensNum = apiFormat.value === 'openai-responses' && backgroundGuardEffort.value
-                    ? (0, theme_and_dom_1.readNumber)(backgroundGuardMaxTokens, 'Short text-only max tokens', 64)
+                    ? readNumberField(backgroundGuardMaxTokens, 'Short text-only max tokens', 64)
                     : undefined;
                 if (backgroundGuardMaxTokensNum != null && backgroundGuardMaxTokensNum > 64000)
-                    throw new Error('Short text-only max tokens cannot exceed 64000.');
+                    failField(backgroundGuardMaxTokens, 'Short text-only max tokens cannot exceed 64000.');
                 return { maxRetries, compactionThresholdPercent, customHeaders, backgroundGuardMaxTokensNum };
             }
             function modelConfig(id, title, localName) {
-                if (!id.trim() || /\s/.test(id.trim()))
-                    throw new Error('Enter a model ID without spaces.');
+                const trimmedId = id.trim();
+                if (!trimmedId || /\s/.test(trimmedId))
+                    failField(modelId, 'Enter a model ID without spaces.');
                 const { maxRetries, compactionThresholdPercent, customHeaders, backgroundGuardMaxTokensNum } = validateModelFormInputs();
                 const preservedHidden = mode === 'edit' && existing
                     ? stripTransientNativeFields(existing)
@@ -3603,7 +4233,7 @@ function createModelManagerPanel(state, googleFleet) {
                 return {
                     ...preservedHidden,
                     ...connection(),
-                    name: localName || name.value.trim() || uniqueName(`models/${provider.value}/${id}`),
+                    name: localName || name.value.trim() || uniqueName(`models/${provider.value}/${trimmedId}`),
                     provider: provider.value,
                     apiUrl: apiUrl.value.trim(),
                     apiKey: codexActive ? '' : keylessOpencode() ? 'none' : apiKey.value.trim() || 'none',
@@ -3612,8 +4242,8 @@ function createModelManagerPanel(state, googleFleet) {
                         : existing?.authMode === 'codex-local'
                             ? { authMode: 'api-key' }
                             : {}),
-                    externalModelName: id.trim(),
-                    displayName: title || id.trim(),
+                    externalModelName: trimmedId,
+                    displayName: title || trimmedId,
                     description: description.value.trim(),
                     enabled: enabled.value === 'true',
                     nativeRoles: nativeRoles.value
@@ -3630,15 +4260,15 @@ function createModelManagerPanel(state, googleFleet) {
                                 : undefined,
                             strategy: poolStrategy.value,
                             nativeFailoverEnabled: nativeFailover.value === 'true',
-                            maxConcurrency: (0, theme_and_dom_1.readNumber)(poolConcurrency, 'Account concurrency', 1),
-                            cooldownMs: (0, theme_and_dom_1.readNumber)(poolCooldown, 'Account cooldown', 1),
+                            maxConcurrency: readNumberField(poolConcurrency, 'Account concurrency', 1),
+                            cooldownMs: readNumberField(poolCooldown, 'Account cooldown', 1),
                         }
                         : undefined,
                     supportsThinking: thinkingSupport.value === '' ? undefined : thinkingSupport.value === 'true',
                     reasoningEffort: effort.value || undefined,
                     supportedReasoningEfforts: readSupportedEfforts(),
                     defaultReasoningEffort: defaultEffort.value || undefined,
-                    pricing: isExistingTarget(id) ? existing?.pricing : undefined,
+                    pricing: isExistingTarget(trimmedId) ? existing?.pricing : undefined,
                     compactionReasoningEffort: compactionEffort.value || undefined,
                     compactionThresholdPercent,
                     backgroundGuard: apiFormat.value === 'openai-responses' && backgroundGuardEffort.value
@@ -3650,17 +4280,17 @@ function createModelManagerPanel(state, googleFleet) {
                                 : {}),
                         }
                         : undefined,
-                    thinkingBudget: (0, theme_and_dom_1.readNumber)(thinking, 'Thinking budget'),
-                    maxOutputTokens: (0, theme_and_dom_1.readNumber)(maxOutput, 'Maximum output tokens', 1),
-                    contextWindow: (0, theme_and_dom_1.readNumber)(context, 'Context window', 1),
-                    timeout: (0, theme_and_dom_1.readNumber)(timeout, 'Timeout', 1),
+                    thinkingBudget: readNumberField(thinking, 'Thinking budget'),
+                    maxOutputTokens: readNumberField(maxOutput, 'Maximum output tokens', 1),
+                    contextWindow: readNumberField(context, 'Context window', 1),
+                    timeout: readNumberField(timeout, 'Timeout', 1),
                     maxRetries,
                     fallbackModels: fallbacks.value
                         .split(',')
                         .map((value) => value.trim())
                         .filter(Boolean),
                     customHeaders,
-                    extraBody: (0, theme_and_dom_1.readJson)(extraBody, 'Additional request fields'),
+                    extraBody: readJsonField(extraBody, 'Additional request fields'),
                     systemPrompt: systemPrompt.value.trim() || undefined,
                     supportsVision: vision.value === '' ? undefined : vision.value === 'true',
                     rawUrl: rawUrl.value === 'true',
@@ -3668,8 +4298,8 @@ function createModelManagerPanel(state, googleFleet) {
                     circuitBreaker: breakerEnabled.value || breakerThreshold.value || breakerCooldown.value
                         ? {
                             enabled: breakerEnabled.value !== 'false',
-                            failureThreshold: (0, theme_and_dom_1.readNumber)(breakerThreshold, 'Failure threshold', 1),
-                            cooldownMs: (0, theme_and_dom_1.readNumber)(breakerCooldown, 'Cooldown', 1),
+                            failureThreshold: readNumberField(breakerThreshold, 'Failure threshold', 1),
+                            cooldownMs: readNumberField(breakerCooldown, 'Cooldown', 1),
                         }
                         : undefined,
                     ...(existing?.name && mode === 'edit'
@@ -3679,29 +4309,82 @@ function createModelManagerPanel(state, googleFleet) {
                             : {}),
                 };
             }
-            function selectedChoiceConfig(choice, prior) {
-                const localName = prior?.name || uniqueName(`models/${provider.value}/${choice.id}`);
+            function selectedChoiceConfig(choice, prior, snapshot) {
+                const trimmedId = choice.id.trim();
+                if (!trimmedId || /\s/.test(trimmedId))
+                    throw new Error('Enter a model ID without spaces.');
+                const useProvider = snapshot?.provider ?? provider.value;
+                const useApiUrl = snapshot?.apiUrl ?? apiUrl.value.trim();
+                const useApiFormat = snapshot?.apiFormat ?? apiFormat.value;
+                const useCodex = snapshot?.codexActive ?? isCodexAuthSelected();
+                const localName = prior?.name || uniqueName(`models/${useProvider}/${trimmedId}`);
                 if (prior && mode === 'edit' && existing && prior.name === existing.name) {
-                    return modelConfig(choice.id, choice.displayName || choice.id, prior.name);
+                    const edited = modelConfig(trimmedId, choice.displayName || trimmedId, prior.name);
+                    if (snapshot) {
+                        edited.provider = useProvider;
+                        edited.apiUrl = useApiUrl;
+                        edited.apiFormat = useApiFormat;
+                        edited.apiKey = snapshot.conn.apiKey ?? edited.apiKey;
+                        edited.allowUnauthorized = snapshot.conn.allowUnauthorized;
+                        if (useCodex)
+                            edited.authMode = 'codex-local';
+                        else if (existing.authMode === 'codex-local')
+                            edited.authMode = 'api-key';
+                        else
+                            delete edited.authMode;
+                    }
+                    return edited;
                 }
-                const conn = connection();
-                delete conn.name;
+                const conn = snapshot
+                    ? { ...snapshot.conn }
+                    : (() => {
+                        const currentConn = connection();
+                        delete currentConn.name;
+                        return currentConn;
+                    })();
                 const base = prior ? stripTransientNativeFields(prior) : {};
-                const formValues = mode === 'discover' ? modelConfig(choice.id, choice.displayName || choice.id, localName) : undefined;
+                const formValues = mode === 'discover'
+                    ? snapshot?.formTemplate
+                        ? {
+                            ...snapshot.formTemplate,
+                            name: localName,
+                            provider: useProvider,
+                            apiUrl: useApiUrl,
+                            apiFormat: useApiFormat,
+                            externalModelName: trimmedId,
+                            displayName: choice.displayName || trimmedId,
+                            pricing: undefined,
+                        }
+                        : modelConfig(trimmedId, choice.displayName || trimmedId, localName)
+                    : undefined;
                 const config = {
                     ...base,
                     ...conn,
                     ...(formValues || {}),
                     name: localName,
-                    provider: provider.value,
-                    apiUrl: apiUrl.value.trim(),
-                    apiKey: isCodexAuthSelected() ? '' : keylessOpencode() ? 'none' : apiKey.value.trim() || 'none',
-                    apiFormat: apiFormat.value,
-                    ...(isCodexAuthSelected() ? { authMode: 'codex-local' } : {}),
-                    externalModelName: choice.id.trim(),
-                    displayName: choice.displayName || choice.id.trim(),
+                    provider: useProvider,
+                    apiUrl: useApiUrl,
+                    apiKey: snapshot?.conn.apiKey !== undefined
+                        ? snapshot.conn.apiKey
+                        : useCodex
+                            ? ''
+                            : keylessOpencode()
+                                ? 'none'
+                                : apiKey.value.trim() || 'none',
+                    apiFormat: useApiFormat,
+                    externalModelName: trimmedId,
+                    displayName: choice.displayName || trimmedId,
                     enabled: formValues ? formValues.enabled : prior ? prior.enabled !== false : true,
                 };
+                if (useCodex) {
+                    config.authMode = 'codex-local';
+                }
+                else if (prior?.authMode === 'codex-local' || existing?.authMode === 'codex-local') {
+                    config.authMode = 'api-key';
+                }
+                else {
+                    delete config.authMode;
+                }
                 if (config.supportedReasoningEfforts === undefined && Array.isArray(choice.supportedReasoningEfforts))
                     config.supportedReasoningEfforts = choice.supportedReasoningEfforts;
                 if (config.defaultReasoningEffort === undefined && choice.defaultReasoningEffort !== undefined)
@@ -3805,17 +4488,51 @@ function createModelManagerPanel(state, googleFleet) {
                     throw new Error('Select at least one model from the fetched list.');
                 if (mode !== 'discover')
                     validateModelFormInputs();
-                let saved = 0;
-                for (const choice of choices.filter((model) => selected.has(model.id))) {
-                    const prior = state.modelList.find((model) => model.provider === provider.value &&
-                        model.apiUrl === apiUrl.value.trim() &&
-                        model.externalModelName === choice.id);
-                    const config = selectedChoiceConfig(choice, prior);
-                    (0, types_1.requireSuccess)(await types_1.storageAPI.saveCustomModel(config));
-                    saved++;
+                const connSnapshot = connection();
+                delete connSnapshot.name;
+                const endpointSnapshot = {
+                    provider: provider.value,
+                    apiUrl: apiUrl.value.trim(),
+                    apiFormat: apiFormat.value,
+                    codexActive: isCodexAuthSelected(),
+                    conn: connSnapshot,
+                    formTemplate: mode === 'discover' ? modelConfig('placeholder', 'placeholder', 'placeholder') : undefined,
+                };
+                const toSave = choices.filter((model) => selected.has(model.id));
+                let savedCount = 0;
+                const savedConfigs = [];
+                try {
+                    for (const choice of toSave) {
+                        const trimmedChoiceId = choice.id.trim();
+                        const prior = state.modelList.find((model) => model.provider === endpointSnapshot.provider &&
+                            model.apiUrl === endpointSnapshot.apiUrl &&
+                            model.externalModelName === trimmedChoiceId);
+                        const config = selectedChoiceConfig(choice, prior, endpointSnapshot);
+                        (0, types_1.requireSuccess)(await types_1.storageAPI.saveCustomModel(config));
+                        selected.delete(choice.id);
+                        savedConfigs.push(config);
+                        savedCount++;
+                    }
                 }
-                await modelsChanged();
-                (0, theme_and_dom_1.setStatus)(status, `Saved ${saved} models.`);
+                catch (error) {
+                    if (savedCount > 0) {
+                        if (body.isConnected)
+                            showChoices();
+                        throw new Error(`Saved ${savedCount} of ${pluralModels(toSave.length)} before error: ${(0, types_1.formatErrorMessage)(error, 'Save failed.')}`);
+                    }
+                    throw error;
+                }
+                finally {
+                    if (savedCount > 0) {
+                        await modelsChanged();
+                        const needsRestart = savedConfigs.some(hasRolesOrCompaction);
+                        state.onNotifyConfigChange(needsRestart ? 'restart-required' : 'new-session', `Saved ${pluralModels(savedCount)}.`);
+                    }
+                }
+                if (body.isConnected) {
+                    showChoices();
+                    (0, theme_and_dom_1.setStatus)(status, `Saved ${pluralModels(savedCount)}.`);
+                }
             }, status, false, 'xs');
             prevPageBtn.addEventListener('click', () => {
                 if (currentPage <= 1)
@@ -3958,34 +4675,80 @@ function createModelManagerPanel(state, googleFleet) {
             discoveryFootActions.append(addSelectedBtn);
             discoveryFoot.append(discoveryPager, discoveryFootActions);
             discoveryPanel.append(discoveryHead, discoveryFilter, discovery, discoveryFoot);
+            const runGuardedModalProbe = async (fn) => {
+                const seq = ++modalProbeSeq;
+                try {
+                    const result = await fn();
+                    if (seq !== modalProbeSeq || !body.isConnected || !status.isConnected)
+                        return undefined;
+                    return result;
+                }
+                catch (error) {
+                    if (seq !== modalProbeSeq || !body.isConnected || !status.isConnected)
+                        return undefined;
+                    throw error;
+                }
+            };
             const testConnBtn = (0, theme_and_dom_1.button)('Test connection', async () => {
+                modalProbeSeq++;
+                const payload = connection();
                 (0, theme_and_dom_1.setStatus)(status, 'Testing…');
-                const result = (0, types_1.requireSuccess)(await types_1.storageAPI.testModelConnection(connection()));
+                const raw = await runGuardedModalProbe(() => types_1.storageAPI.testModelConnection(payload));
+                if (!raw)
+                    return;
+                const result = (0, types_1.requireSuccess)(raw);
                 (0, theme_and_dom_1.setStatus)(status, result.message || 'Connection successful.');
             }, status, false, 'xs');
             testConnBtn.classList.add('agy-btn-ghost');
             (0, theme_and_dom_1.attachTooltip)(testConnBtn, 'Verify endpoint auth and list models without incurring generation charges');
             const testGenModalBtn = (0, theme_and_dom_1.button)('Test generation', async () => {
+                modalProbeSeq++;
+                const payload = connection();
                 (0, theme_and_dom_1.setStatus)(status, 'Sending a short generation test…');
-                const result = (0, types_1.requireSuccess)(await types_1.storageAPI.testModelGeneration(connection()));
+                const raw = await runGuardedModalProbe(() => types_1.storageAPI.testModelGeneration(payload));
+                if (!raw)
+                    return;
+                const result = (0, types_1.requireSuccess)(raw);
                 (0, theme_and_dom_1.setStatus)(status, result.message || 'Generation succeeded.');
             }, status, false, 'xs');
             testGenModalBtn.classList.add('agy-btn-ghost');
             (0, theme_and_dom_1.attachTooltip)(testGenModalBtn, 'Send one short prompt (may incur provider charges)');
             const testToolsModalBtn = (0, theme_and_dom_1.button)('Test tools', async () => {
+                modalProbeSeq++;
+                const payload = connection();
                 (0, theme_and_dom_1.setStatus)(status, 'Testing tool calling…');
-                const result = (0, types_1.requireSuccess)(await types_1.storageAPI.testModelTools(connection()));
+                const raw = await runGuardedModalProbe(() => types_1.storageAPI.testModelTools(payload));
+                if (!raw)
+                    return;
+                const result = (0, types_1.requireSuccess)(raw);
                 (0, theme_and_dom_1.setStatus)(status, result.message || 'Tool calling succeeded.');
             }, status, false, 'xs');
             testToolsModalBtn.classList.add('agy-btn-ghost');
             testToolsModalBtn.append((0, theme_and_dom_1.element)('span', 'agy-sr-only', ' (may incur charges)'));
             (0, theme_and_dom_1.attachTooltip)(testToolsModalBtn, 'Send a synthetic ping_check tool call round-trip (may incur provider charges)');
+            let lastDiscoveryApiUrl = apiUrl.value;
+            function resetDiscoveryState() {
+                fetchSeq++;
+                choices = [];
+                selected.clear();
+                discoverySearch.value = '';
+                currentPage = 1;
+                discoveryCollapsed = false;
+                lastAutoDisplayName = '';
+                lastAutoContext = '';
+                lastAutoMaxOutput = '';
+                lastDiscoveryApiUrl = apiUrl.value;
+                showChoices();
+            }
             const fetchModelsBtn = (0, theme_and_dom_1.button)('Fetch provider models', async () => {
+                modalProbeSeq++;
                 const seq = ++fetchSeq;
+                const payload = connection();
+                lastDiscoveryApiUrl = apiUrl.value;
                 (0, theme_and_dom_1.setStatus)(status, 'Fetching models…');
                 let result;
                 try {
-                    result = await types_1.storageAPI.discoverModels(connection());
+                    result = await types_1.storageAPI.discoverModels(payload);
                 }
                 catch (error) {
                     if (seq !== fetchSeq || !body.isConnected)
@@ -4006,20 +4769,25 @@ function createModelManagerPanel(state, googleFleet) {
                     discoveryPanel.scrollIntoView?.({ block: 'nearest' });
                 }
                 (0, theme_and_dom_1.setStatus)(status, choices.length
-                    ? `Loaded ${choices.length} models. Click a row to fill Model ID, or check multiple and choose Add selected.`
+                    ? `Loaded ${pluralModels(choices.length)}. Click a row to fill Model ID, or check multiple and choose Add selected.`
                     : 'This provider returned no models. You can enter a model ID manually.');
             }, status, false, 'xs');
             fetchModelsBtn.prepend((0, theme_and_dom_1.createNativeSvg)(theme_and_dom_1.NATIVE_REFRESH_PATH, 14));
             modelSectionActions.append(toggleDiscoveryBtn, fetchModelsBtn);
             const footerLeft = (0, theme_and_dom_1.element)('div', 'agy-actions');
             footerLeft.append(testConnBtn, testGenModalBtn, testToolsModalBtn);
+            const footerNote = (0, theme_and_dom_1.element)('p', 'agy-modal-foot-note', 'Start a new session or restart Antigravity for catalog, role, or compaction updates');
             const saveModelBtn = (0, theme_and_dom_1.button)('Save model', async () => {
-                (0, types_1.requireSuccess)(await types_1.storageAPI.saveCustomModel(modelConfig(modelId.value, displayName.value.trim())));
+                const payload = modelConfig(modelId.value, displayName.value.trim());
+                (0, types_1.requireSuccess)(await types_1.storageAPI.saveCustomModel(payload));
+                const changeScope = classifyModelSaveScope(payload, existing, mode);
+                state.onNotifyConfigChange(changeScope, `Saved model "${payload.displayName || payload.name}".`);
                 await modelsChanged();
                 close();
             }, status, true);
-            footer.append(footerLeft, saveModelBtn);
+            footer.append(footerLeft, footerNote, saveModelBtn);
             provider.addEventListener('change', () => {
+                syncedFromProvider = false;
                 apiUrl.value = preset().defaultUrl;
                 apiFormat.value = preset().apiFormat;
                 if (provider.value === 'openai-codex') {
@@ -4032,23 +4800,24 @@ function createModelManagerPanel(state, googleFleet) {
                 apiKey.value = '';
                 apiKey.placeholder = preset().keyRequired ? 'Enter provider API key' : 'Optional for local servers';
                 updateWorkersHint();
-                fetchSeq++;
-                choices = [];
-                selected.clear();
-                discoverySearch.value = '';
-                currentPage = 1;
-                discoveryCollapsed = false;
-                lastAutoDisplayName = '';
-                lastAutoContext = '';
-                lastAutoMaxOutput = '';
-                showChoices();
                 updateGoogleVisibility();
                 syncBackgroundGuardFields();
                 syncCodexAuthControls();
+                resetDiscoveryState();
             });
+            apiUrl.addEventListener('input', () => {
+                if (apiUrl.value !== lastDiscoveryApiUrl)
+                    resetDiscoveryState();
+            });
+            apiUrl.addEventListener('change', () => {
+                if (apiUrl.value !== lastDiscoveryApiUrl)
+                    resetDiscoveryState();
+            });
+            apiFormat.addEventListener('change', resetDiscoveryState);
+            authMode.addEventListener('change', resetDiscoveryState);
         }
         catch (error) {
-            (0, theme_and_dom_1.setStatus)(status, error instanceof Error ? error.message : 'Could not open model settings.', true);
+            (0, theme_and_dom_1.setStatus)(status, (0, types_1.formatErrorMessage)(error, 'Could not open model settings.'), true);
         }
     }
     async function openImportExport(kind) {
@@ -4061,16 +4830,23 @@ function createModelManagerPanel(state, googleFleet) {
         if (kind === 'export') {
             input.readOnly = true;
             try {
-                input.value = JSON.stringify(await electron_1.ipcRenderer.invoke('storage:export-custom-models'), null, 2);
+                const exported = (0, types_1.assertIpcValue)(await electron_1.ipcRenderer.invoke('storage:export-custom-models'), 'Could not export custom models.');
+                if (!body.isConnected)
+                    return;
+                input.value = JSON.stringify(exported, null, 2);
             }
             catch (error) {
-                (0, theme_and_dom_1.setStatus)(status, String(error), true);
+                if (!body.isConnected)
+                    return;
+                (0, theme_and_dom_1.setStatus)(status, (0, types_1.formatErrorMessage)(error, 'Could not export custom models.'), true);
             }
             const actions = (0, theme_and_dom_1.element)('div', 'agy-actions');
             actions.append((0, theme_and_dom_1.button)('Select all', () => {
                 input.focus();
                 input.select();
             }, status), (0, theme_and_dom_1.button)('Copy JSON', async () => {
+                if (!input.value.trim())
+                    throw new Error('Nothing to copy yet.');
                 await navigator.clipboard.writeText(input.value);
                 (0, theme_and_dom_1.setStatus)(status, 'Configuration copied.');
             }, status));
@@ -4089,41 +4865,62 @@ function createModelManagerPanel(state, googleFleet) {
                     input.value = await selected.text();
                 }
                 catch (error) {
-                    (0, theme_and_dom_1.setStatus)(status, String(error), true);
+                    (0, theme_and_dom_1.setStatus)(status, (0, types_1.formatErrorMessage)(error, 'Could not read configuration file.'), true);
                 }
             });
             body.append((0, theme_and_dom_1.button)('Import configuration', async () => {
                 if (!input.value.trim())
                     throw new Error('Paste a configuration or choose a file first.');
-                const result = (0, types_1.requireSuccess)(await electron_1.ipcRenderer.invoke('storage:import-custom-models', input.value.trim()));
+                const previousModels = new Map(state.modelList.map((entry) => [entry.name, entry]));
+                const result = (0, types_1.requireSuccess)((0, types_1.assertIpcValue)(await electron_1.ipcRenderer.invoke('storage:import-custom-models', input.value.trim()), 'Could not import configuration.'));
                 await modelsChanged();
-                (0, theme_and_dom_1.setStatus)(status, `Imported ${result.count ?? 0} models. Add any missing API keys before use.`);
+                const importedCount = result.count ?? 0;
+                if (result.count !== 0) {
+                    const needsRestart = state.modelList.some((entry) => {
+                        const prev = previousModels.get(entry.name);
+                        if (!prev)
+                            return hasRolesOrCompaction(entry);
+                        const rolesOrCompactionChanged = !sameStringArray(entry.nativeRoles, prev.nativeRoles) ||
+                            (entry.compactionThresholdPercent ?? undefined) !== (prev.compactionThresholdPercent ?? undefined) ||
+                            (entry.compactionReasoningEffort || undefined) !== (prev.compactionReasoningEffort || undefined);
+                        return rolesOrCompactionChanged && (hasRolesOrCompaction(entry) || hasRolesOrCompaction(prev));
+                    });
+                    state.onNotifyConfigChange(needsRestart ? 'restart-required' : 'new-session', `Imported ${pluralModels(importedCount)}.`);
+                }
+                (0, theme_and_dom_1.setStatus)(status, `Imported ${pluralModels(importedCount)}. Add any missing API keys before use.`);
             }, status, true));
         }
     }
     async function discoverLocal() {
         const mainStatus = document.getElementById('agy-main-status');
         if (mainStatus)
-            (0, theme_and_dom_1.setStatus)(mainStatus, 'Checking Ollama, LM Studio and llama.cpp on this computer…');
+            (0, theme_and_dom_1.setStatus)(mainStatus, 'Scanning for local model servers on this computer…');
         try {
-            const result = (await electron_1.ipcRenderer.invoke('storage:discover-local'));
+            const result = (0, types_1.assertIpcValue)(await electron_1.ipcRenderer.invoke('storage:discover-local'), 'Could not discover local model servers.');
             (0, types_1.requireSuccess)(result);
             const servers = Array.isArray(result.servers) ? result.servers : [];
+            const liveMainStatus = mainStatus?.isConnected ? mainStatus : document.getElementById('agy-main-status');
             if (!servers.length) {
-                if (mainStatus?.isConnected) {
-                    (0, theme_and_dom_1.setStatus)(mainStatus, 'No local model servers were found. Start a server or add its URL manually.');
+                if (liveMainStatus?.isConnected) {
+                    (0, theme_and_dom_1.setStatus)(liveMainStatus, 'No local model servers were found. Start a server or add its URL manually.');
                 }
                 return;
             }
-            if (mainStatus?.isConnected)
-                (0, theme_and_dom_1.setStatus)(mainStatus, '');
+            if (document.getElementById('agy-modal-overlay')) {
+                if (liveMainStatus?.isConnected) {
+                    (0, theme_and_dom_1.setStatus)(liveMainStatus, `Found ${servers.length} local model server${servers.length === 1 ? '' : 's'}. Close the active dialog and run Discover local again to configure them.`);
+                }
+                return;
+            }
+            if (liveMainStatus?.isConnected)
+                (0, theme_and_dom_1.setStatus)(liveMainStatus, '');
             const { body, status } = (0, theme_and_dom_1.openModal)(state, 'Local model servers');
             if (!body.isConnected)
                 return;
             (0, theme_and_dom_1.setStatus)(status, 'Choose a server to configure its models.');
             for (const server of servers) {
                 const row = (0, theme_and_dom_1.element)('div', 'agy-row');
-                row.append((0, theme_and_dom_1.element)('span', '', `${server.provider} · ${server.models.length} models`), (0, theme_and_dom_1.element)('div', 'agy-muted', server.apiUrl), (0, theme_and_dom_1.button)('Configure', () => openModelModal({
+                row.append((0, theme_and_dom_1.element)('span', '', `${(0, theme_and_dom_1.formatProviderDisplayName)(server.provider)} · ${pluralModels(server.models.length)}`), (0, theme_and_dom_1.element)('div', 'agy-muted', server.apiUrl), (0, theme_and_dom_1.button)('Configure', () => openModelModal({
                     name: '',
                     provider: server.provider,
                     apiUrl: server.apiUrl,
@@ -4135,9 +4932,10 @@ function createModelManagerPanel(state, googleFleet) {
             }
         }
         catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            if (mainStatus?.isConnected)
-                (0, theme_and_dom_1.setStatus)(mainStatus, message, true);
+            const message = (0, types_1.formatErrorMessage)(error, 'Could not discover local model servers.');
+            const liveMainStatus = mainStatus?.isConnected ? mainStatus : document.getElementById('agy-main-status');
+            if (liveMainStatus?.isConnected)
+                (0, theme_and_dom_1.setStatus)(liveMainStatus, message, true);
         }
     }
     async function openDiagnostics() {
@@ -4217,10 +5015,7 @@ function createModelManagerPanel(state, googleFleet) {
             if (!rows.length)
                 list.append((0, theme_and_dom_1.element)('p', 'agy-muted', 'No matching requests recorded.'));
             for (const r of rows) {
-                const row = (0, theme_and_dom_1.element)('div', 'agy-row');
-                row.style.flexDirection = 'column';
-                row.style.alignItems = 'stretch';
-                row.style.gap = '4px';
+                const row = (0, theme_and_dom_1.element)('div', 'agy-row agy-diag-row-stack');
                 const top = (0, theme_and_dom_1.element)('div', 'agy-toolbar');
                 top.append((0, theme_and_dom_1.element)('span', 'agy-row-name', `${r.model} · ${r.provider}`), (0, theme_and_dom_1.element)('span', 'agy-muted', `${r.outcome}${r.status ? ` (HTTP ${r.status})` : ''} · ${r.latencyMs} ms`));
                 row.append(top);
@@ -4251,15 +5046,24 @@ function createModelManagerPanel(state, googleFleet) {
                 list.append(row);
             }
         };
+        let diagSeq = 0;
         const refresh = async () => {
-            snapshot = await electron_1.ipcRenderer.invoke('storage:get-diagnostics');
-            (0, types_1.requireSuccess)(snapshot);
-            if (body.isConnected)
-                render();
+            const seq = ++diagSeq;
+            const next = (0, types_1.requireSuccess)((0, types_1.assertIpcValue)(await electron_1.ipcRenderer.invoke('storage:get-diagnostics'), 'Could not load diagnostics.'));
+            if (seq !== diagSeq || !body.isConnected)
+                return false;
+            snapshot = next;
+            render();
+            return true;
         };
         search.addEventListener('input', render);
         const leftActions = (0, theme_and_dom_1.element)('div', 'agy-actions');
-        leftActions.append((0, theme_and_dom_1.button)('Refresh diagnostics', refresh, status, false, 'xs'), (0, theme_and_dom_1.button)('Export diagnostics', () => {
+        leftActions.append((0, theme_and_dom_1.button)('Refresh diagnostics', async () => {
+            if (await refresh())
+                (0, theme_and_dom_1.setStatus)(status, '');
+        }, status, false, 'xs'), (0, theme_and_dom_1.button)('Export diagnostics', () => {
+            if (!snapshot)
+                throw new Error('No diagnostics snapshot loaded yet. Refresh diagnostics first.');
             output.value = JSON.stringify(snapshot, null, 2);
             output.hidden = false;
             output.focus();
@@ -4269,36 +5073,88 @@ function createModelManagerPanel(state, googleFleet) {
             (0, types_1.requireSuccess)(result);
             (0, theme_and_dom_1.setStatus)(status, `Circuit breakers reset (${result.reset ?? 0} cleared).`);
         }, status, false, 'xs'));
-        const clearBtn = (0, theme_and_dom_1.button)('Clear diagnostic history', async () => {
-            (0, types_1.requireSuccess)(await electron_1.ipcRenderer.invoke('storage:clear-diagnostics'));
-            output.value = '';
-            output.hidden = true;
-            await refresh();
+        const clearBtn = (0, theme_and_dom_1.button)('Clear diagnostic history', () => {
+            (0, theme_and_dom_1.openConfirmModal)(state, {
+                title: 'Clear diagnostic history',
+                message: 'Clear all recorded proxy diagnostics for this session?',
+                detail: 'In-memory request logs and summary counters will be reset.',
+                confirmLabel: 'Clear history',
+                tone: 'danger',
+                stacked: true,
+                onConfirm: async (_confirmStatus, closeConfirm) => {
+                    const seq = ++diagSeq;
+                    (0, types_1.requireSuccess)((0, types_1.assertIpcValue)(await electron_1.ipcRenderer.invoke('storage:clear-diagnostics'), 'Could not clear diagnostic history.'));
+                    if (seq !== diagSeq || !body.isConnected) {
+                        closeConfirm();
+                        return;
+                    }
+                    output.value = '';
+                    output.hidden = true;
+                    closeConfirm();
+                    try {
+                        const refreshed = await refresh();
+                        if (refreshed && status.isConnected) {
+                            (0, theme_and_dom_1.setStatus)(status, 'Diagnostic history cleared.');
+                        }
+                    }
+                    catch (error) {
+                        if (status.isConnected) {
+                            (0, theme_and_dom_1.setStatus)(status, (0, types_1.formatErrorMessage)(error, 'Could not refresh diagnostics.'), true);
+                        }
+                    }
+                },
+            });
         }, status, false, 'xs');
         clearBtn.classList.add('agy-btn-ghost', 'agy-btn-danger');
         footer.append(leftActions, clearBtn);
         body.prepend(summary, recent);
         body.append(output, list);
-        await refresh();
+        try {
+            await refresh();
+        }
+        catch (error) {
+            if (body.isConnected) {
+                (0, theme_and_dom_1.setStatus)(status, (0, types_1.formatErrorMessage)(error, 'Could not load diagnostics.'), true);
+            }
+        }
     }
     async function openGateway() {
         const { body, status, footer } = (0, theme_and_dom_1.openModal)(state, 'Remote gateway', {
             subtitle: 'Connect to a proxy gateway to import model aliases and open its dashboard',
         });
         try {
-            const saved = (await electron_1.ipcRenderer.invoke('storage:get-gateway'));
+            const saved = (0, types_1.assertIpcValue)(await electron_1.ipcRenderer.invoke('storage:get-gateway'), 'Could not load gateway configuration.');
             if (!body.isConnected)
                 return;
             const url = (0, theme_and_dom_1.field)(body, 'Gateway URL', 'agy-gateway-url', saved?.url || '', 'url');
             const token = (0, theme_and_dom_1.field)(body, 'Gateway token', 'agy-gateway-token', saved?.token || '', 'password');
             const dashboard = (0, theme_and_dom_1.field)(body, 'Dashboard URL (optional)', 'agy-dashboard-url', saved?.dashboardUrl || '', 'url');
+            let persistedAutoSync = typeof saved?.autoSync === 'boolean' ? saved.autoSync : undefined;
+            let autoSyncTouched = false;
+            const autoSyncRow = (0, theme_and_dom_1.element)('label', 'agy-check-row');
+            const autoSyncInput = (0, theme_and_dom_1.element)('input', 'no-focus-ring');
+            autoSyncInput.type = 'checkbox';
+            autoSyncInput.id = 'agy-gateway-auto-sync';
+            autoSyncInput.checked = persistedAutoSync === true;
+            autoSyncInput.addEventListener('change', () => {
+                autoSyncTouched = true;
+            });
+            autoSyncRow.append(autoSyncInput, (0, theme_and_dom_1.element)('span', '', 'Auto-sync aliases when switching back to Antigravity'));
+            (0, theme_and_dom_1.attachTooltip)(autoSyncRow, 'Pulls Hub alias updates on focus/picker open using ETag; removes stale gateway aliases while keeping manual models and local overrides intact.');
+            body.append(autoSyncRow);
             const config = () => ({
                 url: (0, theme_and_dom_1.validUrl)(url.value),
                 token: token.value.trim(),
                 dashboardUrl: dashboard.value.trim() ? (0, theme_and_dom_1.validUrl)(dashboard.value) : '',
+                ...(autoSyncTouched || typeof persistedAutoSync === 'boolean' ? { autoSync: autoSyncInput.checked } : {}),
             });
             const save = async () => {
-                (0, types_1.requireSuccess)(await electron_1.ipcRenderer.invoke('storage:save-gateway', config()));
+                const nextConfig = config();
+                (0, types_1.requireSuccess)(await electron_1.ipcRenderer.invoke('storage:save-gateway', nextConfig));
+                if (typeof nextConfig.autoSync === 'boolean') {
+                    persistedAutoSync = nextConfig.autoSync;
+                    autoSyncTouched = false;
+                }
             };
             const left = (0, theme_and_dom_1.element)('div', 'agy-actions');
             left.append((0, theme_and_dom_1.button)('Test gateway', async () => {
@@ -4308,8 +5164,14 @@ function createModelManagerPanel(state, googleFleet) {
             }, status, false, 'xs'), (0, theme_and_dom_1.button)('Import model aliases', async () => {
                 await save();
                 const result = (0, types_1.requireSuccess)(await electron_1.ipcRenderer.invoke('storage:import-gateway-models'));
+                if (!autoSyncTouched && persistedAutoSync === undefined) {
+                    persistedAutoSync = true;
+                    autoSyncInput.checked = true;
+                }
                 await modelsChanged();
-                (0, theme_and_dom_1.setStatus)(status, `Imported ${result.count ?? 0} gateway models.`);
+                const importedCount = result.count ?? 0;
+                state.onNotifyConfigChange('new-session', `Imported ${importedCount} gateway model${importedCount === 1 ? '' : 's'}.`);
+                (0, theme_and_dom_1.setStatus)(status, `Imported ${importedCount} gateway model${importedCount === 1 ? '' : 's'}.`);
             }, status, false, 'xs'), (0, theme_and_dom_1.button)('Open dashboard', async () => {
                 await save();
                 (0, types_1.requireSuccess)(await electron_1.ipcRenderer.invoke('storage:open-gateway-dashboard'));
@@ -4320,17 +5182,22 @@ function createModelManagerPanel(state, googleFleet) {
             }, status, true));
         }
         catch (error) {
-            (0, theme_and_dom_1.setStatus)(status, String(error), true);
+            if (body.isConnected) {
+                (0, theme_and_dom_1.setStatus)(status, (0, types_1.formatErrorMessage)(error, 'Could not load gateway configuration.'), true);
+            }
         }
     }
     async function openOrchestratorRoles() {
         const { body, status, footer } = (0, theme_and_dom_1.openModal)(state, 'Orchestrator roles', {
-            subtitle: 'Merge rules, seed overrides, and live role preview across CCPA and AICode Mendel',
+            subtitle: 'Merge rules, seed overrides, and saved role preview across CCPA and AICode Mendel',
             size: 'lg',
         });
         try {
-            let current = await types_1.storageAPI.getOrchestratorRolesConfig();
-            const savedModels = await types_1.storageAPI.getCustomModels().catch(() => []);
+            let current = (0, types_1.assertIpcValue)(await types_1.storageAPI.getOrchestratorRolesConfig(), 'Could not load Orchestrator roles configuration.');
+            const savedModels = await types_1.storageAPI
+                .getCustomModels()
+                .then((raw) => (0, types_1.assertIpcArray)(raw, 'Could not load custom models.'))
+                .catch(() => []);
             if (!body.isConnected)
                 return;
             const routingTab = (0, theme_and_dom_1.element)('div');
@@ -4391,7 +5258,7 @@ function createModelManagerPanel(state, googleFleet) {
             };
             const swarmDefaultWorkerModel = (0, theme_and_dom_1.selectField)(swarmSection, 'Default Swarm worker model', 'agy-orch-swarm-default-model', swarmModelOptions, current.config.swarmDefaultWorkerModel ?? '');
             ensureSwarmOption(swarmDefaultWorkerModel, current.config.swarmDefaultWorkerModel ?? '');
-            (0, theme_and_dom_1.attachFieldInfo)(swarmDefaultWorkerModel, 'When set, omitted swarm{action:"add"} model arguments use this enabled custom model; explicit model selections are always preserved.');
+            (0, theme_and_dom_1.attachFieldInfo)(swarmDefaultWorkerModel, 'When set, omitted swarm{action:"add"} model arguments use this enabled custom model; explicit model selections are always preserved');
             const swarmSuggestedRow = (0, theme_and_dom_1.element)('label', 'agy-check-row');
             const includeCustomInSwarmSuggestedModels = (0, theme_and_dom_1.element)('input', 'no-focus-ring');
             includeCustomInSwarmSuggestedModels.type = 'checkbox';
@@ -4465,8 +5332,8 @@ function createModelManagerPanel(state, googleFleet) {
                 const excludeE = parseList(excludeExec.value);
                 const seedsO = parseList(seedsOrch.value);
                 const seedsE = parseList(seedsExec.value);
-                const includeOrchSeeds = overrideOrchSeeds.checked || seedsO.length > 0;
-                const includeExecSeeds = overrideExecSeeds.checked || seedsE.length > 0;
+                const includeOrchSeeds = overrideOrchSeeds.checked;
+                const includeExecSeeds = overrideExecSeeds.checked;
                 const cfg = {
                     schemaVersion: 1,
                     fallbackSynthesis: fallbackSynthesis.value === 'never' ? 'never' : 'auto',
@@ -4499,22 +5366,42 @@ function createModelManagerPanel(state, googleFleet) {
                 }
                 return cfg;
             };
-            const resetBtn = (0, theme_and_dom_1.button)('Reset defaults', async () => {
-                const reset = await types_1.storageAPI.resetOrchestratorRolesConfig();
-                (0, types_1.requireSuccess)(reset);
-                syncFormFromPayload(reset);
-                (0, theme_and_dom_1.setStatus)(status, 'Orchestrator roles configuration reset to defaults.');
+            let roleMutationSeq = 0;
+            const resetBtn = (0, theme_and_dom_1.button)('Reset defaults', () => {
+                (0, theme_and_dom_1.openConfirmModal)(state, {
+                    title: 'Reset orchestrator roles',
+                    message: 'Reset all orchestrator role rules and overrides to defaults?',
+                    detail: 'Custom pinned, excluded, and seed overrides will be cleared.',
+                    confirmLabel: 'Reset defaults',
+                    tone: 'danger',
+                    stacked: true,
+                    onConfirm: async (_confirmStatus, closeConfirm) => {
+                        const seq = ++roleMutationSeq;
+                        const reset = (0, types_1.requireSuccess)((0, types_1.assertIpcValue)(await types_1.storageAPI.resetOrchestratorRolesConfig(), 'Could not reset orchestrator roles configuration.'));
+                        if (seq !== roleMutationSeq || !body.isConnected) {
+                            closeConfirm();
+                            return;
+                        }
+                        syncFormFromPayload(reset);
+                        closeConfirm();
+                        (0, theme_and_dom_1.setStatus)(status, 'Orchestrator roles configuration reset to defaults. Restart Antigravity or start a new session for role changes to take effect.');
+                        state.onNotifyConfigChange('restart-required', 'Orchestrator roles configuration reset to defaults.');
+                    },
+                });
             }, status, false, 'xs');
             resetBtn.classList.add('agy-btn-ghost');
             footer.append(resetBtn, (0, theme_and_dom_1.button)('Save', async () => {
-                const saved = await types_1.storageAPI.saveOrchestratorRolesConfig(buildConfig());
-                (0, types_1.requireSuccess)(saved);
+                const seq = ++roleMutationSeq;
+                const saved = (0, types_1.requireSuccess)((0, types_1.assertIpcValue)(await types_1.storageAPI.saveOrchestratorRolesConfig(buildConfig()), 'Could not save orchestrator roles configuration.'));
+                if (seq !== roleMutationSeq || !body.isConnected)
+                    return;
                 syncFormFromPayload(saved);
-                (0, theme_and_dom_1.setStatus)(status, 'Orchestrator roles configuration saved.');
+                (0, theme_and_dom_1.setStatus)(status, 'Orchestrator roles configuration saved. Restart Antigravity or start a new session for role changes to take effect.');
+                state.onNotifyConfigChange('restart-required', 'Orchestrator roles configuration saved.');
             }, status, true));
         }
         catch (error) {
-            (0, theme_and_dom_1.setStatus)(status, error instanceof Error ? error.message : String(error), true);
+            (0, theme_and_dom_1.setStatus)(status, (0, types_1.formatErrorMessage)(error, 'Could not load Orchestrator roles configuration.'), true);
         }
     }
     return {
@@ -4535,14 +5422,33 @@ exports.createPickerObserver = createPickerObserver;
 /** Settings section mount, model picker search/reasoning-effort overlay, trigger badge sync, and MutationObserver. */
 const types_1 = __load("./types");
 const theme_and_dom_1 = __load("./theme-and-dom");
+const APPLY_SCOPE_RANK = {
+    'next-request': 1,
+    'new-session': 2,
+    'restart-required': 3,
+};
+const APPLY_NOTICE_TITLE = {
+    'restart-required': 'Restart recommended',
+    'new-session': 'New session recommended',
+    'next-request': 'Changes saved',
+};
 function createPickerObserver(state) {
-    let fleetTimer;
     let autoUpdateTimer;
-    let copyFeedbackTimer;
     let dismissedUpdateCommit;
+    let toastPreviousFocus = null;
+    let restartPhase = 'idle';
+    let activeCheckManual = false;
+    let manualSlotsExpanded = false;
+    let teardownInjectionObserver;
+    const activeCopyTimers = new Set();
+    const buttonCopyTimer = new WeakMap();
+    const updateState = {
+        phase: 'idle',
+        checkSeq: 0,
+    };
     const AUTO_UPDATE_DELAY_MS = 2500;
     const AUTO_UPDATE_TTL_MS = 6 * 60 * 60 * 1000;
-    const DEFAULT_UPDATE_CMD = 'git pull --ff-only && npm run build && custgrav up';
+    const DEFAULT_UPSTREAM_REPO_URL = `https://github.com/${theme_and_dom_1.DEFAULT_UPSTREAM_REPO}`;
     function findSettingsRoot() {
         // Desktop settings are a modal over /c/...; older layouts use a settings route.
         // A chat span saying "MCP" is not evidence that the settings page is open.
@@ -4601,26 +5507,50 @@ function createPickerObserver(state) {
                 /* fall through to execCommand fallback */
             }
         }
+        const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const area = (0, theme_and_dom_1.element)('textarea', 'agy-clipboard-proxy');
+        area.value = text;
+        area.setAttribute('readonly', 'true');
+        area.setAttribute('aria-hidden', 'true');
+        area.tabIndex = -1;
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.append(area);
+        let copied = false;
         try {
-            const area = (0, theme_and_dom_1.element)('textarea');
-            area.value = text;
-            area.setAttribute('readonly', 'true');
-            area.style.position = 'fixed';
-            area.style.opacity = '0';
-            document.body.append(area);
             area.select();
-            const copied = typeof document.execCommand === 'function' ? Boolean(document.execCommand('copy')) : false;
-            area.remove();
-            return copied;
+            copied = typeof document.execCommand === 'function' ? Boolean(document.execCommand('copy')) : false;
         }
         catch {
-            return false;
+            copied = false;
         }
+        finally {
+            area.remove();
+            if (previousFocus?.isConnected) {
+                previousFocus.focus({ preventScroll: true });
+            }
+        }
+        return copied;
+    }
+    function shortCommit(sha) {
+        return (sha || '').trim().slice(0, 7).toLowerCase();
+    }
+    function isBusyUpdatePhase(phase = updateState.phase) {
+        return phase === 'applying' || phase === 'staged' || phase === 'restarting';
+    }
+    function isApplyActionLocked(phase = updateState.phase) {
+        return isBusyUpdatePhase(phase) || phase === 'built';
+    }
+    function clearCachedUpdateCheckPrefs() {
+        const prefs = (0, theme_and_dom_1.readUiPrefs)();
+        delete prefs.lastUpdateResult;
+        delete prefs.lastUpdateCheckAt;
+        (0, theme_and_dom_1.writeUiPrefs)(prefs);
     }
     function formatUpdateDiffChip(result) {
         const ver = result.currentVersion ? `v${result.currentVersion}` : '';
-        const current = result.currentCommit || '';
-        const latest = result.latestCommit || current;
+        const current = shortCommit(result.currentCommit) || result.currentCommit || '';
+        const latest = shortCommit(result.latestCommit) || result.latestCommit || current;
         if (result.upToDate) {
             return [ver, latest].filter(Boolean).join(' · ') || 'current';
         }
@@ -4630,44 +5560,133 @@ function createPickerObserver(state) {
     function isCommitSkipped(result) {
         if (result.upToDate)
             return false;
-        const skipped = (0, theme_and_dom_1.readUiPrefs)().skippedCommit?.toLowerCase();
-        const latest = typeof result.latestCommit === 'string' ? result.latestCommit.toLowerCase() : '';
+        const skipped = shortCommit((0, theme_and_dom_1.readUiPrefs)().skippedCommit);
+        const latest = shortCommit(result.latestCommit);
         return Boolean(skipped && latest && latest.startsWith(skipped));
     }
     function dismissUpdateToast(commit) {
-        if (commit)
-            dismissedUpdateCommit = commit.toLowerCase();
-        document.getElementById('agy-update-toast')?.remove();
+        const normalized = shortCommit(commit);
+        if (normalized)
+            dismissedUpdateCommit = normalized;
+        (0, theme_and_dom_1.hideUiTooltip)();
+        const toast = document.getElementById('agy-update-toast');
+        if (!toast)
+            return;
+        const hadFocus = Boolean(document.activeElement && toast.contains(document.activeElement));
+        toast.remove();
+        if (hadFocus) {
+            const target = (toastPreviousFocus?.isConnected ? toastPreviousFocus : null) ||
+                document.getElementById('agy-check-update') ||
+                document.getElementById('agy-restart-runtime');
+            toastPreviousFocus = null;
+            if (target instanceof HTMLElement && target.isConnected) {
+                target.focus({ preventScroll: true });
+            }
+        }
+        else {
+            toastPreviousFocus = null;
+        }
     }
-    function skipUpdateVersion(result, inlineBanner) {
-        const sha = (result.latestCommit || '').trim().slice(0, 7).toLowerCase();
+    function setButtonLockState(btn, options) {
+        btn.textContent = options.text;
+        btn.disabled = options.locked;
+        if (options.locked)
+            btn.dataset.agyLocked = 'true';
+        else
+            delete btn.dataset.agyLocked;
+        if (options.busy) {
+            btn.dataset.agyBusy = 'true';
+            btn.setAttribute('aria-busy', 'true');
+        }
+        else {
+            delete btn.dataset.agyBusy;
+            btn.removeAttribute('aria-busy');
+        }
+    }
+    function syncRestartButton() {
+        const restartBtn = document.getElementById('agy-restart-runtime');
+        if (!(restartBtn instanceof HTMLButtonElement))
+            return;
+        if (restartPhase !== 'idle') {
+            setButtonLockState(restartBtn, { text: 'Restarting…', locked: true, busy: true });
+        }
+        else {
+            setButtonLockState(restartBtn, { text: 'Restart', locked: false, busy: false });
+        }
+    }
+    function syncUpdateControls() {
+        const checkBtn = document.getElementById('agy-check-update');
+        if (checkBtn instanceof HTMLButtonElement) {
+            if (updateState.phase === 'checking') {
+                setButtonLockState(checkBtn, { text: 'Checking…', locked: true, busy: true });
+            }
+            else if (isBusyUpdatePhase()) {
+                setButtonLockState(checkBtn, { text: 'Check update', locked: true, busy: false });
+            }
+            else {
+                setButtonLockState(checkBtn, { text: 'Check update', locked: false, busy: false });
+            }
+        }
+        const applyButtons = Array.from(document.querySelectorAll('#agy-update-status [data-agy-update-action="apply"], #agy-update-toast [data-agy-update-action="apply"]'));
+        for (const btn of applyButtons) {
+            if (updateState.phase === 'applying') {
+                setButtonLockState(btn, { text: 'Updating…', locked: true, busy: true });
+            }
+            else if (updateState.phase === 'staged' || updateState.phase === 'restarting') {
+                setButtonLockState(btn, { text: 'Restarting…', locked: true, busy: true });
+            }
+            else if (updateState.phase === 'built') {
+                setButtonLockState(btn, { text: 'Built', locked: true, busy: false });
+            }
+            else {
+                setButtonLockState(btn, { text: 'Update now', locked: false, busy: false });
+            }
+        }
+        const skipButtons = Array.from(document.querySelectorAll('#agy-update-status [data-agy-update-action="skip"], #agy-update-toast [data-agy-update-action="skip"]'));
+        const lockSkip = isApplyActionLocked();
+        for (const btn of skipButtons) {
+            if (lockSkip) {
+                btn.disabled = true;
+                btn.dataset.agyLocked = 'true';
+            }
+            else {
+                delete btn.dataset.agyLocked;
+                btn.disabled = false;
+            }
+        }
+        syncRestartButton();
+    }
+    function skipUpdateVersion(result) {
+        const sha = shortCommit(result.latestCommit);
         if (!sha)
             return;
+        manualSlotsExpanded = false;
         (0, theme_and_dom_1.writeUiPrefs)({ ...(0, theme_and_dom_1.readUiPrefs)(), skippedCommit: sha });
         dismissUpdateToast(sha);
-        if (inlineBanner?.isConnected)
-            renderUpdateBanner(inlineBanner, result);
+        const liveBanner = document.getElementById('agy-update-status');
+        if (liveBanner?.isConnected)
+            renderUpdateBanner(liveBanner, result);
     }
-    function unskipUpdateVersion(result, inlineBanner) {
+    function unskipUpdateVersion(result) {
+        manualSlotsExpanded = false;
         const prefs = (0, theme_and_dom_1.readUiPrefs)();
         delete prefs.skippedCommit;
         (0, theme_and_dom_1.writeUiPrefs)(prefs);
         dismissedUpdateCommit = undefined;
-        if (inlineBanner?.isConnected)
-            renderUpdateBanner(inlineBanner, result);
+        const liveBanner = document.getElementById('agy-update-status');
+        if (liveBanner?.isConnected)
+            renderUpdateBanner(liveBanner, result);
     }
-    function buildManualCommandRow(command, reason, statusTarget) {
+    function buildManualCommandRow(command, reason, getStatusTarget) {
         const safeCommand = (0, theme_and_dom_1.sanitizeUpdateCommand)(command);
-        const wrap = (0, theme_and_dom_1.element)('div');
-        wrap.style.display = 'flex';
-        wrap.style.flexDirection = 'column';
-        wrap.style.gap = '4px';
+        const wrap = (0, theme_and_dom_1.element)('div', 'agy-update-manual');
         if (reason)
             wrap.append((0, theme_and_dom_1.element)('div', 'agy-muted', reason));
         const cmdBar = (0, theme_and_dom_1.element)('div', 'agy-update-cmd');
         cmdBar.append((0, theme_and_dom_1.element)('code', '', safeCommand));
         const baseCopyLabel = 'Copy command';
         const copyBtn = (0, theme_and_dom_1.button)(baseCopyLabel, async () => {
+            const statusTarget = getStatusTarget?.();
             const copied = await copyTextToClipboard(safeCommand);
             if (!copied) {
                 if (statusTarget)
@@ -4677,79 +5696,263 @@ function createPickerObserver(state) {
             copyBtn.textContent = 'Copied';
             if (statusTarget)
                 (0, theme_and_dom_1.setStatus)(statusTarget, 'Update command copied to clipboard.');
-            if (copyFeedbackTimer !== undefined)
-                clearTimeout(copyFeedbackTimer);
-            copyFeedbackTimer = setTimeout(() => {
-                copyFeedbackTimer = undefined;
+            const prevTimer = buttonCopyTimer.get(copyBtn);
+            if (prevTimer !== undefined) {
+                clearTimeout(prevTimer);
+                activeCopyTimers.delete(prevTimer);
+            }
+            const timer = setTimeout(() => {
+                activeCopyTimers.delete(timer);
+                if (buttonCopyTimer.get(copyBtn) === timer)
+                    buttonCopyTimer.delete(copyBtn);
                 if (copyBtn.isConnected)
                     copyBtn.textContent = baseCopyLabel;
             }, 1500);
+            buttonCopyTimer.set(copyBtn, timer);
+            activeCopyTimers.add(timer);
         }, undefined, false, 'xs');
         copyBtn.classList.add('agy-btn-ghost');
         cmdBar.append(copyBtn);
         wrap.append(cmdBar);
         return wrap;
     }
-    async function runApplyUpdateAction(triggerBtn, result, inlineBanner, onManualFallback) {
-        const mainStatus = document.getElementById('agy-main-status') || undefined;
-        const fallbackCmd = result.updateCommand || DEFAULT_UPDATE_CMD;
-        if (result.canAutoUpdate === false) {
-            if (onManualFallback) {
-                onManualFallback(fallbackCmd, result.autoUpdateReason);
+    function syncManualFallbackSlots(mode, command, reason) {
+        const slots = Array.from(document.querySelectorAll('#agy-update-status [data-agy-manual-slot="true"], #agy-update-toast [data-agy-manual-slot="true"]'));
+        const currentlyOpen = slots.some((slot) => !slot.hidden && slot.childElementCount > 0);
+        const nextVisible = mode === 'toggle' ? !currentlyOpen : mode === 'show';
+        manualSlotsExpanded = nextVisible;
+        for (const slot of slots) {
+            if (!nextVisible) {
+                slot.hidden = true;
+                continue;
             }
-            else if (mainStatus) {
-                (0, theme_and_dom_1.setStatus)(mainStatus, result.autoUpdateReason || `Run: ${fallbackCmd}`);
+            const toastHost = slot.closest('#agy-update-toast');
+            const getStatusTarget = () => document.getElementById('agy-main-status') ||
+                toastHost?.querySelector('.agy-toast-status') ||
+                undefined;
+            slot.replaceChildren(buildManualCommandRow(command || theme_and_dom_1.DEFAULT_UPDATE_CMD, reason, getStatusTarget));
+            slot.hidden = false;
+        }
+    }
+    function updateToastTerminalState(mode, result, message, manualCommand) {
+        const toast = document.getElementById('agy-update-toast');
+        if (!toast)
+            return;
+        const shaEl = toast.querySelector('.agy-update-sha');
+        if (shaEl)
+            shaEl.textContent = formatUpdateDiffChip(result);
+        const msgEl = toast.querySelector('.agy-toast-msg');
+        if (msgEl)
+            msgEl.textContent = message;
+        const body = toast.querySelector('.agy-toast-body');
+        const manualSlot = toast.querySelector('[data-agy-manual-slot="true"]');
+        const toastStatus = toast.querySelector('.agy-toast-status');
+        const foot = toast.querySelector('.agy-toast-foot');
+        if (toastStatus)
+            (0, theme_and_dom_1.setStatus)(toastStatus, '');
+        body?.querySelector('[data-agy-restart-note="true"]')?.remove();
+        const getToastStatus = () => document.getElementById('agy-main-status') ||
+            toast.querySelector('.agy-toast-status') ||
+            undefined;
+        if (mode === 'standalone-restart' && body) {
+            const note = (0, theme_and_dom_1.element)('div', 'agy-muted', 'Reload this page after the proxy restarts, or run `custgrav proxy start --open` if the session expires.');
+            note.dataset.agyRestartNote = 'true';
+            if (manualSlot)
+                manualSlot.before(note);
+            else
+                body.append(note);
+        }
+        if (manualSlot) {
+            if (mode === 'built') {
+                manualSlot.replaceChildren(buildManualCommandRow(manualCommand || result.updateCommand || theme_and_dom_1.DEFAULT_UPDATE_CMD, undefined, getToastStatus));
+                manualSlot.hidden = false;
+            }
+            else {
+                manualSlot.replaceChildren();
+                manualSlot.hidden = true;
+            }
+        }
+        if (!foot)
+            return;
+        const dismissCommit = updateState.appliedCommit || result.latestCommit;
+        if (mode === 'up-to-date') {
+            const closeBtn = (0, theme_and_dom_1.button)('Close', () => dismissUpdateToast(dismissCommit), undefined, false, 'xs', { bypassBusyGuard: true });
+            foot.replaceChildren((0, theme_and_dom_1.element)('span'), closeBtn);
+            return;
+        }
+        const leftSlot = mode === 'built'
+            ? (() => {
+                const closeLink = (0, theme_and_dom_1.button)('Close', () => dismissUpdateToast(dismissCommit), undefined, false, 'xs', { bypassBusyGuard: true });
+                closeLink.classList.add('agy-btn-link');
+                return closeLink;
+            })()
+            : (0, theme_and_dom_1.element)('span');
+        const statusBtn = (0, theme_and_dom_1.button)(mode === 'built' ? 'Built' : 'Restarting…', () => { }, undefined, false, 'xs', { keepDisabled: () => isApplyActionLocked() });
+        statusBtn.classList.add('agy-btn-contrast');
+        statusBtn.dataset.agyUpdateAction = 'apply';
+        foot.replaceChildren(leftSlot, statusBtn);
+        syncUpdateControls();
+    }
+    async function runApplyUpdateAction(result) {
+        if (isBusyUpdatePhase())
+            return;
+        if (updateState.inFlightApply)
+            return updateState.inFlightApply;
+        const fallbackCmd = result.updateCommand || theme_and_dom_1.DEFAULT_UPDATE_CMD;
+        if (result.canAutoUpdate === false) {
+            updateState.manualCommand = fallbackCmd;
+            updateState.manualReason = result.autoUpdateReason;
+            syncManualFallbackSlots('toggle', fallbackCmd, result.autoUpdateReason);
+            const mainStatus = document.getElementById('agy-main-status');
+            if (mainStatus && !manualSlotsExpanded && result.autoUpdateReason) {
+                (0, theme_and_dom_1.setStatus)(mainStatus, result.autoUpdateReason);
             }
             return;
         }
-        const origLabel = triggerBtn.textContent || 'Update now';
-        triggerBtn.textContent = 'Updating…';
-        try {
-            const outcome = (await types_1.storageAPI.applyUpstreamUpdate());
-            if (!outcome?.success) {
-                const msg = outcome?.error || 'Could not apply update automatically.';
-                const cmd = outcome?.updateCommand || fallbackCmd;
-                if (onManualFallback)
-                    onManualFallback(cmd, msg);
-                if (mainStatus)
-                    (0, theme_and_dom_1.setStatus)(mainStatus, msg, true);
-                return;
+        updateState.phase = 'applying';
+        updateState.checkSeq++;
+        updateState.result = result;
+        updateState.statusMessage = undefined;
+        updateState.manualCommand = undefined;
+        updateState.manualReason = undefined;
+        manualSlotsExpanded = false;
+        syncManualFallbackSlots('hide');
+        syncUpdateControls();
+        const task = (async () => {
+            try {
+                const outcome = await types_1.storageAPI.applyUpstreamUpdate();
+                if (!outcome?.success) {
+                    const msg = outcome?.error || 'Could not apply update automatically.';
+                    const cmd = outcome?.updateCommand || fallbackCmd;
+                    updateState.phase = 'error';
+                    updateState.statusMessage = msg;
+                    updateState.manualCommand = cmd;
+                    updateState.manualReason = msg;
+                    syncUpdateControls();
+                    syncManualFallbackSlots('show', cmd, msg);
+                    const statusTarget = document.getElementById('agy-main-status') ||
+                        document.querySelector('#agy-update-toast .agy-toast-status');
+                    if (statusTarget)
+                        (0, theme_and_dom_1.setStatus)(statusTarget, msg, true);
+                    return;
+                }
+                const toSha = shortCommit(outcome.toCommit || result.latestCommit);
+                const latestSha = shortCommit(result.latestCommit);
+                dismissedUpdateCommit = toSha || latestSha || undefined;
+                updateState.appliedCommit = toSha || latestSha || undefined;
+                (0, theme_and_dom_1.hideUiTooltip)();
+                const mainStatus = document.getElementById('agy-main-status');
+                const liveBanner = document.getElementById('agy-update-status');
+                const mainStatusConnected = Boolean(mainStatus?.isConnected);
+                if (outcome.mode === 'up-to-date') {
+                    const currentResult = {
+                        ...result,
+                        upToDate: true,
+                        currentCommit: outcome.toCommit || result.latestCommit,
+                        latestCommit: outcome.toCommit || result.latestCommit,
+                    };
+                    const msg = outcome.message || 'CustGrav is already up to date.';
+                    updateState.phase = 'up-to-date';
+                    updateState.result = currentResult;
+                    updateState.statusMessage = msg;
+                    (0, theme_and_dom_1.writeUiPrefs)({ ...(0, theme_and_dom_1.readUiPrefs)(), lastUpdateCheckAt: Date.now(), lastUpdateResult: currentResult });
+                    if (liveBanner?.isConnected)
+                        renderUpdateBanner(liveBanner, currentResult);
+                    if (mainStatusConnected && mainStatus) {
+                        dismissUpdateToast(dismissedUpdateCommit);
+                        (0, theme_and_dom_1.setStatus)(mainStatus, msg);
+                    }
+                    else {
+                        updateToastTerminalState('up-to-date', currentResult, msg);
+                    }
+                    return;
+                }
+                clearCachedUpdateCheckPrefs();
+                if (outcome.mode === 'desktop-staged') {
+                    const msg = outcome.message || 'Update built and staged. Closing Antigravity to patch and relaunch…';
+                    updateState.phase = 'staged';
+                    updateState.statusMessage = msg;
+                    if (liveBanner?.isConnected)
+                        renderUpdateBanner(liveBanner, result);
+                    if (mainStatusConnected && mainStatus) {
+                        dismissUpdateToast(dismissedUpdateCommit);
+                        (0, theme_and_dom_1.setStatus)(mainStatus, msg);
+                    }
+                    else {
+                        updateToastTerminalState('desktop-staged', result, msg);
+                    }
+                    return;
+                }
+                if (outcome.mode === 'standalone-restart') {
+                    const msg = outcome.message || 'Update built. Restarting standalone proxy…';
+                    updateState.phase = 'restarting';
+                    updateState.statusMessage = msg;
+                    if (liveBanner?.isConnected)
+                        renderUpdateBanner(liveBanner, result);
+                    if (mainStatusConnected && mainStatus) {
+                        dismissUpdateToast(dismissedUpdateCommit);
+                        (0, theme_and_dom_1.setStatus)(mainStatus, msg);
+                    }
+                    else {
+                        updateToastTerminalState('standalone-restart', result, msg);
+                    }
+                    return;
+                }
+                const cmd = outcome.updateCommand || fallbackCmd;
+                const msg = outcome.message || 'Update built. Restart CustGrav manually to apply changes.';
+                updateState.phase = 'built';
+                updateState.statusMessage = msg;
+                updateState.manualCommand = cmd;
+                if (liveBanner?.isConnected)
+                    renderUpdateBanner(liveBanner, result);
+                if (mainStatusConnected && mainStatus) {
+                    dismissUpdateToast(dismissedUpdateCommit);
+                    (0, theme_and_dom_1.setStatus)(mainStatus, msg);
+                }
+                else {
+                    updateToastTerminalState('built', result, msg, cmd);
+                }
             }
-            dismissUpdateToast();
-            if (outcome.mode === 'up-to-date') {
-                const currentResult = {
-                    ...result,
-                    upToDate: true,
-                    currentCommit: outcome.toCommit || result.latestCommit,
-                    latestCommit: outcome.toCommit || result.latestCommit,
-                };
-                (0, theme_and_dom_1.writeUiPrefs)({ ...(0, theme_and_dom_1.readUiPrefs)(), lastUpdateResult: currentResult });
-                if (inlineBanner?.isConnected)
-                    renderUpdateBanner(inlineBanner, currentResult);
+            catch (error) {
+                const msg = (0, types_1.formatErrorMessage)(error, 'Update failed.');
+                updateState.phase = 'error';
+                updateState.statusMessage = msg;
+                updateState.manualCommand = fallbackCmd;
+                updateState.manualReason = msg;
+                syncUpdateControls();
+                syncManualFallbackSlots('show', fallbackCmd, msg);
+                const statusTarget = document.getElementById('agy-main-status') ||
+                    document.querySelector('#agy-update-toast .agy-toast-status');
+                if (statusTarget)
+                    (0, theme_and_dom_1.setStatus)(statusTarget, msg, true);
             }
-            if (mainStatus)
-                (0, theme_and_dom_1.setStatus)(mainStatus, outcome.message || 'Update applied.');
-        }
-        catch (error) {
-            const msg = error instanceof Error ? error.message : 'Update failed.';
-            if (onManualFallback)
-                onManualFallback(fallbackCmd, msg);
-            if (mainStatus)
-                (0, theme_and_dom_1.setStatus)(mainStatus, msg, true);
-        }
-        finally {
-            if (triggerBtn.isConnected)
-                triggerBtn.textContent = origLabel;
-        }
+            finally {
+                if (updateState.inFlightApply === task) {
+                    updateState.inFlightApply = undefined;
+                }
+                syncUpdateControls();
+            }
+        })();
+        updateState.inFlightApply = task;
+        return task;
     }
-    function renderUpdateToast(result, inlineBanner) {
+    function renderUpdateToast(result) {
+        if (isBusyUpdatePhase() || updateState.phase === 'built')
+            return;
         if (result.upToDate || isCommitSkipped(result)) {
             dismissUpdateToast();
             return;
         }
-        const latestLower = typeof result.latestCommit === 'string' ? result.latestCommit.toLowerCase() : '';
+        const latestLower = shortCommit(result.latestCommit);
         if (latestLower && dismissedUpdateCommit === latestLower)
             return;
+        const currentFocus = document.activeElement;
+        if (!document.getElementById('agy-update-toast') &&
+            currentFocus instanceof HTMLElement &&
+            currentFocus !== document.body &&
+            !currentFocus.closest('#agy-update-toast')) {
+            toastPreviousFocus = currentFocus;
+        }
         document.getElementById('agy-update-toast')?.remove();
         (0, theme_and_dom_1.installStyles)();
         const toast = (0, theme_and_dom_1.element)('aside');
@@ -4758,17 +5961,25 @@ function createPickerObserver(state) {
         toast.setAttribute('aria-live', 'polite');
         toast.setAttribute('aria-label', 'CustGrav update available');
         toast.dataset.entering = 'true';
+        toast.addEventListener('keydown', (event) => {
+            if (event.key !== 'Escape')
+                return;
+            if (document.querySelector('#agy-modal-overlay, .agy-modal-overlay'))
+                return;
+            event.preventDefault();
+            event.stopPropagation();
+            dismissUpdateToast(updateState.appliedCommit || updateState.result?.latestCommit || result.latestCommit);
+        });
         const head = (0, theme_and_dom_1.element)('div', 'agy-toast-head');
         const title = (0, theme_and_dom_1.element)('div', 'agy-toast-title');
-        const dot = (0, theme_and_dom_1.element)('span', 'agy-update-dot');
+        const dot = (0, theme_and_dom_1.element)('span', 'agy-update-dot agy-toast-dot');
         dot.setAttribute('aria-hidden', 'true');
-        dot.style.background = 'var(--primary,#2f71e3)';
         title.append(dot, (0, theme_and_dom_1.element)('span', '', 'CustGrav update'), (0, theme_and_dom_1.element)('span', 'agy-update-sha', formatUpdateDiffChip(result)));
         const closeBtn = (0, theme_and_dom_1.element)('button', 'agy-toast-close');
         closeBtn.type = 'button';
         closeBtn.textContent = '×';
         closeBtn.setAttribute('aria-label', 'Dismiss update notice');
-        closeBtn.addEventListener('click', () => dismissUpdateToast(result.latestCommit));
+        closeBtn.addEventListener('click', () => dismissUpdateToast(updateState.appliedCommit || updateState.result?.latestCommit || result.latestCommit));
         head.append(title, closeBtn);
         const body = (0, theme_and_dom_1.element)('div', 'agy-toast-body');
         const msg = (0, theme_and_dom_1.element)('p', 'agy-toast-msg', result.latestMessage || 'New commit available on main');
@@ -4778,39 +5989,56 @@ function createPickerObserver(state) {
                 ? `+${result.aheadBy} commit${result.aheadBy === 1 ? '' : 's'}`
                 : '',
             dateLabel,
-            `${result.repo || 'Thanhh2615/CustGrav'}@${result.branch || 'main'}`,
+            `${result.repo || theme_and_dom_1.DEFAULT_UPSTREAM_REPO}@${result.branch || 'main'}`,
         ].filter(Boolean);
         body.append(msg);
         if (metaItems.length)
             body.append((0, theme_and_dom_1.element)('div', 'agy-muted', metaItems.join(' · ')));
         const manualSlot = (0, theme_and_dom_1.element)('div');
+        manualSlot.dataset.agyManualSlot = 'true';
         manualSlot.hidden = true;
-        body.append(manualSlot);
+        const toastStatus = (0, theme_and_dom_1.statusNode)();
+        toastStatus.classList.add('agy-toast-status');
+        body.append(manualSlot, toastStatus);
         const foot = (0, theme_and_dom_1.element)('div', 'agy-toast-foot');
-        const skipBtn = (0, theme_and_dom_1.button)('Skip version', () => skipUpdateVersion(result, inlineBanner), undefined, false, 'xs');
-        skipBtn.classList.add('agy-btn-link');
-        const rightGroup = (0, theme_and_dom_1.element)('div', 'agy-update-foot-group');
-        const notesUrl = result.compareUrl || result.commitUrl || result.repoUrl || 'https://github.com/Thanhh2615/CustGrav';
-        const notesBtn = (0, theme_and_dom_1.button)('Release notes', async () => {
-            (0, types_1.requireSuccess)(await types_1.storageAPI.openUpstreamUrl(notesUrl));
-        }, undefined, false, 'xs');
-        const updateNowBtn = (0, theme_and_dom_1.button)('Update now', async () => {
-            await runApplyUpdateAction(updateNowBtn, result, inlineBanner, (cmd, reason) => {
-                manualSlot.replaceChildren(buildManualCommandRow(cmd, reason));
-                manualSlot.hidden = false;
+        let skipBtn;
+        if (latestLower) {
+            skipBtn = (0, theme_and_dom_1.button)('Skip version', () => skipUpdateVersion(result), undefined, false, 'xs', {
+                keepDisabled: () => isApplyActionLocked(),
             });
-        }, undefined, false, 'xs');
+            skipBtn.classList.add('agy-btn-link');
+            skipBtn.dataset.agyUpdateAction = 'skip';
+        }
+        const rightGroup = (0, theme_and_dom_1.element)('div', 'agy-update-foot-group');
+        const notesUrl = result.compareUrl || result.commitUrl || result.repoUrl || DEFAULT_UPSTREAM_REPO_URL;
+        const notesBtn = (0, theme_and_dom_1.button)('Release notes', async () => {
+            try {
+                (0, types_1.requireSuccess)(await types_1.storageAPI.openUpstreamUrl(notesUrl));
+            }
+            catch (error) {
+                const statusTarget = document.getElementById('agy-main-status') ||
+                    toast.querySelector('.agy-toast-status') ||
+                    toastStatus;
+                (0, theme_and_dom_1.setStatus)(statusTarget, (0, types_1.formatErrorMessage)(error, 'Could not open release notes.'), true);
+            }
+        }, toastStatus, false, 'xs');
+        const updateNowBtn = (0, theme_and_dom_1.button)('Update now', () => runApplyUpdateAction(result), toastStatus, false, 'xs', { keepDisabled: () => isApplyActionLocked() });
         updateNowBtn.classList.add('agy-btn-contrast');
+        updateNowBtn.dataset.agyUpdateAction = 'apply';
         if (result.canAutoUpdate === false && result.autoUpdateReason) {
-            (0, theme_and_dom_1.attachTooltip)(updateNowBtn, `${result.autoUpdateReason} Click to copy manual command`);
+            (0, theme_and_dom_1.attachTooltip)(updateNowBtn, `${result.autoUpdateReason} Click for the manual command`);
         }
         else {
             (0, theme_and_dom_1.attachTooltip)(updateNowBtn, 'Pull fast-forward, rebuild, and apply the latest CustGrav commit');
         }
         rightGroup.append(notesBtn, updateNowBtn);
-        foot.append(skipBtn, rightGroup);
+        foot.append(skipBtn || (0, theme_and_dom_1.element)('span'), rightGroup);
         toast.append(head, body, foot);
         document.body.append(toast);
+        if (manualSlotsExpanded && updateState.manualCommand) {
+            syncManualFallbackSlots('show', updateState.manualCommand, updateState.manualReason);
+        }
+        syncUpdateControls();
         if (typeof window.requestAnimationFrame === 'function') {
             window.requestAnimationFrame(() => {
                 if (toast.isConnected)
@@ -4839,19 +6067,32 @@ function createPickerObserver(state) {
             }
         }
         banner.replaceChildren();
-        const skipped = isCommitSkipped(result);
-        banner.dataset.state = result.upToDate ? 'current' : skipped ? 'skipped' : 'available';
+        const terminalPhase = updateState.phase === 'staged' || updateState.phase === 'restarting' || updateState.phase === 'built'
+            ? updateState.phase
+            : null;
+        const skipped = !terminalPhase && isCommitSkipped(result);
+        banner.dataset.state = terminalPhase || (result.upToDate ? 'current' : skipped ? 'skipped' : 'available');
         const body = (0, theme_and_dom_1.element)('div', 'agy-update-body');
         const head = (0, theme_and_dom_1.element)('div', 'agy-update-head');
         const summary = (0, theme_and_dom_1.element)('div', 'agy-update-summary');
         const dot = (0, theme_and_dom_1.element)('span', 'agy-update-dot');
         dot.setAttribute('aria-hidden', 'true');
-        const statusLabel = result.upToDate ? 'Up to date' : skipped ? 'Update skipped' : 'Update available';
+        const statusLabel = terminalPhase === 'staged'
+            ? 'Update staged'
+            : terminalPhase === 'restarting'
+                ? 'Restarting…'
+                : terminalPhase === 'built'
+                    ? 'Update built'
+                    : result.upToDate
+                        ? 'Up to date'
+                        : skipped
+                            ? 'Update skipped'
+                            : 'Update available';
         summary.append(dot, (0, theme_and_dom_1.element)('span', 'agy-update-label', statusLabel), (0, theme_and_dom_1.element)('span', 'agy-update-sha', formatUpdateDiffChip(result)));
-        const repoRef = `${result.repo || 'Thanhh2615/CustGrav'}@${result.branch || 'main'}`;
+        const repoRef = `${result.repo || theme_and_dom_1.DEFAULT_UPSTREAM_REPO}@${result.branch || 'main'}`;
         const dateLabel = formatUpdateDate(result.latestDate);
         const rightMeta = [
-            !result.upToDate && typeof result.aheadBy === 'number' && result.aheadBy > 0
+            !terminalPhase && !result.upToDate && typeof result.aheadBy === 'number' && result.aheadBy > 0
                 ? `+${result.aheadBy} commit${result.aheadBy === 1 ? '' : 's'}`
                 : '',
             dateLabel,
@@ -4861,10 +6102,42 @@ function createPickerObserver(state) {
             .join(' · ');
         head.append(summary, (0, theme_and_dom_1.element)('span', 'agy-muted', rightMeta));
         body.append(head);
+        if (terminalPhase) {
+            const terminalMsg = updateState.statusMessage ||
+                (terminalPhase === 'staged'
+                    ? 'Update built and staged. Closing Antigravity to patch and relaunch…'
+                    : terminalPhase === 'restarting'
+                        ? 'Update built. Restarting standalone proxy…'
+                        : 'Update built. Restart CustGrav manually to finish.');
+            body.append((0, theme_and_dom_1.element)('p', 'agy-update-msg', terminalMsg));
+            if (terminalPhase === 'restarting') {
+                body.append((0, theme_and_dom_1.element)('div', 'agy-muted', 'Reload this page after the proxy restarts, or run `custgrav proxy start --open` if the session expires.'));
+            }
+            if (terminalPhase === 'built') {
+                const manualSlot = (0, theme_and_dom_1.element)('div');
+                manualSlot.dataset.agyManualSlot = 'true';
+                manualSlot.append(buildManualCommandRow(updateState.manualCommand || result.updateCommand || theme_and_dom_1.DEFAULT_UPDATE_CMD, undefined, () => document.getElementById('agy-main-status') || undefined));
+                body.append(manualSlot);
+            }
+            const foot = (0, theme_and_dom_1.element)('div', 'agy-update-foot');
+            const leftHint = terminalPhase === 'staged'
+                ? 'Antigravity will relaunch automatically.'
+                : terminalPhase === 'restarting'
+                    ? 'Proxy restart in progress.'
+                    : 'Restart required to load the new build.';
+            const stateBtn = (0, theme_and_dom_1.button)(terminalPhase === 'built' ? 'Built' : 'Restarting…', () => { }, undefined, false, 'xs', { keepDisabled: () => isApplyActionLocked() });
+            stateBtn.classList.add('agy-btn-contrast');
+            stateBtn.dataset.agyUpdateAction = 'apply';
+            foot.append((0, theme_and_dom_1.element)('span', 'agy-muted', leftHint), stateBtn);
+            banner.append(body, foot);
+            syncUpdateControls();
+            return;
+        }
         const hasInlineNotes = Boolean(result.latestNotes || (Array.isArray(result.commits) && result.commits.length > 0));
         const notesDrawer = (0, theme_and_dom_1.element)('div', 'agy-update-notes');
         notesDrawer.hidden = true;
         const manualSlot = (0, theme_and_dom_1.element)('div');
+        manualSlot.dataset.agyManualSlot = 'true';
         manualSlot.hidden = true;
         if (!result.upToDate) {
             if (result.latestMessage) {
@@ -4887,22 +6160,26 @@ function createPickerObserver(state) {
             }
             body.append(manualSlot);
         }
-        const mainStatus = document.getElementById('agy-main-status') || undefined;
+        const getMainStatus = () => document.getElementById('agy-main-status') || undefined;
         const foot = (0, theme_and_dom_1.element)('div', 'agy-update-foot');
         const leftGroup = (0, theme_and_dom_1.element)('div', 'agy-update-foot-group');
         const rightGroup = (0, theme_and_dom_1.element)('div', 'agy-update-foot-group');
         const compareUrl = result.compareUrl;
-        const repoLink = result.repoUrl || 'https://github.com/Thanhh2615/CustGrav';
+        const repoLink = result.repoUrl || DEFAULT_UPSTREAM_REPO_URL;
         if (result.upToDate) {
             leftGroup.append((0, theme_and_dom_1.element)('span', 'agy-muted', result.latestMessage || `Synced with ${repoRef}`));
             rightGroup.append((0, theme_and_dom_1.button)('Open repo', async () => {
                 (0, types_1.requireSuccess)(await types_1.storageAPI.openUpstreamUrl(repoLink));
-            }, mainStatus, false, 'xs'));
+            }, getMainStatus(), false, 'xs'));
         }
         else {
-            const skipBtn = (0, theme_and_dom_1.button)(skipped ? 'Unskip' : 'Skip version', () => (skipped ? unskipUpdateVersion(result, banner) : skipUpdateVersion(result, banner)), undefined, false, 'xs');
-            skipBtn.classList.add('agy-btn-link');
-            leftGroup.append(skipBtn);
+            const hasSkipTarget = Boolean(shortCommit(result.latestCommit));
+            if (hasSkipTarget) {
+                const skipBtn = (0, theme_and_dom_1.button)(skipped ? 'Unskip' : 'Skip version', () => (skipped ? unskipUpdateVersion(result) : skipUpdateVersion(result)), undefined, false, 'xs', { keepDisabled: () => isApplyActionLocked() });
+                skipBtn.classList.add('agy-btn-link');
+                skipBtn.dataset.agyUpdateAction = 'skip';
+                leftGroup.append(skipBtn);
+            }
             if (hasInlineNotes) {
                 const notesToggle = (0, theme_and_dom_1.button)('Release notes', () => {
                     notesDrawer.hidden = !notesDrawer.hidden;
@@ -4915,26 +6192,18 @@ function createPickerObserver(state) {
             else if (result.commitUrl) {
                 const notesLink = (0, theme_and_dom_1.button)('Release notes', async () => {
                     (0, types_1.requireSuccess)(await types_1.storageAPI.openUpstreamUrl(result.commitUrl || repoLink));
-                }, mainStatus, false, 'xs');
+                }, getMainStatus(), false, 'xs');
                 notesLink.classList.add('agy-btn-link');
                 leftGroup.append(notesLink);
             }
             if (compareUrl) {
                 rightGroup.append((0, theme_and_dom_1.button)('View changes', async () => {
                     (0, types_1.requireSuccess)(await types_1.storageAPI.openUpstreamUrl(compareUrl));
-                }, mainStatus, false, 'xs'));
+                }, getMainStatus(), false, 'xs'));
             }
-            const updateBtn = (0, theme_and_dom_1.button)('Update now', async () => {
-                await runApplyUpdateAction(updateBtn, result, banner, (cmd, reason) => {
-                    if (!manualSlot.hidden && manualSlot.childElementCount > 0 && result.canAutoUpdate === false) {
-                        manualSlot.hidden = true;
-                        return;
-                    }
-                    manualSlot.replaceChildren(buildManualCommandRow(cmd, reason, mainStatus));
-                    manualSlot.hidden = false;
-                });
-            }, mainStatus, false, 'xs');
+            const updateBtn = (0, theme_and_dom_1.button)('Update now', () => runApplyUpdateAction(result), getMainStatus(), false, 'xs', { keepDisabled: () => isApplyActionLocked() });
             updateBtn.classList.add('agy-btn-contrast');
+            updateBtn.dataset.agyUpdateAction = 'apply';
             if (result.canAutoUpdate === false && result.autoUpdateReason) {
                 (0, theme_and_dom_1.attachTooltip)(updateBtn, `${result.autoUpdateReason} Click for the manual command`);
             }
@@ -4945,6 +6214,11 @@ function createPickerObserver(state) {
         }
         foot.append(leftGroup, rightGroup);
         banner.append(body, foot);
+        if (!result.upToDate && manualSlotsExpanded && updateState.manualCommand) {
+            manualSlot.replaceChildren(buildManualCommandRow(updateState.manualCommand, updateState.manualReason, getMainStatus));
+            manualSlot.hidden = false;
+        }
+        syncUpdateControls();
     }
     function renderUpdateError(banner, message) {
         banner.replaceChildren();
@@ -4957,42 +6231,222 @@ function createPickerObserver(state) {
         body.append(summary);
         banner.append(body);
     }
+    async function checkUpstreamUpdate(manual) {
+        if (isBusyUpdatePhase())
+            return;
+        if (manual)
+            activeCheckManual = true;
+        if (updateState.inFlightCheck) {
+            if (manual) {
+                if (!isBusyUpdatePhase())
+                    updateState.phase = 'checking';
+                syncUpdateControls();
+            }
+            return updateState.inFlightCheck;
+        }
+        activeCheckManual = manual;
+        const seq = ++updateState.checkSeq;
+        if (manual) {
+            updateState.phase = 'checking';
+            syncUpdateControls();
+        }
+        const task = (async () => {
+            try {
+                const result = await types_1.storageAPI.checkUpstreamUpdate();
+                if (seq !== updateState.checkSeq || isBusyUpdatePhase())
+                    return;
+                if (!result?.success) {
+                    if (activeCheckManual) {
+                        const msg = result?.error || 'Could not check upstream updates.';
+                        updateState.phase = 'error';
+                        updateState.statusMessage = msg;
+                        const liveBanner = document.getElementById('agy-update-status');
+                        if (liveBanner?.isConnected)
+                            renderUpdateError(liveBanner, msg);
+                    }
+                    return;
+                }
+                updateState.result = result;
+                updateState.statusMessage = undefined;
+                updateState.manualCommand = undefined;
+                updateState.manualReason = undefined;
+                manualSlotsExpanded = false;
+                updateState.phase = result.upToDate ? 'up-to-date' : 'idle';
+                (0, theme_and_dom_1.writeUiPrefs)({ ...(0, theme_and_dom_1.readUiPrefs)(), lastUpdateCheckAt: Date.now(), lastUpdateResult: result });
+                const liveBanner = document.getElementById('agy-update-status');
+                if (liveBanner?.isConnected)
+                    renderUpdateBanner(liveBanner, result);
+                if (!result.upToDate && !isCommitSkipped(result)) {
+                    if (activeCheckManual)
+                        dismissedUpdateCommit = undefined;
+                    renderUpdateToast(result);
+                }
+                else {
+                    dismissUpdateToast();
+                }
+            }
+            catch (error) {
+                if (seq !== updateState.checkSeq || isBusyUpdatePhase())
+                    return;
+                if (activeCheckManual) {
+                    const msg = (0, types_1.formatErrorMessage)(error, 'Could not check upstream updates.');
+                    updateState.phase = 'error';
+                    updateState.statusMessage = msg;
+                    const liveBanner = document.getElementById('agy-update-status');
+                    if (liveBanner?.isConnected)
+                        renderUpdateError(liveBanner, msg);
+                }
+            }
+            finally {
+                if (updateState.inFlightCheck === task) {
+                    updateState.inFlightCheck = undefined;
+                    activeCheckManual = false;
+                }
+                if (updateState.phase === 'checking' && seq === updateState.checkSeq) {
+                    updateState.phase = updateState.result ? (updateState.result.upToDate ? 'up-to-date' : 'idle') : 'idle';
+                }
+                syncUpdateControls();
+            }
+        })();
+        updateState.inFlightCheck = task;
+        return task;
+    }
     function scheduleAutoUpdateCheck(updateBanner) {
         if (autoUpdateTimer !== undefined) {
             clearTimeout(autoUpdateTimer);
             autoUpdateTimer = undefined;
         }
+        if (isApplyActionLocked())
+            return;
         const prefs = (0, theme_and_dom_1.readUiPrefs)();
         if (prefs.autoCheckUpdates !== true)
             return;
         const now = Date.now();
         if (prefs.lastUpdateResult && prefs.lastUpdateCheckAt && now - prefs.lastUpdateCheckAt < AUTO_UPDATE_TTL_MS) {
+            if (updateState.phase === 'idle' || updateState.phase === 'up-to-date') {
+                updateState.result = prefs.lastUpdateResult;
+            }
             if (updateBanner.isConnected)
                 renderUpdateBanner(updateBanner, prefs.lastUpdateResult);
             if (!prefs.lastUpdateResult.upToDate && !isCommitSkipped(prefs.lastUpdateResult)) {
-                renderUpdateToast(prefs.lastUpdateResult, updateBanner);
+                renderUpdateToast(prefs.lastUpdateResult);
             }
             return;
         }
-        autoUpdateTimer = setTimeout(async () => {
+        autoUpdateTimer = setTimeout(() => {
             autoUpdateTimer = undefined;
-            if (!updateBanner.isConnected || (0, theme_and_dom_1.readUiPrefs)().autoCheckUpdates !== true)
+            if (!document.getElementById('agy-update-status')?.isConnected || (0, theme_and_dom_1.readUiPrefs)().autoCheckUpdates !== true) {
                 return;
-            try {
-                const result = await types_1.storageAPI.checkUpstreamUpdate();
-                if (!result?.success)
-                    return;
-                (0, theme_and_dom_1.writeUiPrefs)({ ...(0, theme_and_dom_1.readUiPrefs)(), lastUpdateCheckAt: Date.now(), lastUpdateResult: result });
-                if (updateBanner.isConnected)
-                    renderUpdateBanner(updateBanner, result);
-                if (!result.upToDate && !isCommitSkipped(result)) {
-                    renderUpdateToast(result, updateBanner);
-                }
             }
-            catch {
-                /* ignore background auto-check failures */
-            }
+            void checkUpstreamUpdate(false);
         }, AUTO_UPDATE_DELAY_MS);
+    }
+    function renderApplyNotice() {
+        const notice = document.getElementById('agy-apply-notice');
+        if (!notice)
+            return;
+        const pending = state.pendingApplyNotice;
+        if (!pending) {
+            notice.hidden = true;
+            delete notice.dataset.scope;
+            notice.replaceChildren();
+            return;
+        }
+        const section = document.getElementById('agy-custom-models-section');
+        const mount = section?.parentElement || findSettingsMount();
+        const isStandalone = Boolean(document.getElementById('connection-status')) || !mount || !(0, theme_and_dom_1.findRefreshButton)(mount);
+        notice.dataset.scope = pending.scope;
+        notice.hidden = false;
+        const copy = (0, theme_and_dom_1.element)('div', 'agy-apply-notice-copy');
+        const dot = (0, theme_and_dom_1.element)('span', 'agy-apply-notice-dot');
+        dot.setAttribute('aria-hidden', 'true');
+        const title = (0, theme_and_dom_1.element)('span', 'agy-apply-notice-title', APPLY_NOTICE_TITLE[pending.scope]);
+        let guidance;
+        if (pending.scope === 'restart-required') {
+            guidance = isStandalone
+                ? 'Reload the local proxy so catalog, role, and compaction changes take effect.'
+                : 'Restart Antigravity or start a new session for role or compaction changes to take effect.';
+        }
+        else if (pending.scope === 'new-session') {
+            guidance = isStandalone
+                ? 'Reload the local proxy or open a new session for updated models to appear.'
+                : 'Start a new session or restart Antigravity for updated model metadata to appear.';
+        }
+        else {
+            guidance = 'Proxy settings apply on the next request.';
+        }
+        const detailText = pending.reason ? `${pending.reason} ${guidance}` : guidance;
+        copy.append(dot, title, (0, theme_and_dom_1.element)('span', 'agy-muted', detailText));
+        const actions = (0, theme_and_dom_1.element)('div', 'agy-apply-notice-actions');
+        const dismissBtn = (0, theme_and_dom_1.button)('Dismiss', () => {
+            state.pendingApplyNotice = undefined;
+            renderApplyNotice();
+        }, undefined, false, 'xs', { bypassBusyGuard: true });
+        dismissBtn.classList.add('agy-btn-link');
+        const restartActionBtn = (0, theme_and_dom_1.button)('Restart…', () => requestRestart(), undefined, false, 'xs');
+        actions.append(dismissBtn, restartActionBtn);
+        notice.replaceChildren(copy, actions);
+    }
+    function notifyConfigChange(scope, reason) {
+        const current = state.pendingApplyNotice;
+        if (current && APPLY_SCOPE_RANK[current.scope] > APPLY_SCOPE_RANK[scope]) {
+            return;
+        }
+        state.pendingApplyNotice = { scope, reason: reason.trim() };
+        renderApplyNotice();
+    }
+    function requestRestart() {
+        const mainStatus = document.getElementById('agy-main-status');
+        if (updateState.phase === 'applying') {
+            if (mainStatus) {
+                (0, theme_and_dom_1.setStatus)(mainStatus, 'An update is currently running. Wait for it to finish before restarting.', true);
+            }
+            return;
+        }
+        if (restartPhase !== 'idle')
+            return;
+        const isStandalone = Boolean(document.getElementById('connection-status'));
+        (0, theme_and_dom_1.openConfirmModal)(state, {
+            title: 'Confirm restart',
+            message: 'Restart now to apply runtime, catalog, and role changes?',
+            detail: isStandalone
+                ? 'The local proxy will reload your custom model catalog and reset circuit breakers.'
+                : 'Antigravity will close and relaunch immediately. Any active chat streams or background tasks will be interrupted.',
+            confirmLabel: 'Restart now',
+            cancelLabel: 'Cancel',
+            tone: 'danger',
+            onConfirm: async (modalStatus, close) => {
+                if (updateState.phase === 'applying') {
+                    (0, theme_and_dom_1.setStatus)(modalStatus, 'An update is currently running. Wait for it to finish before restarting.', true);
+                    return;
+                }
+                restartPhase = 'restarting';
+                syncRestartButton();
+                try {
+                    const result = (0, types_1.requireSuccess)(await types_1.storageAPI.restartRuntime());
+                    state.pendingApplyNotice = undefined;
+                    renderApplyNotice();
+                    close();
+                    const liveStatus = document.getElementById('agy-main-status');
+                    if (liveStatus)
+                        (0, theme_and_dom_1.setStatus)(liveStatus, result.message || 'Runtime reloaded.');
+                    if (result.mode === 'app-relaunch') {
+                        restartPhase = 'relaunching';
+                        syncRestartButton();
+                    }
+                    else {
+                        restartPhase = 'idle';
+                        syncRestartButton();
+                        await state.onModelsChanged();
+                    }
+                }
+                catch (error) {
+                    restartPhase = 'idle';
+                    syncRestartButton();
+                    (0, theme_and_dom_1.setStatus)(modalStatus, (0, types_1.formatErrorMessage)(error, 'Could not restart runtime.'), true);
+                }
+            },
+        });
     }
     function injectCustomModelsSection() {
         const mount = findSettingsMount();
@@ -5008,29 +6462,22 @@ function createPickerObserver(state) {
         section.id = 'agy-custom-models-section';
         section.setAttribute('aria-label', 'Custom Models');
         section.dataset.configOpen = String(uiPrefs.showConfig);
+        const applyNotice = (0, theme_and_dom_1.element)('div', 'agy-apply-notice');
+        applyNotice.id = 'agy-apply-notice';
+        applyNotice.setAttribute('role', 'status');
+        applyNotice.setAttribute('aria-live', 'polite');
+        applyNotice.hidden = true;
         const status = (0, theme_and_dom_1.statusNode)();
         status.id = 'agy-main-status';
         const header = (0, theme_and_dom_1.element)('div', 'agy-toolbar');
-        const restartBtn = (0, theme_and_dom_1.button)('Restart', async () => {
-            const original = restartBtn.textContent || 'Restart';
-            restartBtn.textContent = 'Restarting…';
-            try {
-                const result = (0, types_1.requireSuccess)(await types_1.storageAPI.restartRuntime());
-                (0, theme_and_dom_1.setStatus)(status, result.message || 'Runtime reloaded.');
-                if (result.mode !== 'app-relaunch') {
-                    await state.onModelsChanged();
-                }
-            }
-            finally {
-                if (restartBtn.isConnected)
-                    restartBtn.textContent = original;
-            }
-        }, status);
+        const restartBtn = (0, theme_and_dom_1.button)('Restart', () => requestRestart(), status, false, 'sm', {
+            keepDisabled: () => restartPhase !== 'idle',
+        });
         restartBtn.id = 'agy-restart-runtime';
-        (0, theme_and_dom_1.attachTooltip)(restartBtn, 'Relaunch Antigravity (or reload the standalone proxy) so runtime, catalog, and role changes take effect immediately.');
+        (0, theme_and_dom_1.attachTooltip)(restartBtn, 'Relaunch Antigravity (or reload the standalone proxy) so runtime, catalog, and role changes take effect immediately');
         const addModel = (0, theme_and_dom_1.button)('Add model', () => state.onOpenModelModal(), undefined, true);
         addModel.id = 'agy-add-model';
-        (0, theme_and_dom_1.attachTooltip)(addModel, 'Configure a new provider model or fetch models from an endpoint.');
+        (0, theme_and_dom_1.attachTooltip)(addModel, 'Configure a new provider model or fetch models from an endpoint');
         const headerActions = (0, theme_and_dom_1.element)('div', 'agy-actions');
         headerActions.append(restartBtn, addModel);
         header.append((0, theme_and_dom_1.element)('h2', '', 'Custom Models'), headerActions);
@@ -5043,7 +6490,7 @@ function createPickerObserver(state) {
             (0, theme_and_dom_1.writeUiPrefs)(updated);
             (0, theme_and_dom_1.syncConfigToolsVisibility)(section, next);
         });
-        const disabledSwitch = (0, theme_and_dom_1.nativeSwitchRow)('agy-toggle-disabled', 'Show disabled models', 'Include inactive models and groups', uiPrefs.showDisabled, (next) => {
+        const disabledSwitch = (0, theme_and_dom_1.nativeSwitchRow)('agy-toggle-disabled', 'Show disabled models', 'Display disabled presets and inactive provider groups', uiPrefs.showDisabled, (next) => {
             const updated = { ...(0, theme_and_dom_1.readUiPrefs)(), showDisabled: next };
             (0, theme_and_dom_1.writeUiPrefs)(updated);
             void state.onRenderCustomModelsList();
@@ -5053,32 +6500,8 @@ function createPickerObserver(state) {
         updateBanner.id = 'agy-update-status';
         updateBanner.setAttribute('role', 'status');
         updateBanner.setAttribute('aria-live', 'polite');
-        const checkUpdateBtn = (0, theme_and_dom_1.button)('Check update', async () => {
-            const originalLabel = checkUpdateBtn.textContent || 'Check update';
-            checkUpdateBtn.textContent = 'Checking…';
-            try {
-                const result = await types_1.storageAPI.checkUpstreamUpdate();
-                (0, types_1.requireSuccess)(result);
-                (0, theme_and_dom_1.writeUiPrefs)({ ...(0, theme_and_dom_1.readUiPrefs)(), lastUpdateCheckAt: Date.now(), lastUpdateResult: result });
-                if (updateBanner.isConnected)
-                    renderUpdateBanner(updateBanner, result);
-                if (!result.upToDate && !isCommitSkipped(result)) {
-                    dismissedUpdateCommit = undefined;
-                    renderUpdateToast(result, updateBanner);
-                }
-                else {
-                    dismissUpdateToast();
-                }
-            }
-            catch (error) {
-                if (updateBanner.isConnected) {
-                    renderUpdateError(updateBanner, error instanceof Error ? error.message : 'Could not check upstream updates.');
-                }
-            }
-            finally {
-                if (checkUpdateBtn.isConnected)
-                    checkUpdateBtn.textContent = originalLabel;
-            }
+        const checkUpdateBtn = (0, theme_and_dom_1.button)('Check update', () => checkUpstreamUpdate(true), undefined, false, 'sm', {
+            keepDisabled: () => updateState.phase === 'checking' || isBusyUpdatePhase(),
         });
         checkUpdateBtn.id = 'agy-check-update';
         (0, theme_and_dom_1.attachTooltip)(checkUpdateBtn, 'Check GitHub for newer CustGrav commits without altering local files');
@@ -5098,24 +6521,25 @@ function createPickerObserver(state) {
             }
         });
         autoCheckLabel.append(autoCheckInput, (0, theme_and_dom_1.element)('span', '', 'Auto-check'));
-        (0, theme_and_dom_1.attachTooltip)(autoCheckLabel, 'Automatically check GitHub every 6 hours while Settings is open');
+        (0, theme_and_dom_1.attachTooltip)(autoCheckLabel, 'Check GitHub automatically when opening Settings (cached for 6 hours)');
         const updateCard = (0, theme_and_dom_1.element)('div', 'agy-card agy-update-card');
         const updateRow = (0, theme_and_dom_1.element)('div', 'agy-row agy-update-row');
         const updateInfo = (0, theme_and_dom_1.element)('div', 'agy-row-info');
         const updateTitle = (0, theme_and_dom_1.element)('div', 'agy-row-title');
         updateTitle.append((0, theme_and_dom_1.element)('span', 'agy-row-name', 'CustGrav'));
-        if (uiPrefs.lastUpdateResult?.currentVersion) {
-            const verTag = (0, theme_and_dom_1.element)('span', 'agy-update-sha', `v${uiPrefs.lastUpdateResult.currentVersion}`);
+        const headerVersion = updateState.result?.currentVersion || uiPrefs.lastUpdateResult?.currentVersion;
+        if (headerVersion) {
+            const verTag = (0, theme_and_dom_1.element)('span', 'agy-update-sha', `v${headerVersion}`);
             verTag.id = 'agy-update-current-version';
             updateTitle.append(verTag);
         }
-        updateInfo.append(updateTitle, (0, theme_and_dom_1.element)('div', 'agy-row-id', 'Thanhh2615/CustGrav · main'));
+        updateInfo.append(updateTitle, (0, theme_and_dom_1.element)('div', 'agy-row-id', `${theme_and_dom_1.DEFAULT_UPSTREAM_REPO} · main`));
         const updateActions = (0, theme_and_dom_1.element)('div', 'agy-actions');
         updateActions.append(autoCheckLabel, checkUpdateBtn);
         updateRow.append(updateInfo, updateActions);
         updateCard.append(updateRow, updateBanner);
         const actions = (0, theme_and_dom_1.element)('div', 'agy-actions agy-tools-bar');
-        actions.append((0, theme_and_dom_1.attachTooltip)((0, theme_and_dom_1.button)('Discover local', () => state.onDiscoverLocal(), status, false, 'xs'), 'Scan localhost for Ollama, LM Studio, or llama.cpp servers'), (0, theme_and_dom_1.attachTooltip)((0, theme_and_dom_1.button)('Import', () => state.onOpenImportExport('import'), undefined, false, 'xs'), 'Import custom model definitions from JSON or base64 text'), (0, theme_and_dom_1.attachTooltip)((0, theme_and_dom_1.button)('Export', () => state.onOpenImportExport('export'), undefined, false, 'xs'), 'Export saved models as redacted JSON without credentials'), (0, theme_and_dom_1.attachTooltip)((0, theme_and_dom_1.button)('Remote gateway', () => state.onOpenGateway(), undefined, false, 'xs'), 'Connect to @custgrav/hub or a remote gateway for model aliases'), (0, theme_and_dom_1.attachTooltip)((0, theme_and_dom_1.button)('Orchestrator roles', () => state.onOpenOrchestratorRoles(), undefined, false, 'xs'), 'Configure how custom models merge into Orchestrator and Executor roles'), (0, theme_and_dom_1.attachTooltip)((0, theme_and_dom_1.button)('Diagnostics', () => state.onOpenDiagnostics(), undefined, false, 'xs'), 'Inspect proxy metrics, cache hits, Mendel routing, and circuit breakers'));
+        actions.append((0, theme_and_dom_1.attachTooltip)((0, theme_and_dom_1.button)('Discover local', () => state.onDiscoverLocal(), status, false, 'xs'), 'Scan localhost for Ollama, LM Studio, or llama.cpp servers'), (0, theme_and_dom_1.attachTooltip)((0, theme_and_dom_1.button)('Import', () => state.onOpenImportExport('import'), undefined, false, 'xs'), 'Import custom model definitions from JSON or base64 text'), (0, theme_and_dom_1.attachTooltip)((0, theme_and_dom_1.button)('Export', () => state.onOpenImportExport('export'), undefined, false, 'xs'), 'Export saved models as redacted JSON without credentials'), (0, theme_and_dom_1.attachTooltip)((0, theme_and_dom_1.button)('Remote gateway', () => state.onOpenGateway(), undefined, false, 'xs'), 'Connect to @custgrav/hub or a remote gateway for model aliases'), (0, theme_and_dom_1.attachTooltip)((0, theme_and_dom_1.button)('Orchestrator roles', () => state.onOpenOrchestratorRoles(), undefined, false, 'xs'), 'Configure how custom models merge into Orchestrator and Executor roles'), (0, theme_and_dom_1.attachTooltip)((0, theme_and_dom_1.button)('Diagnostics', () => state.onOpenDiagnostics(), undefined, false, 'xs'), 'Inspect proxy metrics, cache hits, role routing, and circuit breakers'));
         const configPanel = (0, theme_and_dom_1.element)('div');
         configPanel.id = 'agy-config-tools-panel';
         configPanel.hidden = !uiPrefs.showConfig;
@@ -5133,9 +6557,31 @@ function createPickerObserver(state) {
         fleet.setAttribute('aria-label', 'Google account fleet and quotas');
         fleet.hidden = true;
         section.prepend(sectionHeader, controlsCard, configPanel);
-        section.append(status, fleet, content);
+        section.append(applyNotice, status, fleet, content);
         mount.append(section);
-        if (uiPrefs.lastUpdateResult) {
+        renderApplyNotice();
+        syncRestartButton();
+        if (isApplyActionLocked() || updateState.phase === 'applying') {
+            try {
+                renderUpdateBanner(updateBanner, updateState.result || { success: true });
+            }
+            catch {
+                updateBanner.replaceChildren();
+            }
+        }
+        else if (updateState.phase === 'error' && updateState.statusMessage && !updateState.manualCommand) {
+            renderUpdateError(updateBanner, updateState.statusMessage);
+        }
+        else if (updateState.result) {
+            try {
+                renderUpdateBanner(updateBanner, updateState.result);
+            }
+            catch {
+                updateBanner.replaceChildren();
+            }
+        }
+        else if (uiPrefs.lastUpdateResult) {
+            updateState.result = uiPrefs.lastUpdateResult;
             try {
                 renderUpdateBanner(updateBanner, uiPrefs.lastUpdateResult);
             }
@@ -5143,6 +6589,7 @@ function createPickerObserver(state) {
                 updateBanner.replaceChildren();
             }
         }
+        syncUpdateControls();
         scheduleAutoUpdateCheck(updateBanner);
         void state.onRenderCustomModelsList();
     }
@@ -5156,6 +6603,64 @@ function createPickerObserver(state) {
     let pickerSessionSeq = 0;
     let savingReasoning = false;
     let reasoningSaveSeq = 0;
+    let modelsCacheEpoch = 0;
+    let inFlightModelsFetch;
+    const GATEWAY_SYNC_COOLDOWN_MS = 15000;
+    let lastGatewaySyncAttemptAt = 0;
+    let inFlightGatewaySync;
+    let pageDisposed = false;
+    async function maybeSyncGatewayModels() {
+        if (pageDisposed || document.hidden)
+            return;
+        if (inFlightGatewaySync)
+            return inFlightGatewaySync;
+        const now = Date.now();
+        if (lastGatewaySyncAttemptAt > 0 && now - lastGatewaySyncAttemptAt < GATEWAY_SYNC_COOLDOWN_MS)
+            return;
+        lastGatewaySyncAttemptAt = now;
+        const task = (async () => {
+            try {
+                const result = await types_1.storageAPI.syncGatewayModels({ minIntervalMs: GATEWAY_SYNC_COOLDOWN_MS });
+                if (pageDisposed || !result?.changed)
+                    return;
+                state.customModelsCache.ts = 0;
+                modelsCacheEpoch++;
+                inFlightModelsFetch = undefined;
+                await state.onModelsChanged();
+                if (pageDisposed)
+                    return;
+                const fresh = await getCustomModelsForInjection();
+                if (pageDisposed)
+                    return;
+                syncModelTriggerEffort(fresh);
+                broadcastPickerModels(fresh);
+                checkModelPickerSearch();
+                const summaryParts = [];
+                if (result.added > 0)
+                    summaryParts.push(`+${result.added} added`);
+                if (result.updated > 0)
+                    summaryParts.push(`~${result.updated} updated`);
+                if (result.removed > 0)
+                    summaryParts.push(`-${result.removed} removed`);
+                const summary = summaryParts.length
+                    ? `Synced gateway aliases (${summaryParts.join(', ')}).`
+                    : 'Synced gateway aliases.';
+                notifyConfigChange('new-session', summary);
+            }
+            catch {
+                /* fail-soft when hub or IPC is unavailable */
+            }
+        })();
+        inFlightGatewaySync = task;
+        try {
+            await task;
+        }
+        finally {
+            if (inFlightGatewaySync === task) {
+                inFlightGatewaySync = undefined;
+            }
+        }
+    }
     function allActivePickers() {
         return [...(pickerSearch ? [pickerSearch] : []), ...secondaryPickers.values()];
     }
@@ -5173,12 +6678,15 @@ function createPickerObserver(state) {
         }
     }
     function cleanupAllPickers() {
+        savingReasoning = false;
+        reasoningSaveSeq++;
         pickerSearch?.cleanup();
         pickerSearch = undefined;
         for (const controller of Array.from(secondaryPickers.values())) {
             controller.cleanup();
         }
         secondaryPickers.clear();
+        document.querySelectorAll('.agy-reasoning-panel').forEach((node) => node.remove());
     }
     function currentCachedEnabledModels() {
         return state.customModelsCache.models.length
@@ -6032,6 +7540,8 @@ function createPickerObserver(state) {
                     throw new Error('The selected model is unavailable');
                 const nextEffort = effortValue || undefined;
                 (0, types_1.requireSuccess)(await types_1.storageAPI.setReasoningEffort(model, nextEffort));
+                modelsCacheEpoch++;
+                inFlightModelsFetch = undefined;
                 const updated = { ...model, reasoningEffort: nextEffort };
                 const updateModel = (entry) => entry.name === modelName ? { ...entry, reasoningEffort: nextEffort } : entry;
                 state.modelList = state.modelList.map(updateModel);
@@ -6055,6 +7565,8 @@ function createPickerObserver(state) {
                 if (disposed) {
                     if (allActivePickers().length > 0) {
                         state.customModelsCache.ts = 0;
+                        modelsCacheEpoch++;
+                        inFlightModelsFetch = undefined;
                         void getCustomModelsForInjection().then((fresh) => {
                             if (saveSeq === reasoningSaveSeq) {
                                 broadcastPickerModels(fresh.filter((entry) => entry && entry.enabled !== false));
@@ -6083,6 +7595,8 @@ function createPickerObserver(state) {
                 }
                 if (/changed|unavailable|not found|no longer exists|stale/i.test(message)) {
                     state.customModelsCache.ts = 0;
+                    modelsCacheEpoch++;
+                    inFlightModelsFetch = undefined;
                     if (!disposed) {
                         void refresh();
                     }
@@ -6091,7 +7605,10 @@ function createPickerObserver(state) {
             finally {
                 if (saveSeq === reasoningSaveSeq)
                     savingReasoning = false;
-                if (panel.isConnected) {
+                if (disposed && panel.isConnected) {
+                    panel.remove();
+                }
+                else if (panel.isConnected) {
                     panel.removeAttribute('aria-busy');
                     for (const optionButton of optionButtons)
                         optionButton.disabled = false;
@@ -6133,8 +7650,8 @@ function createPickerObserver(state) {
                 panel.setAttribute('data-starting-style', '');
             }
             const popoverPanel = panel;
-            const canUsePopover = typeof popoverPanel.showPopover === 'function';
-            if (canUsePopover) {
+            const showPopover = typeof popoverPanel.showPopover === 'function' ? popoverPanel.showPopover.bind(popoverPanel) : undefined;
+            if (showPopover) {
                 panel.setAttribute('popover', 'manual');
             }
             for (const evt of ['pointerdown', 'mousedown', 'mouseup', 'click']) {
@@ -6231,9 +7748,18 @@ function createPickerObserver(state) {
                 optionsWrap.append(optionButton);
             }
             panel.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && tooltipPinned) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    tooltipPinned = false;
+                    setTooltipVisible(false);
+                    return;
+                }
                 if (e.key === 'Escape' || e.key === 'ArrowLeft') {
                     e.preventDefault();
                     e.stopPropagation();
+                    tooltipPinned = false;
+                    setTooltipVisible(false);
                     closeReasoningPanel(true);
                     return;
                 }
@@ -6256,16 +7782,16 @@ function createPickerObserver(state) {
                 }
             });
             panel.append(panelHeader, optionsWrap, errorNode);
-            if (canUsePopover) {
+            if (showPopover) {
                 menu.append(panel);
             }
             else {
                 (document.body || menu).append(panel);
             }
             applyPanelTheme(panel, panelHeader, optionButtons);
-            if (canUsePopover) {
+            if (showPopover) {
                 try {
-                    popoverPanel.showPopover();
+                    showPopover();
                 }
                 catch {
                     // Remove popover attribute so UA `[popover]:not(:popover-open)` never hides the fixed fallback,
@@ -6310,7 +7836,8 @@ function createPickerObserver(state) {
         };
         const toggleReasoningPanel = (row, valueNode, trigger, modelName, returnFocusTarget) => {
             cancelHoverOpen();
-            if (activePanel?.row === row && activePanel.returnFocusTarget === returnFocusTarget) {
+            if (activePanel?.row === row) {
+                activePanel.returnFocusTarget = returnFocusTarget;
                 closeReasoningPanel(true);
                 return;
             }
@@ -6478,6 +8005,7 @@ function createPickerObserver(state) {
                 const trigger = insideNativeButton
                     ? (0, theme_and_dom_1.element)('span', 'agy-reasoning-trigger no-focus-ring')
                     : (0, theme_and_dom_1.element)('button', 'agy-reasoning-trigger no-focus-ring');
+                const returnFocusTarget = insideNativeButton ? row : trigger;
                 if (trigger instanceof HTMLButtonElement) {
                     trigger.type = 'button';
                     trigger.setAttribute('aria-haspopup', 'menu');
@@ -6498,7 +8026,7 @@ function createPickerObserver(state) {
                     e.preventDefault();
                     e.stopPropagation();
                     if (!savingReasoning)
-                        toggleReasoningPanel(row, valueNode, trigger, entry.name, trigger);
+                        toggleReasoningPanel(row, valueNode, trigger, entry.name, returnFocusTarget);
                 });
                 bindAccessoryToggle(selectedAccessory, row, valueNode, trigger, entry.name);
                 trigger.addEventListener('keydown', (e) => {
@@ -6506,13 +8034,13 @@ function createPickerObserver(state) {
                         e.preventDefault();
                         e.stopPropagation();
                         if (!savingReasoning)
-                            toggleReasoningPanel(row, valueNode, trigger, entry.name, trigger);
+                            toggleReasoningPanel(row, valueNode, trigger, entry.name, returnFocusTarget);
                     }
                     else if (e.key === 'ArrowRight') {
                         e.preventDefault();
                         e.stopPropagation();
                         if (!savingReasoning)
-                            openReasoningPanel(row, valueNode, trigger, entry.name, true, trigger);
+                            openReasoningPanel(row, valueNode, trigger, entry.name, true, returnFocusTarget);
                     }
                     else if ((e.key === 'Escape' || e.key === 'ArrowLeft') && activePanel?.row === row) {
                         e.preventDefault();
@@ -6617,6 +8145,10 @@ function createPickerObserver(state) {
         const update = () => {
             if (disposed)
                 return;
+            for (const node of Array.from(displays.keys())) {
+                if (!node.isConnected)
+                    displays.delete(node);
+            }
             if (input && empty) {
                 const query = input.value.trim().toLowerCase();
                 let matches = 0;
@@ -6717,8 +8249,13 @@ function createPickerObserver(state) {
                 for (const dispose of accessoryDisposers.values())
                     dispose();
                 accessoryDisposers.clear();
-                for (const node of displays.keys())
-                    restore(node);
+                for (const node of Array.from(displays.keys())) {
+                    if (node.isConnected)
+                        restore(node);
+                    else
+                        displays.delete(node);
+                }
+                displays.clear();
                 if (includeSearch) {
                     menu.querySelectorAll('.agy-trigger-effort').forEach((node) => node.remove());
                 }
@@ -6951,6 +8488,10 @@ function createPickerObserver(state) {
         }
     }
     function syncModelTriggerEffort(sourceModels) {
+        if (sourceModels !== undefined) {
+            modelsCacheEpoch++;
+            inFlightModelsFetch = undefined;
+        }
         const composerTriggers = Array.from(document.querySelectorAll('[data-testid="model-selector-trigger"]')).filter((node) => !node.closest('#agy-modal-overlay, #agy-custom-models-section'));
         const roleTriggers = findRoleSelectorTriggers();
         const triggers = [...composerTriggers, ...roleTriggers];
@@ -7003,7 +8544,7 @@ function createPickerObserver(state) {
             (0, theme_and_dom_1.installStyles)();
             const hasNativeLeadingIcon = Array.from(trigger.children).some((child) => child !== labelHost &&
                 child !== existingIcon &&
-                child.compareDocumentPosition(labelHost) === Node.DOCUMENT_POSITION_FOLLOWING &&
+                (child.compareDocumentPosition(labelHost) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 &&
                 Boolean(child.querySelector('svg') || child.tagName.toLowerCase() === 'svg'));
             if (!hasNativeLeadingIcon && !existingIcon) {
                 const iconWrap = (0, theme_and_dom_1.createCustomModelIconWrap)('agy-trigger-icon');
@@ -7018,7 +8559,7 @@ function createPickerObserver(state) {
         }
     }
     const IGNORED_MUTATION_SELECTOR = '[data-agy-powertools-root], .pt-tip-pop, [data-markdown-root], [data-testid="planner-response-text"], ' +
-        '[contenteditable="true"], #agy-update-toast, #agy-ui-tooltip, .agy-ui-tooltip, .agy-custom-model-icon, .agy-trigger-effort, .agy-reasoning-control, .agy-reasoning-panel, .agy-model-search-box, .agy-model-no-results';
+        '[contenteditable="true"], #agy-update-toast, #agy-ui-tooltip, .agy-ui-tooltip, .agy-clipboard-proxy, .agy-custom-model-icon, .agy-trigger-effort, .agy-reasoning-control, .agy-reasoning-panel, .agy-model-search-box, .agy-model-no-results';
     function mutationTargetElement(record) {
         return record.target instanceof HTMLElement
             ? record.target
@@ -7131,6 +8672,9 @@ function createPickerObserver(state) {
         return false;
     }
     function setupInjectionObserver() {
+        teardownInjectionObserver?.();
+        teardownInjectionObserver = undefined;
+        pageDisposed = false;
         injectCustomModelsSection();
         if (!document.body)
             return;
@@ -7140,6 +8684,7 @@ function createPickerObserver(state) {
         }
         checkModelPickerSearch();
         let pending;
+        let fleetTimer;
         let dirtyTrigger = false;
         let dirtyPicker = false;
         let pendingSectionCatchUp = false;
@@ -7258,13 +8803,22 @@ function createPickerObserver(state) {
                 fleetRefreshDeferred = false;
                 void state.onRefreshFleetQuotas();
             }
+            void maybeSyncGatewayModels();
+        };
+        const onWindowFocus = () => {
+            if (document.hidden)
+                return;
+            void maybeSyncGatewayModels();
         };
         document.addEventListener('visibilitychange', onVisibilityChange);
-        window.addEventListener('pagehide', () => {
+        window.addEventListener('focus', onWindowFocus);
+        const cleanupObserverBindings = () => {
             observer.disconnect();
             styleObserver.disconnect();
             observedStyleTargets.clear();
             document.removeEventListener('visibilitychange', onVisibilityChange);
+            window.removeEventListener('focus', onWindowFocus);
+            window.removeEventListener('pagehide', onPageHide);
             if (fastSyncFrame !== undefined && typeof window.cancelAnimationFrame === 'function') {
                 window.cancelAnimationFrame(fastSyncFrame);
                 fastSyncFrame = undefined;
@@ -7273,21 +8827,34 @@ function createPickerObserver(state) {
                 clearTimeout(fastSyncTimer);
                 fastSyncTimer = undefined;
             }
+            if (pending !== undefined) {
+                clearTimeout(pending);
+                pending = undefined;
+            }
+            if (fleetTimer !== undefined) {
+                clearInterval(fleetTimer);
+                fleetTimer = undefined;
+            }
+        };
+        const onPageHide = () => {
+            pageDisposed = true;
+            if (teardownInjectionObserver === cleanupObserverBindings) {
+                teardownInjectionObserver = undefined;
+            }
+            cleanupObserverBindings();
             if (autoUpdateTimer !== undefined) {
                 clearTimeout(autoUpdateTimer);
                 autoUpdateTimer = undefined;
             }
-            if (copyFeedbackTimer !== undefined) {
-                clearTimeout(copyFeedbackTimer);
-                copyFeedbackTimer = undefined;
+            for (const timer of activeCopyTimers) {
+                clearTimeout(timer);
             }
+            activeCopyTimers.clear();
             dismissUpdateToast();
-            if (pending)
-                clearTimeout(pending);
-            if (fleetTimer)
-                clearInterval(fleetTimer);
             cleanupAllPickers();
-        }, { once: true });
+        };
+        teardownInjectionObserver = cleanupObserverBindings;
+        window.addEventListener('pagehide', onPageHide, { once: true });
     }
     // --- Cached Custom Models for Picker Observer -------------------------
     // Catalog injection happens authoritatively in src/proxy.ts; under Electron
@@ -7297,24 +8864,39 @@ function createPickerObserver(state) {
             return state.customModelsCache.models;
         if (document.hidden && state.customModelsCache.models.length > 0)
             return state.customModelsCache.models;
-        try {
-            if (!state.providersCache.length) {
-                try {
-                    const presets = await types_1.storageAPI.getPresets();
-                    if (Array.isArray(presets) && presets.length)
-                        state.providersCache = presets;
+        if (inFlightModelsFetch)
+            return inFlightModelsFetch;
+        const epoch = ++modelsCacheEpoch;
+        const task = (async () => {
+            try {
+                if (!state.providersCache.length) {
+                    try {
+                        const presets = (0, types_1.assertIpcArray)(await types_1.storageAPI.getPresets(), 'Could not load provider presets.');
+                        if (presets.length)
+                            state.providersCache = presets;
+                    }
+                    catch {
+                        /* ignore preset cache load failure */
+                    }
                 }
-                catch {
-                    /* ignore preset cache load failure */
+                const models = (0, types_1.assertIpcArray)(await types_1.storageAPI.getCustomModels(), 'Could not load custom models.');
+                if (epoch === modelsCacheEpoch) {
+                    (0, theme_and_dom_1.syncPickerCache)(state, models);
+                    void maybeSyncGatewayModels();
                 }
             }
-            const models = await types_1.storageAPI.getCustomModels();
-            (0, theme_and_dom_1.syncPickerCache)(state, models);
-        }
-        catch {
-            /* ignore */
-        }
-        return state.customModelsCache.models;
+            catch {
+                /* ignore */
+            }
+            finally {
+                if (inFlightModelsFetch === task) {
+                    inFlightModelsFetch = undefined;
+                }
+            }
+            return state.customModelsCache.models;
+        })();
+        inFlightModelsFetch = task;
+        return task;
     }
     return {
         findSettingsMount,
@@ -7323,6 +8905,8 @@ function createPickerObserver(state) {
         syncModelTriggerEffort,
         setupInjectionObserver,
         getCustomModelsForInjection,
+        notifyConfigChange,
+        requestRestart,
     };
 }
   },
@@ -7352,6 +8936,8 @@ window.addEventListener('DOMContentLoaded', () => {
     state.onOpenOrchestratorRoles = modelManager.openOrchestratorRoles;
     state.onFindSettingsMount = pickerObserver.findSettingsMount;
     state.onSyncModelTriggerEffort = pickerObserver.syncModelTriggerEffort;
+    state.onNotifyConfigChange = pickerObserver.notifyConfigChange;
+    state.onRequestRestart = pickerObserver.requestRestart;
     pickerObserver.setupInjectionObserver();
 });
   },

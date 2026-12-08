@@ -9,12 +9,16 @@ import {
   PreloadState,
   QuotaBucket,
   QuotaCacheEntry,
+  assertIpcArray,
+  formatErrorMessage,
   requireSuccess,
   storageAPI,
 } from './types';
 import {
+  NATIVE_CHEVRON_RIGHT_PATH,
   button,
   captureScrollPosition,
+  createNativeSvg,
   element,
   field,
   isMaskedSecret,
@@ -24,7 +28,92 @@ import {
   selectField,
   setStatus,
   statusNode,
+  validUrl,
 } from './theme-and-dom';
+
+function formatAccountQuotaSummary(quota: unknown): string {
+  if (!quota || typeof quota !== 'object' || Array.isArray(quota)) {
+    return 'Account verified. Generation was not tested.';
+  }
+  const record = quota as {
+    email?: unknown;
+    planTier?: unknown;
+    buckets?: unknown;
+    remaining?: unknown;
+  };
+  const identityParts = [
+    typeof record.email === 'string' && record.email.trim() ? record.email.trim() : '',
+    typeof record.planTier === 'string' && record.planTier.trim() ? record.planTier.trim() : '',
+  ].filter(Boolean);
+  const header = `Account verified${identityParts.length ? ` (${identityParts.join(' · ')})` : ''}.`;
+  const parts = [header];
+  if (Array.isArray(record.buckets)) {
+    if (!record.buckets.length) {
+      parts.push('No quota buckets reported.');
+    } else {
+      const summaries = record.buckets.slice(0, 4).map((raw) => {
+        const bucket = raw && typeof raw === 'object' ? (raw as Partial<QuotaBucket>) : {};
+        const name = bucket.displayName || bucket.id || 'Quota';
+        const remaining =
+          typeof bucket.remainingFraction === 'number' && Number.isFinite(bucket.remainingFraction)
+            ? `${Math.round(Math.max(0, Math.min(1, bucket.remainingFraction)) * 100)}% remaining`
+            : 'remaining unknown';
+        return `${name}: ${remaining}`;
+      });
+      const extra = record.buckets.length > 4 ? ` (+${record.buckets.length - 4} more)` : '';
+      parts.push(`${summaries.join(', ')}${extra}.`);
+    }
+  } else if (typeof record.remaining === 'number' && Number.isFinite(record.remaining)) {
+    parts.push(`Quota remaining: ${record.remaining}.`);
+  }
+  parts.push('Generation was not tested.');
+  return parts.join(' ');
+}
+
+function formatPoolStatusSummary(result: unknown): string {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+    return 'Google pool status retrieved.';
+  }
+  const record = result as { message?: unknown; accounts?: unknown };
+  if (Array.isArray(record.accounts)) {
+    if (!record.accounts.length) return 'Google pool status: no active accounts tracked yet.';
+    const lines = record.accounts.map((raw) => {
+      if (!raw || typeof raw !== 'object') return 'Account: unknown';
+      const entry = raw as {
+        id?: unknown;
+        label?: unknown;
+        status?: unknown;
+        inFlight?: unknown;
+        requests?: unknown;
+        succeeded?: unknown;
+        lastError?: unknown;
+        quotaExhausted?: unknown;
+      };
+      const id = typeof entry.id === 'string' ? entry.id.trim() : '';
+      const label = typeof entry.label === 'string' ? entry.label.trim() : '';
+      const name = label && id && label !== id ? `${label} (${id})` : label || id || 'Account';
+      const state = typeof entry.status === 'string' && entry.status.trim() ? entry.status.trim() : 'ready';
+      const segments = [`${name}: ${state}`];
+      if (typeof entry.inFlight === 'number' && Number.isFinite(entry.inFlight)) {
+        segments.push(`${entry.inFlight} in flight`);
+      }
+      if (typeof entry.requests === 'number' && Number.isFinite(entry.requests)) {
+        const ok = typeof entry.succeeded === 'number' && Number.isFinite(entry.succeeded) ? entry.succeeded : 0;
+        segments.push(`${ok}/${entry.requests} ok`);
+      }
+      if (typeof entry.lastError === 'string' && entry.lastError.trim()) {
+        segments.push(entry.lastError.trim());
+      } else if (entry.quotaExhausted === true) {
+        segments.push('quota exhausted');
+      }
+      return segments.join(' · ');
+    });
+    const noun = record.accounts.length === 1 ? 'account' : 'accounts';
+    return [`Google pool status (${record.accounts.length} ${noun}):`, ...lines].join('\n');
+  }
+  if (typeof record.message === 'string' && record.message.trim()) return record.message.trim();
+  return 'Google pool status retrieved.';
+}
 
 export function createGoogleAccountPanel(
   state: PreloadState,
@@ -36,6 +125,7 @@ export function createGoogleAccountPanel(
   const locallyEdited = new Set<string>();
   let accountOperationAttempt = 0;
   let accountOperationPending = false;
+  let editingAccountId: string | undefined;
   const panel = element('details');
   panel.open = true;
   panel.append(element('summary', '', 'Google accounts'));
@@ -51,20 +141,34 @@ export function createGoogleAccountPanel(
   const editor = element('div');
   const status = statusNode();
   const randomId = () => `account-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-  const addAccount = (account: GoogleAccountEntry) => {
+  const addAccount = (account: GoogleAccountEntry, replaceId?: string) => {
     if (!account.id || (!account.refreshToken && !account.accessToken))
       throw new Error('An account needs an ID and a refresh token or access token.');
     if (account.refreshToken && !account.clientId)
       throw new Error('An OAuth client ID is required with a refresh token.');
+    const replaceIndex =
+      replaceId && replaceId !== account.id ? accounts.findIndex((value) => value.id === replaceId) : -1;
     const index = accounts.findIndex((value) => value.id === account.id);
     if (index < 0) {
-      if (accounts.length >= 50) throw new Error('A model can contain at most 50 Google accounts.');
-      accounts.push(account);
-    } else accounts[index] = account;
+      if (replaceIndex >= 0 && replaceId) {
+        accounts[replaceIndex] = account;
+        locallyEdited.delete(replaceId);
+      } else {
+        if (accounts.length >= 50) throw new Error('A model can contain at most 50 Google accounts.');
+        accounts.push(account);
+      }
+    } else {
+      accounts[index] = account;
+      if (replaceId && replaceId !== account.id) {
+        accounts = accounts.filter((value) => value.id !== replaceId);
+        locallyEdited.delete(replaceId);
+      }
+    }
     locallyEdited.add(account.id);
     renderAccounts();
   };
   function editAccount(account?: GoogleAccountEntry): void {
+    editingAccountId = account?.id;
     editor.replaceChildren();
     editor.append(element('h3', '', account ? 'Edit account' : 'Add account credentials'));
     const accountGrid = element('div', 'agy-grid');
@@ -112,6 +216,7 @@ export function createGoogleAccountPanel(
           const updated: GoogleAccountEntry = {
             id: accountId,
             label: label.value.trim(),
+            email: account?.email,
             clientId: clientId.value.trim(),
             clientSecret: clientSecret.value.trim(),
             refreshToken: refresh.value.trim(),
@@ -129,15 +234,22 @@ export function createGoogleAccountPanel(
             [updated.refreshToken, updated.accessToken, updated.clientSecret].some(isMaskedSecret)
           )
             throw new Error('Keep the account ID unchanged when using masked credentials.');
-          addAccount(updated);
-          if (account && accountId !== account.id) accounts = accounts.filter((value) => value.id !== account.id);
+          addAccount(updated, account?.id);
+          editingAccountId = undefined;
           editor.replaceChildren();
           renderAccounts();
           setStatus(status, 'Account updated. Save the model to keep these changes.');
         },
         status,
       ),
-      button('Cancel account edit', () => editor.replaceChildren(), status),
+      button(
+        'Cancel account edit',
+        () => {
+          editingAccountId = undefined;
+          editor.replaceChildren();
+        },
+        status,
+      ),
     );
     editor.append(actions);
   }
@@ -156,6 +268,21 @@ export function createGoogleAccountPanel(
         ),
       );
       const actions = element('div', 'agy-actions');
+      const removeAccountBtn = button(
+        'Remove account',
+        () => {
+          accounts = accounts.filter((value) => value.id !== account.id);
+          locallyEdited.delete(account.id);
+          if (editingAccountId === account.id) {
+            editingAccountId = undefined;
+            editor.replaceChildren();
+          }
+          renderAccounts();
+          setStatus(status, 'Account removed. Save the model to keep these changes.');
+        },
+        status,
+      );
+      removeAccountBtn.classList.add('agy-btn-danger');
       actions.append(
         button('Edit account', () => editAccount(account), status),
         button(
@@ -163,6 +290,12 @@ export function createGoogleAccountPanel(
           () => {
             account.enabled = account.enabled === false;
             renderAccounts();
+            setStatus(
+              status,
+              account.enabled === false
+                ? 'Account disabled. Save the model to keep these changes.'
+                : 'Account enabled. Save the model to keep these changes.',
+            );
           },
           status,
         ),
@@ -177,13 +310,7 @@ export function createGoogleAccountPanel(
                 : { account, ...(modelName ? { modelName } : {}) },
             );
             requireSuccess(result);
-            setStatus(
-              status,
-              result.message ||
-                (result.quota
-                  ? `Account verified. Quota: ${JSON.stringify(result.quota)}`
-                  : 'Account verified. Generation was not tested.'),
-            );
+            setStatus(status, result.message || formatAccountQuotaSummary(result.quota));
           },
           status,
         ),
@@ -223,15 +350,7 @@ export function createGoogleAccountPanel(
           },
           status,
         ),
-        button(
-          'Remove account',
-          () => {
-            accounts = accounts.filter((value) => value.id !== account.id);
-            locallyEdited.delete(account.id);
-            renderAccounts();
-          },
-          status,
-        ),
+        removeAccountBtn,
       );
       row.append(info, actions);
       list.append(row);
@@ -245,7 +364,7 @@ export function createGoogleAccountPanel(
       async () => {
         const result = await ipcRenderer.invoke('storage:google-pool-status');
         if (result?.success === false) requireSuccess(result);
-        setStatus(status, JSON.stringify(result, null, 2));
+        setStatus(status, formatPoolStatusSummary(result));
       },
       status,
     ),
@@ -361,7 +480,7 @@ export function createGoogleAccountPanel(
       if (selected.size > 512 * 1024) throw new Error('Account files must be smaller than 512 KB.');
       accountJson.value = await selected.text();
     } catch (error) {
-      setStatus(status, String(error), true);
+      setStatus(status, formatErrorMessage(error, 'Could not read the credential file.'), true);
     }
   });
   importer.append(
@@ -374,27 +493,70 @@ export function createGoogleAccountPanel(
         } catch {
           throw new Error('Account credentials must be valid JSON.');
         }
-        const root = data as { accounts?: unknown[]; googleAccounts?: unknown[] };
-        const values = Array.isArray(data) ? data : root?.accounts || root?.googleAccounts || [data];
-        if (!Array.isArray(values) || !values.length || values.length + accounts.length > 50)
-          throw new Error('Import between 1 and 50 accounts.');
+        const root =
+          data && typeof data === 'object' && !Array.isArray(data)
+            ? (data as { accounts?: unknown; googleAccounts?: unknown })
+            : undefined;
+        const values = Array.isArray(data)
+          ? data
+          : root && 'accounts' in root
+            ? root.accounts
+            : root && 'googleAccounts' in root
+              ? root.googleAccounts
+              : [data];
+        if (!Array.isArray(values) || !values.length) throw new Error('Import between 1 and 50 accounts.');
         const incoming = values.map((value) => {
           if (!value || typeof value !== 'object' || Array.isArray(value))
             throw new Error('Each account must be a JSON object.');
           const entry = value as Record<string, unknown>;
-          const text = (key: string, alternate = key): string => String(entry[key] || entry[alternate] || '');
+          const text = (key: string, alternate?: string): string => {
+            const keys = alternate ? [key, alternate] : [key];
+            for (const candidate of keys) {
+              if (!(candidate in entry) || entry[candidate] === undefined || entry[candidate] === null) continue;
+              const raw = entry[candidate];
+              if (typeof raw !== 'string') throw new Error(`Account field "${candidate}" must be a string.`);
+              const trimmed = raw.trim();
+              if (trimmed) return trimmed;
+            }
+            return '';
+          };
+          const resolveId = (): string => {
+            if (!('id' in entry) || entry.id === undefined || entry.id === null) return randomId();
+            if (typeof entry.id !== 'string' || !entry.id.trim()) {
+              throw new Error('Account ID must be a non-empty string.');
+            }
+            return entry.id.trim();
+          };
+          const parseExpiresAt = (): number | undefined => {
+            const raw = entry.expiresAt;
+            if (raw === undefined || raw === null) return undefined;
+            if (typeof raw === 'string' && !raw.trim()) return undefined;
+            if (typeof raw !== 'number' && typeof raw !== 'string') {
+              throw new Error('Account token expiry must be a positive whole number in milliseconds.');
+            }
+            const parsed = typeof raw === 'number' ? raw : Number(raw.trim());
+            if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+              throw new Error('Account token expiry must be a positive whole number in milliseconds.');
+            }
+            return parsed;
+          };
+          const rawEndpoint = text('cloudCodeEndpoint');
+          const cloudCodeEndpoint = rawEndpoint ? validUrl(rawEndpoint) : undefined;
+          const email = text('email');
+          const expiresAt = parseExpiresAt();
           const account: GoogleAccountEntry = {
-            id: text('id') || randomId(),
+            id: resolveId(),
             label: text('label', 'accountEmail') || 'Imported account',
+            ...(email ? { email } : {}),
             refreshToken: text('refreshToken', 'refresh_token'),
             accessToken: text('accessToken', 'access_token'),
             clientId: text('clientId', 'client_id'),
             clientSecret: text('clientSecret', 'client_secret'),
             project: text('project', 'quota_project_id'),
             ...(entry.authMode === 'custom' || entry.authMode === 'antigravity' ? { authMode: entry.authMode } : {}),
-            ...(entry.cloudCodeEndpoint ? { cloudCodeEndpoint: text('cloudCodeEndpoint') } : {}),
+            ...(cloudCodeEndpoint ? { cloudCodeEndpoint } : {}),
             enabled: entry.enabled !== false,
-            ...(entry.expiresAt != null ? { expiresAt: Number(entry.expiresAt) } : {}),
+            ...(expiresAt !== undefined ? { expiresAt } : {}),
           };
           if (!account.refreshToken && !account.accessToken)
             throw new Error('An imported account must contain a refresh token or access token.');
@@ -402,10 +564,15 @@ export function createGoogleAccountPanel(
             throw new Error('An imported refresh token requires its OAuth client ID.');
           return account;
         });
+        const mergedIds = new Set(accounts.map((existing) => existing.id));
+        for (const account of incoming) mergedIds.add(account.id);
+        if (mergedIds.size > 50) throw new Error('A model can contain at most 50 Google accounts.');
         for (const account of incoming) addAccount(account);
         accountJson.value = '';
         file.value = '';
-        setStatus(status, `Imported ${incoming.length} accounts. Save the model to encrypt and retain them.`);
+        const noun = incoming.length === 1 ? 'account' : 'accounts';
+        const pronoun = incoming.length === 1 ? 'it' : 'them';
+        setStatus(status, `Imported ${incoming.length} ${noun}. Save the model to encrypt and retain ${pronoun}.`);
       },
       status,
     ),
@@ -465,37 +632,52 @@ export function createGoogleFleetPanel(state: PreloadState): GoogleFleetPanel {
     ]);
   }
   async function connectFleetAccount(modelName: string, replaceAccountId?: string): Promise<void> {
-    const { body, status, close } = openModal(
+    if (state.fleetBusy) throw new Error('Wait for the current account change to finish.');
+    const { body, status, footer, close } = openModal(
       state,
       replaceAccountId ? 'Reconnect Google account' : 'Add Google account',
     );
     body.append(
       element('p', 'agy-muted', `Complete Google sign-in in your browser. The account is saved to ${modelName}.`),
     );
-    state.cancelModalOperation = () => {
-      void ipcRenderer.invoke('storage:google-login-cancel');
+    const footerActions = element('div', 'agy-actions');
+    footerActions.append(button('Cancel', close, undefined, false, 'sm', { bypassBusyGuard: true }));
+    footer.append(element('span'), footerActions);
+    const cancelLogin = () => {
+      void ipcRenderer.invoke('storage:google-login-cancel').catch(() => {});
     };
+    state.cancelModalOperation = cancelLogin;
     setStatus(status, 'Waiting for Google sign-in…');
     try {
-      const result = (await ipcRenderer.invoke('storage:google-login', { authMode: 'antigravity' })) as ActionResult & {
-        account?: GoogleAccountEntry;
-      };
-      if (!body.isConnected) return;
-      requireSuccess(result);
-      if (!result.account) throw new Error('Google did not return an account.');
-      requireSuccess(
-        await ipcRenderer.invoke('storage:google-link-account', {
-          modelName,
-          accountId: result.account.id,
-          ...(replaceAccountId ? { replaceAccountId } : {}),
-        }),
+      await runFleetAction(
+        async () => {
+          const result = (await ipcRenderer.invoke('storage:google-login', {
+            authMode: 'antigravity',
+          })) as ActionResult & { account?: GoogleAccountEntry };
+          if (!body.isConnected) return;
+          requireSuccess(result);
+          if (!result.account) throw new Error('Google did not return an account.');
+          requireSuccess(
+            await ipcRenderer.invoke('storage:google-link-account', {
+              modelName,
+              accountId: result.account.id,
+              ...(replaceAccountId ? { replaceAccountId } : {}),
+            }),
+          );
+          quotaCache.clear();
+          state.onNotifyConfigChange(
+            'next-request',
+            replaceAccountId ? 'Google account reconnected.' : 'Google account added.',
+          );
+          if (!body.isConnected) return;
+          close();
+        },
+        { showFleetError: false },
       );
-      quotaCache.clear();
-      state.cancelModalOperation = undefined;
-      close();
-      await state.onModelsChanged();
     } catch (error) {
-      if (body.isConnected) setStatus(status, error instanceof Error ? error.message : String(error), true);
+      if (body.isConnected) setStatus(status, formatErrorMessage(error, 'Could not connect Google account.'), true);
+    } finally {
+      if (state.cancelModalOperation === cancelLogin) state.cancelModalOperation = undefined;
     }
   }
   function removeFleetAccount(account: GoogleAccountEntry, modelName: string) {
@@ -507,44 +689,62 @@ export function createGoogleFleetPanel(state: PreloadState): GoogleFleetPanel {
         `Remove ${account.email || account.label || account.id} from ${modelName}? This model will be disabled if no enabled account remains. Other model pools and your IDE login are preserved.`,
       ),
     );
-    body.append(
-      button(
-        'Remove account',
-        async () => {
-          requireSuccess(
-            await ipcRenderer.invoke('storage:google-remove-account', { modelName, accountId: account.id }),
-          );
-          quotaCache.clear();
-          close();
-          await state.onModelsChanged();
-        },
-        status,
-      ),
-      button('Cancel', close),
+    const removeBtn = button(
+      'Remove account',
+      async () => {
+        await runFleetAction(
+          async () => {
+            const owner = state.modelList.find((model) => model.name === modelName);
+            const remainingEnabled = Array.isArray(owner?.googleAccounts)
+              ? (owner.googleAccounts as GoogleAccountEntry[]).some(
+                  (item) => item.id !== account.id && item.enabled !== false,
+                )
+              : false;
+            const autoDisabledPool = Boolean(owner && owner.enabled !== false && !remainingEnabled);
+            requireSuccess(
+              await ipcRenderer.invoke('storage:google-remove-account', { modelName, accountId: account.id }),
+            );
+            quotaCache.clear();
+            state.onNotifyConfigChange(
+              autoDisabledPool ? 'new-session' : 'next-request',
+              autoDisabledPool
+                ? `${modelName} was disabled because no enabled Google accounts remain.`
+                : 'Google account removed from pool.',
+            );
+          },
+          { showFleetError: false },
+        );
+        close();
+      },
+      status,
     );
+    removeBtn.classList.add('agy-btn-danger');
+    body.append(removeBtn, button('Cancel', close, undefined, false, 'sm', { bypassBusyGuard: true }));
   }
-  async function runFleetAction(action: () => Promise<void>): Promise<void> {
+  async function runFleetAction(action: () => Promise<void>, options?: { showFleetError?: boolean }): Promise<void> {
     if (state.fleetBusy) throw new Error('Wait for the current account change to finish.');
+    const showFleetError = options?.showFleetError !== false;
     state.fleetBusy = true;
     fleetError = '';
     renderGoogleFleet();
-    const disabledStates = new Map<
-      HTMLButtonElement | HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement,
-      boolean
-    >();
-    const roots = document.querySelectorAll<HTMLElement>('#agy-custom-models-section, #agy-modal-overlay');
+    const disabledControls: (HTMLButtonElement | HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[] = [];
+    const roots = document.querySelectorAll<HTMLElement>(
+      '#agy-custom-models-section, #agy-modal-overlay, .agy-modal-overlay',
+    );
     for (const root of roots) {
       for (const control of root.querySelectorAll<
         HTMLButtonElement | HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
       >('button,input,select,textarea')) {
-        disabledStates.set(control, control.disabled);
+        if (control.dataset.agyBypassBusy === 'true' || control.disabled) continue;
+        control.dataset.agyFleetDisabled = '1';
         control.disabled = true;
+        disabledControls.push(control);
       }
     }
     try {
       await action();
     } catch (error) {
-      fleetError = error instanceof Error ? error.message : String(error);
+      if (showFleetError) fleetError = formatErrorMessage(error, 'Account change failed.');
       throw error;
     } finally {
       // Keep the lock until fresh records replace the old model/group closures.
@@ -553,8 +753,12 @@ export function createGoogleFleetPanel(state: PreloadState): GoogleFleetPanel {
         await state.onModelsChanged();
       } finally {
         state.fleetBusy = false;
-        for (const [control, wasDisabled] of disabledStates) {
-          if (control.isConnected) control.disabled = wasDisabled;
+        for (const control of disabledControls) {
+          if (control.dataset.agyFleetDisabled !== '1') continue;
+          delete control.dataset.agyFleetDisabled;
+          if (control.isConnected && control.dataset.agyLocked !== 'true' && control.dataset.agyBusy !== 'true') {
+            control.disabled = false;
+          }
         }
         renderGoogleFleet();
         void refreshFleetQuotas();
@@ -565,10 +769,16 @@ export function createGoogleFleetPanel(state: PreloadState): GoogleFleetPanel {
     members: ReturnType<typeof fleetMembers>,
     update: (account: GoogleAccountEntry) => GoogleAccountEntry,
     updateAvailability = false,
+    changeReason = 'Google account configuration updated.',
   ): Promise<void> {
     // Read current records and save each owner once. A card is a display grouping;
     // its members retain their original IDs, credentials, projects and endpoints.
-    const current = await storageAPI.getCustomModels();
+    const current = assertIpcArray<CustomModelEntry>(
+      await storageAPI.getCustomModels(),
+      'Could not load custom models.',
+    );
+    let poolAutoDisabled = false;
+    let updatedAny = false;
     for (const owner of current) {
       const selected = new Set(members.filter((m) => m.owner.name === owner.name).map((m) => m.account.id));
       if (!selected.size || !Array.isArray(owner.googleAccounts)) continue;
@@ -576,12 +786,20 @@ export function createGoogleFleetPanel(state: PreloadState): GoogleFleetPanel {
       const updated = accounts.map((account) => (selected.has(account.id) ? update(account) : account));
       const hadEnabled = accounts.some((account) => account.enabled !== false);
       const hasEnabled = updated.some((account) => account.enabled !== false);
+      if (updateAvailability && owner.enabled !== false && !hasEnabled) poolAutoDisabled = true;
       requireSuccess(
         await storageAPI.saveCustomModel({
           ...owner,
           googleAccounts: updated,
           ...(updateAvailability ? { enabled: hasEnabled ? (hadEnabled ? owner.enabled : true) : false } : {}),
         }),
+      );
+      updatedAny = true;
+    }
+    if (updatedAny) {
+      state.onNotifyConfigChange(
+        poolAutoDisabled ? 'new-session' : 'next-request',
+        poolAutoDisabled ? 'Google model pool disabled because no enabled accounts remain.' : changeReason,
       );
     }
   }
@@ -599,15 +817,22 @@ export function createGoogleFleetPanel(state: PreloadState): GoogleFleetPanel {
       button(
         'Save account label',
         async () => {
-          await runFleetAction(() =>
-            updateFleetAccounts(members, (account) => ({ ...account, label: label.value.trim() })),
+          await runFleetAction(
+            () =>
+              updateFleetAccounts(
+                members,
+                (account) => ({ ...account, label: label.value.trim() }),
+                false,
+                'Google account label updated.',
+              ),
+            { showFleetError: false },
           );
           close();
         },
         status,
         true,
       ),
-      button('Cancel', close),
+      button('Cancel', close, undefined, false, 'sm', { bypassBusyGuard: true }),
     );
   }
   function removeFleetMemberships(identity: string, members: ReturnType<typeof fleetMembers>): void {
@@ -624,11 +849,12 @@ export function createGoogleFleetPanel(state: PreloadState): GoogleFleetPanel {
         'Model definitions and other accounts are preserved. Pools without enabled accounts will be disabled.',
       ),
     );
-    body.append(
-      button(
-        'Remove from all pools',
-        async () => {
-          await runFleetAction(async () => {
+    const removeAllBtn = button(
+      'Remove from all pools',
+      async () => {
+        await runFleetAction(
+          async () => {
+            const removedByModel = new Map<string, Set<string>>();
             for (const { owner, account } of members) {
               requireSuccess(
                 await ipcRenderer.invoke('storage:google-remove-account', {
@@ -636,14 +862,44 @@ export function createGoogleFleetPanel(state: PreloadState): GoogleFleetPanel {
                   accountId: account.id,
                 }),
               );
+              let ids = removedByModel.get(owner.name);
+              if (!ids) {
+                ids = new Set<string>();
+                removedByModel.set(owner.name, ids);
+              }
+              ids.add(account.id);
             }
-          });
-          close();
-        },
-        status,
-      ),
-      button('Cancel', close),
+            let autoDisabledPool = false;
+            for (const [ownerName, removedIds] of removedByModel) {
+              const owner = state.modelList.find((model) => model.name === ownerName);
+              if (!owner || owner.enabled === false) continue;
+              const remainingEnabled = Array.isArray(owner.googleAccounts)
+                ? (owner.googleAccounts as GoogleAccountEntry[]).some(
+                    (item) => !removedIds.has(item.id) && item.enabled !== false,
+                  )
+                : false;
+              if (!remainingEnabled) {
+                autoDisabledPool = true;
+                break;
+              }
+            }
+            if (removedByModel.size > 0) {
+              state.onNotifyConfigChange(
+                autoDisabledPool ? 'new-session' : 'next-request',
+                autoDisabledPool
+                  ? 'Google account removed; a model pool with no enabled accounts was disabled.'
+                  : 'Google account removed from fleet.',
+              );
+            }
+          },
+          { showFleetError: false },
+        );
+        close();
+      },
+      status,
     );
+    removeAllBtn.classList.add('agy-btn-danger');
+    body.append(removeAllBtn, button('Cancel', close, undefined, false, 'sm', { bypassBusyGuard: true }));
   }
   function relativeQuotaReset(value: string): string {
     const diff = Date.parse(value) - Date.now();
@@ -679,15 +935,15 @@ export function createGoogleFleetPanel(state: PreloadState): GoogleFleetPanel {
       const title = bucket.groupName || 'Reported quota';
       groups.set(title, [...(groups.get(title) || []), bucket]);
     }
-    for (const [title, buckets] of groups) {
+    for (const [groupTitle, groupBuckets] of groups) {
       const group = element('div', 'agy-quota-group');
-      group.append(element('div', 'agy-quota-group-title', title));
-      for (const bucket of buckets) {
+      group.append(element('div', 'agy-quota-group-title', groupTitle));
+      for (const bucket of groupBuckets) {
         const block = element('div', 'agy-quota-bucket');
         const fraction = bucket.remainingFraction;
         const known = typeof fraction === 'number' && Number.isFinite(fraction);
         block.dataset.exhausted = String(known && fraction <= 0);
-        const title =
+        const bucketTitle =
           bucket.displayName ||
           ({ weekly: 'Weekly limit', five_hour: 'Five-hour limit', daily: 'Daily limit' } as Record<string, string>)[
             bucket.id
@@ -695,7 +951,7 @@ export function createGoogleFleetPanel(state: PreloadState): GoogleFleetPanel {
           bucket.id;
         const heading = element('div', 'agy-quota-heading');
         heading.append(
-          element('span', 'agy-muted', title),
+          element('span', 'agy-muted', bucketTitle),
           element(
             'span',
             'agy-quota-value',
@@ -707,7 +963,7 @@ export function createGoogleFleetPanel(state: PreloadState): GoogleFleetPanel {
           const progress = element('progress');
           progress.max = 1;
           progress.value = Math.max(0, Math.min(1, fraction));
-          progress.setAttribute('aria-label', `${bucket.groupName || ''} ${title} remaining quota`.trim());
+          progress.setAttribute('aria-label', `${bucket.groupName || ''} ${bucketTitle} remaining quota`.trim());
           block.append(progress);
         }
         if (bucket.resetTime) {
@@ -727,6 +983,7 @@ export function createGoogleFleetPanel(state: PreloadState): GoogleFleetPanel {
     if (fleetRefreshing || state.fleetBusy) return;
     const container = document.getElementById('agy-google-account-pool-section');
     if (!container?.isConnected || container.hidden) return;
+    if (fleetCollapsed && !force) return;
     const members = fleetMembers(state.modelList).filter(
       ({ owner, account }) => force || Date.now() - (quotaCache.get(quotaKey(owner, account))?.at || 0) >= 120_000,
     );
@@ -749,7 +1006,7 @@ export function createGoogleFleetPanel(state: PreloadState): GoogleFleetPanel {
           if (fleetEpoch === epoch) quotaCache.set(key, { quota: result.quota, at: Date.now() });
         } catch (error) {
           if (fleetEpoch === epoch)
-            quotaCache.set(key, { error: error instanceof Error ? error.message : String(error), at: Date.now() });
+            quotaCache.set(key, { error: formatErrorMessage(error, 'Could not check quota.'), at: Date.now() });
         }
       }
     } finally {
@@ -773,20 +1030,25 @@ export function createGoogleFleetPanel(state: PreloadState): GoogleFleetPanel {
     const keys = new Set(fleetMembers(state.modelList).map(({ account, owner }) => quotaKey(owner, account)));
     for (const key of quotaCache.keys()) if (!keys.has(key)) quotaCache.delete(key);
     const header = element('div', 'agy-toolbar');
-    const collapse = button(
-      `${fleetCollapsed ? '▸' : '▾'} Google account fleet · ${rows.length} account${rows.length === 1 ? '' : 's'}`,
-      () => {
-        fleetCollapsed = !fleetCollapsed;
-        try {
-          localStorage.setItem('agy_google_fleet_collapsed', String(fleetCollapsed));
-        } catch {}
-        renderGoogleFleet();
-        document.getElementById('agy-fleet-collapse')?.focus({ preventScroll: true });
-      },
-    );
+    const collapse = button('', () => {
+      fleetCollapsed = !fleetCollapsed;
+      try {
+        localStorage.setItem('agy_google_fleet_collapsed', String(fleetCollapsed));
+      } catch {}
+      renderGoogleFleet();
+      document.getElementById('agy-fleet-collapse')?.focus({ preventScroll: true });
+      if (!fleetCollapsed) void refreshFleetQuotas();
+    });
+    collapse.classList.add('agy-fleet-toggle');
     collapse.id = 'agy-fleet-collapse';
     collapse.setAttribute('aria-expanded', String(!fleetCollapsed));
     collapse.setAttribute('aria-controls', 'agy-fleet-details');
+    const chevron = createNativeSvg(NATIVE_CHEVRON_RIGHT_PATH, 14);
+    chevron.classList.add('agy-fleet-chevron');
+    collapse.append(
+      chevron,
+      element('span', '', `Google account fleet · ${rows.length} account${rows.length === 1 ? '' : 's'}`),
+    );
     header.append(collapse);
     const actions = element('div', 'agy-actions');
     const targetPool = element('select', 'no-focus-ring');
@@ -803,7 +1065,7 @@ export function createGoogleFleetPanel(state: PreloadState): GoogleFleetPanel {
       fleetTargetPool = targetPool.value;
     };
     actions.append(targetPool);
-    const add = button('+ Add Account', () => connectFleetAccount(targetPool.value));
+    const add = button('Add account', () => connectFleetAccount(targetPool.value));
     add.id = 'agy-pool-add-account-btn';
     const refresh = button(fleetRefreshing ? 'Refreshing quotas…' : 'Refresh quotas', () => refreshFleetQuotas(true));
     refresh.id = 'agy-fleet-refresh';
@@ -836,13 +1098,25 @@ export function createGoogleFleetPanel(state: PreloadState): GoogleFleetPanel {
       const enabled = fallbackInput.checked;
       try {
         await runFleetAction(async () => {
-          for (const model of await storageAPI.getCustomModels()) {
+          const models = assertIpcArray<CustomModelEntry>(
+            await storageAPI.getCustomModels(),
+            'Could not load custom models.',
+          );
+          let savedAny = false;
+          for (const model of models) {
             if (model.provider !== 'google-cloudcode') continue;
             requireSuccess(
               await storageAPI.saveCustomModel({
                 ...model,
                 googlePool: { ...((model.googlePool as object) || {}), nativeFailoverEnabled: enabled },
               }),
+            );
+            savedAny = true;
+          }
+          if (savedAny) {
+            state.onNotifyConfigChange(
+              'next-request',
+              `Native Google request fallback ${enabled ? 'enabled' : 'disabled'}.`,
             );
           }
         });
@@ -889,14 +1163,25 @@ export function createGoogleFleetPanel(state: PreloadState): GoogleFleetPanel {
         ),
       );
       const accountActions = element('div', 'agy-actions agy-fleet-account-actions');
+      const removeFromFleetBtn = button('Remove from fleet', () => removeFleetMemberships(accountIdentity, members));
+      removeFromFleetBtn.classList.add('agy-btn-danger');
       accountActions.append(
         button(activeCount ? 'Disable account' : 'Enable account', async () => {
-          await runFleetAction(() =>
-            updateFleetAccounts(members, (account) => ({ ...account, enabled: activeCount === 0 }), true),
-          );
+          try {
+            await runFleetAction(() =>
+              updateFleetAccounts(
+                members,
+                (account) => ({ ...account, enabled: activeCount === 0 }),
+                true,
+                activeCount ? 'Google account disabled.' : 'Google account enabled.',
+              ),
+            );
+          } catch {
+            /* runFleetAction displays the persisted error in fleet status. */
+          }
         }),
         button('Edit label', () => editFleetLabel(accountIdentity, members)),
-        button('Remove from fleet', () => removeFleetMemberships(accountIdentity, members)),
+        removeFromFleetBtn,
       );
       cardHeader.append(identity, accountActions);
       card.append(cardHeader);
@@ -936,22 +1221,32 @@ export function createGoogleFleetPanel(state: PreloadState): GoogleFleetPanel {
         renderPoolQuota(quota, cached);
         const rowActions = element('div', 'agy-actions');
         const choose = button(preferred ? 'Automatic' : 'Use preferred', async () => {
-          await runFleetAction(async () => {
-            requireSuccess(
-              await ipcRenderer.invoke('storage:google-select-account', {
-                modelName: owner.name,
-                ...(preferred ? {} : { accountId: account.id }),
-              }),
-            );
-          });
+          try {
+            await runFleetAction(async () => {
+              requireSuccess(
+                await ipcRenderer.invoke('storage:google-select-account', {
+                  modelName: owner.name,
+                  ...(preferred ? {} : { accountId: account.id }),
+                }),
+              );
+              state.onNotifyConfigChange(
+                'next-request',
+                preferred ? 'Google account selection reset to automatic.' : 'Preferred Google account updated.',
+              );
+            });
+          } catch {
+            /* runFleetAction displays the persisted error in fleet status. */
+          }
         });
         choose.disabled = !enabled;
+        const removePoolBtn = button('Remove', () => removeFleetAccount(account, owner.name));
+        removePoolBtn.classList.add('agy-btn-danger');
         rowActions.append(
           choose,
           account.authMode === 'antigravity'
             ? button('Reconnect', () => connectFleetAccount(owner.name, account.id))
             : button('Edit account', () => state.onOpenModelModal(owner)),
-          button('Remove', () => removeFleetAccount(account, owner.name)),
+          removePoolBtn,
         );
         pool.append(quota, rowActions);
         pools.append(pool);
@@ -971,7 +1266,10 @@ export function createGoogleFleetPanel(state: PreloadState): GoogleFleetPanel {
       for (const control of container.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>(
         'button,input,select',
       )) {
-        if (control !== collapse) control.disabled = true;
+        if (control !== collapse && control.dataset.agyBypassBusy !== 'true' && !control.disabled) {
+          control.dataset.agyFleetDisabled = '1';
+          control.disabled = true;
+        }
       }
     }
     restoreScroll();

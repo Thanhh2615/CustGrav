@@ -453,4 +453,204 @@ describe('standaloneService direct handler contracts', () => {
       vi.doUnmock('../proxy');
     }
   });
+
+  it('invalidates model cache before reloading on restart, guards duplicate restart spawns, and hardens BRIDGE error/401 handling', async () => {
+    let directServer: http.Server | undefined;
+    const callOrder: string[] = [];
+    const spawnCalls: Array<{ command: string; args: string[]; env?: NodeJS.ProcessEnv }> = [];
+    const fakeRepo = directory();
+    const fakeCliBin = path.join(fakeRepo, 'packages', 'cli', 'bin.mjs');
+    fs.mkdirSync(path.dirname(fakeCliBin), { recursive: true });
+    fs.writeFileSync(fakeCliBin, 'process.exit(0);\n', 'utf8');
+
+    vi.resetModules();
+    vi.doMock('../src/engine/server', () => ({
+      startProxy: async (opts: { port: number; handleManagement: (req: http.IncomingMessage, res: http.ServerResponse) => boolean }) => {
+        directServer = http.createServer((req, res) => {
+          if (!opts.handleManagement(req, res)) {
+            res.writeHead(404).end();
+          }
+        });
+        servers.push(directServer);
+        await new Promise<void>((resolve) => directServer!.listen(opts.port, '127.0.0.1', resolve));
+        return opts.port;
+      },
+      stopProxy: async () => {
+        if (directServer) {
+          directServer.closeAllConnections();
+          await new Promise<void>((resolve) => directServer!.close(() => resolve()));
+          directServer = undefined;
+        }
+      },
+      loadCustomModels: () => {
+        callOrder.push('loadCustomModels');
+        return [];
+      },
+    }));
+    vi.doMock('../src/engine/model-cache', () => ({
+      invalidateCustomModelsCache: () => {
+        callOrder.push('invalidateCustomModelsCache');
+      },
+    }));
+    vi.doMock('node:child_process', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('node:child_process')>();
+      return {
+        ...actual,
+        spawn: (command: string, args: string[], opts: { env?: NodeJS.ProcessEnv }) => {
+          spawnCalls.push({ command, args, env: opts?.env });
+          const listeners = new Map<string, (...cbArgs: unknown[]) => void>();
+          const child = {
+            once: (event: string, fn: (...cbArgs: unknown[]) => void) => {
+              listeners.set(event, fn);
+              if (event === 'spawn') queueMicrotask(() => fn());
+              return child;
+            },
+            unref: vi.fn(),
+          };
+          return child;
+        },
+      };
+    });
+    vi.doMock('../src/catalog/model-management', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('../src/catalog/model-management')>();
+      return {
+        ...actual,
+        createModelManager: (dir: string, codecArg: Parameters<typeof actual.createModelManager>[1], openExt: Parameters<typeof actual.createModelManager>[2], overrides?: Parameters<typeof actual.createModelManager>[3]) => {
+          const real = actual.createModelManager(dir, codecArg, openExt, overrides);
+          return {
+            ...real,
+            async applyUpstreamUpdate(onApplyUpdate?: Parameters<typeof real.applyUpstreamUpdate>[0]) {
+              const outcome = await onApplyUpdate?.({
+                repoRoot: fakeRepo,
+                fromCommit: '1111111',
+                toCommit: '2222222',
+                dataDir: dir,
+              });
+              return {
+                success: true,
+                mode: outcome?.mode ?? 'built',
+                fromCommit: '1111111',
+                toCommit: '2222222',
+                message: outcome?.message ?? '',
+              };
+            },
+          };
+        },
+      };
+    });
+
+    const { startStandaloneService } = await import('../src/host/loopback-service');
+    const port = await unusedPort();
+    const dataDirectory = directory();
+    const directToken = 'f'.repeat(64);
+    const service = await startStandaloneService({
+      port,
+      dataDirectory,
+      token: directToken,
+      instance: randomUUID(),
+    });
+    const headers = {
+      Authorization: `Bearer ${directToken}`,
+      Origin: `http://127.0.0.1:${port}`,
+      'Content-Type': 'application/json',
+    };
+    try {
+      // 1. storage:restart-runtime invalidates custom models cache BEFORE calling loadCustomModels()
+      const restartRes = await request(port, '/_addon/rpc', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ channel: 'storage:restart-runtime', args: [] }),
+      });
+      expect(restartRes.status).toBe(200);
+      expect(callOrder).toEqual(['invalidateCustomModelsCache', 'loadCustomModels']);
+
+      // 2. onApplyUpstreamUpdate guards duplicate restart spawns and resets after 50s
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const firstApply = JSON.parse(
+        (
+          await request(port, '/_addon/rpc', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ channel: 'storage:apply-upstream-update', args: [] }),
+          })
+        ).text,
+      );
+      expect(firstApply).toMatchObject({ success: true, mode: 'standalone-restart' });
+      expect(spawnCalls).toHaveLength(1);
+      if (process.platform === 'win32') {
+        expect(spawnCalls[0].env?.NoDefaultCurrentDirectoryInExePath).toBe('1');
+      }
+
+      const secondApply = JSON.parse(
+        (
+          await request(port, '/_addon/rpc', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ channel: 'storage:apply-upstream-update', args: [] }),
+          })
+        ).text,
+      );
+      expect(secondApply).toMatchObject({
+        success: true,
+        mode: 'built',
+        message: expect.stringMatching(/already scheduled/i),
+      });
+      expect(spawnCalls).toHaveLength(1);
+
+      vi.advanceTimersByTime(50_000);
+      const thirdApply = JSON.parse(
+        (
+          await request(port, '/_addon/rpc', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ channel: 'storage:apply-upstream-update', args: [] }),
+          })
+        ).text,
+      );
+      expect(thirdApply).toMatchObject({ success: true, mode: 'standalone-restart' });
+      expect(spawnCalls).toHaveLength(2);
+
+      // 3. BRIDGE handles 401 and invalid/null JSON without throwing SyntaxError or TypeError
+      const html = await request(port, '/_addon/', { headers });
+      const script = await request(port, '/_addon/app.js', { headers });
+      const bridgeSource = script.text.split('\n(function(exports,require)')[0];
+      const dom = new JSDOM(html.text, { url: `http://127.0.0.1:${port}/_addon/#token=${directToken}`, runScripts: 'outside-only' });
+      try {
+        let fetchMode: '401' | 'bad-json' | 'null-json' = '401';
+        dom.window.fetch = async () => {
+          if (fetchMode === '401') {
+            return new Response('<html>Unauthorized</html>', { status: 401 });
+          }
+          if (fetchMode === 'bad-json') {
+            return new Response('<html>Bad Gateway</html>', { status: 502 });
+          }
+          return new Response('null', { status: 200, headers: { 'Content-Type': 'application/json' } });
+        };
+        const bridgeApi = dom.window.eval(`${bridgeSource}; bridge;`) as {
+          invoke: (channel: string, ...args: unknown[]) => Promise<unknown>;
+        };
+        await expect(bridgeApi.invoke('storage:get-custom-models')).rejects.toThrow(
+          'Session expired (proxy may have restarted). Run custgrav proxy start --open to reconnect.',
+        );
+        expect(dom.window.document.getElementById('connection-status')?.textContent).toBe(
+          'Session expired (proxy may have restarted). Run custgrav proxy start --open to reconnect.',
+        );
+
+        fetchMode = 'bad-json';
+        await expect(bridgeApi.invoke('storage:get-custom-models')).rejects.toThrow(/restarting or unavailable/i);
+
+        fetchMode = 'null-json';
+        await expect(bridgeApi.invoke('storage:get-custom-models')).rejects.toThrow(/restarting or unavailable/i);
+      } finally {
+        dom.window.close();
+      }
+    } finally {
+      vi.useRealTimers();
+      await service.stop();
+      vi.doUnmock('../src/engine/server');
+      vi.doUnmock('../src/engine/model-cache');
+      vi.doUnmock('../src/catalog/model-management');
+      vi.doUnmock('node:child_process');
+    }
+  });
 });

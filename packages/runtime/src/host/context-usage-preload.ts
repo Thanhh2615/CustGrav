@@ -192,13 +192,16 @@ window.addEventListener('DOMContentLoaded', () => {
     if (stopped || yielded) return;
     const { usage, target, ring } = state;
     const limit = usage?.maxTokens;
-    const hasCount =
+    const validTokens =
       (usage?.source === 'measured' || usage?.source === 'estimated') &&
       typeof usage.currentTokens === 'number' &&
-      Number.isFinite(usage.currentTokens);
+      Number.isFinite(usage.currentTokens)
+        ? usage.currentTokens
+        : undefined;
+    const hasCount = validTokens !== undefined;
     const measured = hasCount && usage?.source === 'measured';
     const estimated = hasCount && usage?.source === 'estimated';
-    const count = hasCount ? usage!.currentTokens! : 0;
+    const count = validTokens ?? 0;
     let description = measured
       ? `Measured context usage: ${count.toLocaleString('en-US')} input tokens`
       : estimated
@@ -253,7 +256,7 @@ window.addEventListener('DOMContentLoaded', () => {
     state.inFlight = true;
     state.lastRequest = Date.now();
     try {
-      const usage: Usage = await ipcRenderer.invoke('storage:get-chat-context-usage', {
+      const response: unknown = await ipcRenderer.invoke('storage:get-chat-context-usage', {
         conversationId: requested.conversationId,
         ...(requested.title ? { title: requested.title } : {}),
         modelName: requested.modelName,
@@ -270,8 +273,22 @@ window.addEventListener('DOMContentLoaded', () => {
         render(state);
         return;
       }
+      if (
+        !response ||
+        typeof response !== 'object' ||
+        Array.isArray(response) ||
+        ('success' in response && (response as { success?: unknown }).success === false)
+      ) {
+        throw new Error('Context usage request failed.');
+      }
+      const rawSource = (response as { source?: unknown }).source;
+      if (rawSource !== 'measured' && rawSource !== 'estimated' && rawSource !== 'unavailable') {
+        throw new Error('Invalid context usage source.');
+      }
+      const usage = response as Usage;
       if (requested.conversationId && usage.conversationId && usage.conversationId !== requested.conversationId) return;
       state.target = current;
+      let resolvedUsage: Usage = usage;
       if (typeof usage.maxTokens === 'number' && Number.isSafeInteger(usage.maxTokens) && usage.maxTokens > 0) {
         if (usage.limitSource === 'public-catalog')
           limits.set(requested.modelName, {
@@ -281,29 +298,39 @@ window.addEventListener('DOMContentLoaded', () => {
           });
       } else {
         const cached = limits.get(requested.modelName);
-        if (cached && Date.now() < cached.expires)
-          Object.assign(usage, { maxTokens: cached.maxTokens, limitSource: cached.limitSource });
+        if (cached && Date.now() < cached.expires) {
+          resolvedUsage = { ...usage, maxTokens: cached.maxTokens, limitSource: cached.limitSource };
+        }
       }
       const hasValidCurrent =
-        (usage.source === 'measured' || usage.source === 'estimated') &&
-        typeof usage.currentTokens === 'number' &&
-        Number.isFinite(usage.currentTokens);
-      const hasValidPrevious =
-        (state.usage?.source === 'measured' || state.usage?.source === 'estimated') &&
-        typeof state.usage.currentTokens === 'number' &&
-        Number.isFinite(state.usage.currentTokens);
-      const sameConversation =
-        !usage.conversationId || !state.usage?.conversationId || usage.conversationId === state.usage.conversationId;
-      if (!hasValidCurrent && hasValidPrevious && sameConversation) {
+        (resolvedUsage.source === 'measured' || resolvedUsage.source === 'estimated') &&
+        typeof resolvedUsage.currentTokens === 'number' &&
+        Number.isFinite(resolvedUsage.currentTokens);
+      const previousUsage = state.usage;
+      const canReusePrevious =
+        previousUsage &&
+        (previousUsage.source === 'measured' || previousUsage.source === 'estimated') &&
+        typeof previousUsage.currentTokens === 'number' &&
+        Number.isFinite(previousUsage.currentTokens) &&
+        Boolean(
+          resolvedUsage.conversationId &&
+          previousUsage.conversationId &&
+          resolvedUsage.conversationId === previousUsage.conversationId,
+        )
+          ? previousUsage
+          : undefined;
+      if (!hasValidCurrent && canReusePrevious) {
         state.usage = {
-          ...state.usage!,
-          ...(usage.conversationId ? { conversationId: usage.conversationId } : {}),
-          ...(typeof usage.maxTokens === 'number' && Number.isSafeInteger(usage.maxTokens) && usage.maxTokens > 0
-            ? { maxTokens: usage.maxTokens, limitSource: usage.limitSource }
+          ...canReusePrevious,
+          conversationId: resolvedUsage.conversationId,
+          ...(typeof resolvedUsage.maxTokens === 'number' &&
+          Number.isSafeInteger(resolvedUsage.maxTokens) &&
+          resolvedUsage.maxTokens > 0
+            ? { maxTokens: resolvedUsage.maxTokens, limitSource: resolvedUsage.limitSource }
             : {}),
         };
       } else {
-        state.usage = usage;
+        state.usage = resolvedUsage;
       }
       render(state);
     } catch {
@@ -327,18 +354,20 @@ window.addEventListener('DOMContentLoaded', () => {
     syncCoexistenceState();
     if (yielded || document.hidden) return;
     if (!namesPending && Date.now() - namesAt > 30_000) {
-      namesAt = Date.now();
       namesPending = true;
       void ipcRenderer
         .invoke('storage:get-custom-models')
-        .then((models: { name?: string; displayName?: string }[]) => {
-          if (stopped || yielded) return;
-          customNames = Array.isArray(models)
-            ? models
-                .flatMap((model) => [model.displayName, model.name])
-                .filter((name): name is string => typeof name === 'string')
-                .map((name) => name.toLowerCase())
-            : [];
+        .then((models: unknown) => {
+          if (stopped || yielded || !Array.isArray(models)) return;
+          namesAt = Date.now();
+          customNames = models
+            .flatMap((model) =>
+              model && typeof model === 'object'
+                ? [(model as { displayName?: unknown }).displayName, (model as { name?: unknown }).name]
+                : [],
+            )
+            .filter((name): name is string => typeof name === 'string')
+            .map((name) => name.toLowerCase());
           schedule();
         })
         .catch(() => {})

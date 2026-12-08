@@ -505,6 +505,64 @@ describe('MEDIUM #4 & P1 #8: IPC sender validation & updater helper reliability'
     expect(logText).toContain('skipped relaunching Antigravity');
     expect(path.isAbsolute(resolveNodeExecutable())).toBe(true);
   });
+
+  it('updater helper does not follow a dangling symlink at logPath', () => {
+    const dir = makeTempDir('custgrav-updater-dangling-');
+    const binPath = path.join(dir, 'mock-bin.mjs');
+    const fakeApp = path.join(dir, 'fake-app.mjs');
+    const helperPath = path.join(dir, 'custgrav-apply-update-dangling.mjs');
+    const logPath = path.join(dir, 'custgrav-update.log');
+    const danglingTarget = path.join(dir, 'outside-target.txt');
+    fs.writeFileSync(binPath, 'process.exit(1);\n', 'utf8');
+    fs.writeFileSync(fakeApp, 'process.exit(0);\n', 'utf8');
+
+    const source = buildDesktopUpdateHelperSource({
+      parentPid: 999_999_999,
+      repoRoot: dir,
+      binPath,
+      resourcesPath: dir,
+      dataDir: dir,
+      appExecPath: fakeApp,
+      logPath,
+      patchLanguageServer: false,
+    });
+
+    // Deterministic dangling-symlink simulation (existsSync=false, lstatSync.isSymbolicLink()=true)
+    const simHelperPath = path.join(dir, 'sim-helper.mjs');
+    const simRunnerPath = path.join(dir, 'sim-runner.mjs');
+    fs.writeFileSync(simHelperPath, source, 'utf8');
+    fs.writeFileSync(
+      simRunnerPath,
+      [
+        "import fs from 'node:fs';",
+        "import { pathToFileURL } from 'node:url';",
+        `const targetLog = ${JSON.stringify(logPath)};`,
+        'const origExists = fs.existsSync.bind(fs);',
+        'const origLstat = fs.lstatSync.bind(fs);',
+        'fs.existsSync = (p) => (p === targetLog ? false : origExists(p));',
+        'fs.lstatSync = (p, ...rest) => (p === targetLog ? { isSymbolicLink: () => true } : origLstat(p, ...rest));',
+        `await import(pathToFileURL(${JSON.stringify(simHelperPath)}).href);`,
+      ].join('\n'),
+      'utf8',
+    );
+    execFileSync(process.execPath, [simRunnerPath], { timeout: 15_000, windowsHide: true });
+    expect(fs.existsSync(logPath)).toBe(false);
+
+    // Real OS dangling symlink check when OS permits file symlinks without elevation
+    let createdRealSymlink = false;
+    try {
+      fs.symlinkSync(danglingTarget, logPath, 'file');
+      createdRealSymlink = true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'EPERM' && code !== 'EACCES') throw error;
+    }
+    if (createdRealSymlink) {
+      fs.writeFileSync(helperPath, source, 'utf8');
+      execFileSync(process.execPath, [helperPath], { timeout: 15_000, windowsHide: true });
+      expect(fs.existsSync(danglingTarget)).toBe(false);
+    }
+  });
 });
 
 describe('MEDIUM #5: URL & electron-log redaction helpers', () => {

@@ -45,6 +45,74 @@ export interface ReasoningEffortTarget {
   apiFormat?: string;
 }
 
+export interface GatewayReconcileOptions {
+  gatewayOrigin: string;
+  pruneRemoved?: boolean;
+}
+
+export interface GatewayReconcileResult {
+  added: number;
+  updated: number;
+  removed: number;
+  skippedCollisions: number;
+  count: number;
+  changed: boolean;
+}
+
+const GATEWAY_PRESERVED_LOCAL_FIELDS = [
+  'enabled',
+  'reasoningEffort',
+  'compactionThresholdPercent',
+  'compactionReasoningEffort',
+  'nativeRoles',
+  'fallbackModels',
+  'maxRetries',
+  'timeoutMs',
+] as const;
+
+export function parseUrlOrigin(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  try {
+    return new URL(value).origin;
+  } catch {
+    return undefined;
+  }
+}
+
+function canonicalValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => canonicalValue(item));
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const child = (value as Record<string, unknown>)[key];
+      if (child !== undefined) out[key] = canonicalValue(child);
+    }
+    return out;
+  }
+  return value;
+}
+
+function safeDecodeSecret(value: string | undefined, codec: SecretCodec): string | undefined {
+  try {
+    return decodeSecret(value, codec);
+  } catch {
+    return undefined;
+  }
+}
+
+function gatewayEntriesEqual(prev: ModelEntry, next: ModelEntry, codec: SecretCodec): boolean {
+  const prevSecret = safeDecodeSecret(prev.apiKey, codec);
+  const nextSecret = safeDecodeSecret(next.apiKey, codec);
+  if (prevSecret === undefined || nextSecret === undefined || prevSecret !== nextSecret) return false;
+  const prevRest = { ...prev };
+  delete prevRest.apiKey;
+  delete prevRest.encrypted;
+  const nextRest = { ...next };
+  delete nextRest.apiKey;
+  delete nextRest.encrypted;
+  return JSON.stringify(canonicalValue(prevRest)) === JSON.stringify(canonicalValue(nextRest));
+}
+
 export interface ModelEntry {
   name: string;
   provider: string;
@@ -161,6 +229,10 @@ export function hasEncryptedSecretPrefix(value: unknown): value is string {
 
 export function isMaskedSecret(value: unknown): boolean {
   return typeof value === 'string' && (value === '********' || /^\*{3,}$/.test(value));
+}
+
+function nonEmptyEmail(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value : undefined;
 }
 
 export function decodeSecret(value: string | undefined, codec: SecretCodec): string {
@@ -471,6 +543,10 @@ export class ModelStore {
         const stored = previous.find((item) => item.id === account.id);
         const pending = this.pendingAccount?.(account.id);
         const source = stored || pending;
+        if (!nonEmptyEmail(account.email)) {
+          const fallbackEmail = nonEmptyEmail(stored?.email) ?? nonEmptyEmail(pending?.email);
+          if (fallbackEmail) account.email = fallbackEmail;
+        }
         for (const field of ['accessToken', 'refreshToken', 'clientSecret']) {
           const value = account[field];
           if (isMaskedSecret(value) || value === undefined) {
@@ -664,6 +740,117 @@ export class ModelStore {
 
   importAsync(payload: unknown): Promise<number> {
     return this.withWriteLockAsync(() => this.applyImport(payload));
+  }
+
+  private applyReconcileGatewayModels(
+    incoming: ModelEntry[],
+    options: GatewayReconcileOptions,
+  ): GatewayReconcileResult {
+    const targetOrigin = parseUrlOrigin(options.gatewayOrigin);
+    if (!targetOrigin) throw new Error('Invalid gateway origin');
+    const pruneRemoved = options.pruneRemoved !== false;
+    const models = this.read();
+    const seen = new Set<string>();
+    const incomingGatewayNames = new Set<string>();
+    let added = 0;
+    let updated = 0;
+    let removed = 0;
+    let skippedCollisions = 0;
+
+    for (const item of incoming) {
+      const normalizedName = item.name?.startsWith('models/') ? item.name : `models/${item.name || ''}`;
+      if (seen.has(normalizedName)) throw new Error(`Duplicate model in gateway sync: ${normalizedName}`);
+      seen.add(normalizedName);
+
+      const index = models.findIndex((m) => m.name === normalizedName);
+      const existing = index >= 0 ? models[index] : undefined;
+      if (existing && existing.gateway !== true) {
+        skippedCollisions += 1;
+        continue;
+      }
+
+      incomingGatewayNames.add(normalizedName);
+      const candidate: ModelEntry = { ...item, name: normalizedName, gateway: true };
+      if (existing) {
+        for (const field of GATEWAY_PRESERVED_LOCAL_FIELDS) {
+          if (existing[field] !== undefined) {
+            (candidate as Record<string, unknown>)[field] = existing[field];
+          }
+        }
+        const existingDisplay = typeof existing.displayName === 'string' ? existing.displayName.trim() : '';
+        const slug = normalizedName.replace(/^models\/gateway-/, '');
+        const defaultExtLabel = `${typeof existing.externalModelName === 'string' ? existing.externalModelName : ''} (Gateway)`;
+        const defaultSlugLabel = `${slug} (Gateway)`;
+        if (existingDisplay && existingDisplay !== defaultExtLabel && existingDisplay !== defaultSlugLabel) {
+          candidate.displayName = existing.displayName;
+        }
+      }
+
+      const prepared = this.prepare(candidate, existing);
+      if (existing?.customHeaders !== undefined) {
+        prepared.customHeaders = existing.customHeaders;
+        if (existing.encryptedHeaders !== undefined) {
+          prepared.encryptedHeaders = existing.encryptedHeaders;
+        }
+      }
+
+      if (!existing) {
+        models.push(prepared);
+        added += 1;
+      } else if (!gatewayEntriesEqual(existing, prepared, this.codec)) {
+        models[index] = prepared;
+        updated += 1;
+      }
+    }
+
+    let nextModels = models;
+    if (pruneRemoved) {
+      const removedNames = new Set<string>();
+      nextModels = models.filter((entry) => {
+        if (
+          entry.gateway === true &&
+          parseUrlOrigin(entry.apiUrl) === targetOrigin &&
+          !incomingGatewayNames.has(entry.name)
+        ) {
+          removedNames.add(entry.name);
+          removed += 1;
+          return false;
+        }
+        return true;
+      });
+      if (removedNames.size > 0) {
+        nextModels = nextModels.map((entry) =>
+          Array.isArray(entry.fallbackModels)
+            ? { ...entry, fallbackModels: entry.fallbackModels.filter((fb) => !removedNames.has(fb)) }
+            : entry,
+        );
+      }
+    }
+
+    const changed = added > 0 || updated > 0 || removed > 0;
+    if (changed) {
+      writeJsonAtomic(this.filename, { models: nextModels });
+      this.syncCatalog(nextModels);
+    }
+    return {
+      added,
+      updated,
+      removed,
+      skippedCollisions,
+      count: incomingGatewayNames.size,
+      changed,
+    };
+  }
+
+  reconcileGatewayModels(incoming: ModelEntry[], options: GatewayReconcileOptions): GatewayReconcileResult {
+    return this.withWriteLock(() => this.applyReconcileGatewayModels(incoming, options));
+  }
+
+  reconcileGatewayModelsAsync(
+    incoming: ModelEntry[],
+    options: GatewayReconcileOptions,
+  ): Promise<GatewayReconcileResult> {
+    return this.withWriteLockAsync(() => this.applyReconcileGatewayModels(incoming, options));
   }
 
   export(): { version: number; models: ModelEntry[] } {

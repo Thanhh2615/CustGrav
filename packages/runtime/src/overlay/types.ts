@@ -229,6 +229,19 @@ export interface GatewayConfig {
   url: string;
   token: string;
   dashboardUrl: string;
+  autoSync?: boolean;
+}
+export interface GatewaySyncResult {
+  success: boolean;
+  status: 'synced' | 'unchanged' | 'skipped' | 'offline';
+  added: number;
+  updated: number;
+  removed: number;
+  skippedCollisions: number;
+  count: number;
+  changed: boolean;
+  reason?: string;
+  error?: string;
 }
 export interface GoogleAccountEntry {
   id: string;
@@ -363,11 +376,11 @@ export interface QuotaCacheEntry {
   at: number;
 }
 
-export interface PickerSearchController {
-  menu: HTMLElement;
-  update: () => void;
-  refresh: () => Promise<void>;
-  cleanup: () => void;
+export type PendingApplyScope = 'restart-required' | 'new-session' | 'next-request';
+
+export interface PendingApplyNotice {
+  scope: PendingApplyScope;
+  reason: string;
 }
 
 export interface GoogleFleetPanel {
@@ -394,6 +407,8 @@ export interface PickerObserver {
   syncModelTriggerEffort: (sourceModels?: CustomModelEntry[]) => void;
   setupInjectionObserver: () => void;
   getCustomModelsForInjection: () => Promise<CustomModelEntry[]>;
+  notifyConfigChange: (scope: PendingApplyScope, reason: string) => void;
+  requestRestart: () => void;
 }
 
 export interface PreloadState {
@@ -406,9 +421,12 @@ export interface PreloadState {
   knownNativeLabels: Set<string>;
   customCatalogLabels: Map<string, string>;
   ambiguousCustomModels: Set<string>;
+  pendingApplyNotice: PendingApplyNotice | undefined;
   onSyncModelTriggerEffort: (sourceModels?: CustomModelEntry[]) => void;
   onRenderCustomModelsList: () => Promise<void>;
   onModelsChanged: () => Promise<void>;
+  onNotifyConfigChange: (scope: PendingApplyScope, reason: string) => void;
+  onRequestRestart: () => void;
   onRenderGoogleFleet: () => void;
   onRefreshFleetQuotas: (force?: boolean) => Promise<void>;
   onFindSettingsMount: () => HTMLElement | null;
@@ -431,9 +449,12 @@ export function createPreloadState(): PreloadState {
     knownNativeLabels: new Set<string>(),
     customCatalogLabels: new Map<string, string>(),
     ambiguousCustomModels: new Set<string>(),
+    pendingApplyNotice: undefined,
     onSyncModelTriggerEffort: () => {},
     onRenderCustomModelsList: async () => {},
     onModelsChanged: async () => {},
+    onNotifyConfigChange: () => {},
+    onRequestRestart: () => {},
     onRenderGoogleFleet: () => {},
     onRefreshFleetQuotas: async () => {},
     onFindSettingsMount: () => null,
@@ -483,9 +504,37 @@ export const storageAPI = {
   applyUpstreamUpdate: (): Promise<ApplyUpdateResult> => ipcRenderer.invoke('storage:apply-upstream-update'),
   openUpstreamUrl: (url: string): Promise<ActionResult> => ipcRenderer.invoke('storage:open-upstream-url', url),
   restartRuntime: (): Promise<RestartRuntimeResult> => ipcRenderer.invoke('storage:restart-runtime'),
+  syncGatewayModels: (options?: {
+    force?: boolean;
+    bypassEtag?: boolean;
+    minIntervalMs?: number;
+  }): Promise<GatewaySyncResult | undefined> => ipcRenderer.invoke('storage:sync-gateway-models', options),
 };
 
-export const requireSuccess = (result: ActionResult): ActionResult => {
+export function requireSuccess<T extends ActionResult>(result: T): T {
   if (!result?.success) throw new Error(result?.error || 'The operation could not be completed.');
   return result;
-};
+}
+
+export function assertIpcValue<T>(value: unknown, fallbackError: string): T {
+  if (value && typeof value === 'object' && 'success' in value && (value as { success?: unknown }).success === false) {
+    const err = (value as { error?: unknown }).error;
+    throw new Error(typeof err === 'string' && err.trim() ? err : fallbackError);
+  }
+  return value as T;
+}
+
+export function assertIpcArray<T>(value: unknown, fallbackError: string): T[] {
+  const checked = assertIpcValue<unknown>(value, fallbackError);
+  if (!Array.isArray(checked)) throw new Error(fallbackError);
+  return checked as T[];
+}
+
+export function formatErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message.trim()) return error.message;
+  if (typeof error === 'string') {
+    const cleaned = error.replace(/^Error:\s*/i, '').trim();
+    if (cleaned) return cleaned;
+  }
+  return fallback;
+}

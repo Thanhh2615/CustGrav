@@ -5,12 +5,16 @@ import { runInContext } from 'node:vm';
 import { JSDOM } from 'jsdom';
 import ts from 'typescript';
 
-const preload = ts.transpileModule(readFileSync(resolve('packages/runtime/src/host/context-usage-preload.ts'), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-}).outputText;
+const preload = ts.transpileModule(
+  readFileSync(resolve('packages/runtime/src/host/context-usage-preload.ts'), 'utf8'),
+  {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  },
+).outputText;
 const idA = 'aaaaaaaa-1111-2222-3333-444444444444';
 const idB = 'bbbbbbbb-1111-2222-3333-444444444444';
-const composer = '<div data-testid="agent-input-box"><textarea></textarea><button data-testid="model-selector-trigger">Exact model</button></div>';
+const composer =
+  '<div data-testid="agent-input-box"><textarea></textarea><button data-testid="model-selector-trigger">Exact model</button></div>';
 const windows: JSDOM[] = [];
 const settle = () => new Promise<void>((done) => setImmediate(done));
 afterEach(() => {
@@ -21,18 +25,22 @@ afterEach(() => {
 });
 async function fixture(html = composer, route = `/c/${idA}`) {
   const dom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`, {
-    url: `https://app.example${route}`, runScripts: 'outside-only', pretendToBeVisual: true,
+    url: `https://app.example${route}`,
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
   });
   windows.push(dom);
   await new Promise<void>((done) => dom.window.addEventListener('DOMContentLoaded', () => done(), { once: true }));
   const requests: { payload: any; resolve: (value: any) => void }[] = [];
   const invoke = vi.fn((channel: string, payload?: unknown) => {
     if (channel === 'storage:get-custom-models') return Promise.resolve([]);
-    if (channel === 'storage:get-chat-context-usage') return new Promise((resolve) => requests.push({ payload, resolve }));
+    if (channel === 'storage:get-chat-context-usage')
+      return new Promise((resolve) => requests.push({ payload, resolve }));
     throw new Error(`Unexpected IPC ${channel}`);
   });
   Object.assign(dom.getInternalVMContext(), {
-    exports: {}, require: (name: string) => {
+    exports: {},
+    require: (name: string) => {
       if (name !== 'electron') throw new Error(`Sandbox dependency ${name}`);
       return { ipcRenderer: { invoke } };
     },
@@ -40,7 +48,12 @@ async function fixture(html = composer, route = `/c/${idA}`) {
   runInContext(preload, dom.getInternalVMContext());
   dom.window.dispatchEvent(new dom.window.Event('DOMContentLoaded'));
   await settle();
-  return { dom, requests, invoke, ring: () => dom.window.document.querySelector<HTMLButtonElement>('[data-agy-context-ring]')! };
+  return {
+    dom,
+    requests,
+    invoke,
+    ring: () => dom.window.document.querySelector<HTMLButtonElement>('[data-agy-context-ring]')!,
+  };
 }
 describe('reactive context ring', () => {
   it('mounts after native renderer hydration and identifies estimates honestly', async () => {
@@ -48,7 +61,13 @@ describe('reactive context ring', () => {
     expect(f.ring()).toBeNull();
     f.dom.window.document.body.innerHTML = composer;
     await vi.waitFor(() => expect(f.requests).toHaveLength(1));
-    f.requests[0].resolve({ conversationId: idA, source: 'estimated', currentTokens: 1234, maxTokens: 85000, limitSource: 'configured' });
+    f.requests[0].resolve({
+      conversationId: idA,
+      source: 'estimated',
+      currentTokens: 1234,
+      maxTokens: 85000,
+      limitSource: 'configured',
+    });
     await settle();
     expect(f.ring().title).toContain('Visible transcript estimate: ~1,234 tokens');
     expect(f.ring().title).toContain('85,000 context limit (configured)');
@@ -80,14 +99,23 @@ describe('reactive context ring', () => {
     await settle();
     expect(f.requests[1].payload.modelName).toBe('Different model');
     expect(f.ring().title).not.toContain('999,999');
-    f.requests[1].resolve({ conversationId: idA, source: 'estimated', currentTokens: 500, maxTokens: 42000, limitSource: 'configured' });
+    f.requests[1].resolve({
+      conversationId: idA,
+      source: 'estimated',
+      currentTokens: 500,
+      maxTokens: 42000,
+      limitSource: 'configured',
+    });
     await settle();
     expect(f.ring().title).toContain('42,000');
   });
 
   it('never reads __reactFiber/__reactInternalInstance or last-used storage as the open conversation', async () => {
     const f = await fixture(composer, '/');
-    const box = f.dom.window.document.querySelector('[data-testid="agent-input-box"]') as unknown as Record<string, unknown>;
+    const box = f.dom.window.document.querySelector('[data-testid="agent-input-box"]') as unknown as Record<
+      string,
+      unknown
+    >;
     box.__reactFiberFixture = {
       memoizedProps: {
         conversationId: idA,
@@ -116,7 +144,9 @@ describe('reactive context ring', () => {
     expect(f.requests.length).toBeGreaterThanOrEqual(3);
     expect(f.requests.at(-1)!.payload).toMatchObject({ modelName: 'Exact model', discoverLimit: true });
     expect(
-      f.requests.every((request) => request.payload.conversationId === undefined && request.payload.title === undefined),
+      f.requests.every(
+        (request) => request.payload.conversationId === undefined && request.payload.title === undefined,
+      ),
     ).toBe(true);
   });
 
@@ -145,7 +175,8 @@ describe('reactive context ring', () => {
 
   it('locates the actual 2.23 Lexical composer and its sibling model toolbar after hydration', async () => {
     const f = await fixture('');
-    f.dom.window.document.body.innerHTML = '<main><section><div class="relative w-full">' +
+    f.dom.window.document.body.innerHTML =
+      '<main><section><div class="relative w-full">' +
       '<div role="combobox" contenteditable="true" aria-label="Message input" data-lexical-editor="true"></div></div>' +
       '<div class="toolbar"><button data-testid="model-selector-trigger" aria-label="Select model, current: Exact model">' +
       '<span>Exact model</span></button></div></section></main>';
@@ -156,7 +187,8 @@ describe('reactive context ring', () => {
   });
 
   it('creates one inline ring when native 2.23 marks both the editor and model toolbar no-focus-agent-input', async () => {
-    const native = '<main><div class="no-focus-agent-input"><div data-testid="agent-input-box">' +
+    const native =
+      '<main><div class="no-focus-agent-input"><div data-testid="agent-input-box">' +
       '<div class="relative w-full"><div role="combobox" contenteditable="true" aria-label="Message input" data-lexical-editor="true"></div></div>' +
       '<div class="min-w-0 no-focus-agent-input"><div class="min-w-0">' +
       '<button data-testid="model-selector-trigger" aria-label="Select model, current: Exact model" class="flex"><span>Exact model</span></button>' +
@@ -196,9 +228,14 @@ describe('reactive context ring', () => {
   });
 
   it('yields completely when data-agy-powertools-context-ring="active" is present before startup and resumes when removed', async () => {
-    const dom = new JSDOM(`<!doctype html><html data-agy-powertools-context-ring="active"><body>${composer}</body></html>`, {
-      url: `https://app.example/c/${idA}`, runScripts: 'outside-only', pretendToBeVisual: true,
-    });
+    const dom = new JSDOM(
+      `<!doctype html><html data-agy-powertools-context-ring="active"><body>${composer}</body></html>`,
+      {
+        url: `https://app.example/c/${idA}`,
+        runScripts: 'outside-only',
+        pretendToBeVisual: true,
+      },
+    );
     windows.push(dom);
     await new Promise<void>((done) => dom.window.addEventListener('DOMContentLoaded', () => done(), { once: true }));
     const invoke = vi.fn((channel: string) =>
@@ -226,7 +263,10 @@ describe('reactive context ring', () => {
     dom.window.document.documentElement.removeAttribute('data-agy-powertools-context-ring');
     await vi.waitFor(() => {
       expect(dom.window.document.querySelector('[data-agy-context-ring]')).toBeTruthy();
-      expect(invoke).toHaveBeenCalledWith('storage:get-chat-context-usage', expect.objectContaining({ conversationId: idA }));
+      expect(invoke).toHaveBeenCalledWith(
+        'storage:get-chat-context-usage',
+        expect.objectContaining({ conversationId: idA }),
+      );
     });
   });
 
@@ -269,7 +309,9 @@ describe('reactive context ring', () => {
 
   it('skips refresh while document.hidden is true and catches up on visibilitychange', async () => {
     const dom = new JSDOM(`<!doctype html><html><body>${composer}</body></html>`, {
-      url: `https://app.example/c/${idA}`, runScripts: 'outside-only', pretendToBeVisual: true,
+      url: `https://app.example/c/${idA}`,
+      runScripts: 'outside-only',
+      pretendToBeVisual: true,
     });
     windows.push(dom);
     Object.defineProperty(dom.window.document, 'hidden', { configurable: true, get: () => hidden });
@@ -295,17 +337,22 @@ describe('reactive context ring', () => {
     hidden = false;
     dom.window.document.dispatchEvent(new dom.window.Event('visibilitychange'));
     await vi.waitFor(() => {
-      expect(invoke).toHaveBeenCalledWith('storage:get-chat-context-usage', expect.objectContaining({ conversationId: idA }));
+      expect(invoke).toHaveBeenCalledWith(
+        'storage:get-chat-context-usage',
+        expect.objectContaining({ conversationId: idA }),
+      );
     });
   });
 
   it('strips .agy-trigger-effort and native .opacity-70 effort spans from model trigger labels', async () => {
-    const customHtml = '<div data-testid="agent-input-box"><textarea></textarea>' +
+    const customHtml =
+      '<div data-testid="agent-input-box"><textarea></textarea>' +
       '<button data-testid="model-selector-trigger"><span>Claude Opus 4.6<span class="opacity-70 agy-trigger-effort"> High</span></span></button></div>';
     const f1 = await fixture(customHtml);
     expect(f1.requests[0].payload.modelName).toBe('Claude Opus 4.6');
 
-    const nativeHtml = '<div data-testid="agent-input-box"><textarea></textarea>' +
+    const nativeHtml =
+      '<div data-testid="agent-input-box"><textarea></textarea>' +
       '<button data-testid="model-selector-trigger"><span>Claude Sonnet 4.6</span><span class="opacity-70"> Medium</span></button></div>';
     const f2 = await fixture(nativeHtml);
     expect(f2.requests[0].payload.modelName).toBe('Claude Sonnet 4.6');
@@ -341,7 +388,8 @@ describe('reactive context ring', () => {
   });
 
   it('passes conversation title and accepts backend-resolved conversationId when DOM omits ID', async () => {
-    const titled = '<div data-testid="conversation-view" data-conversation-title="Refactor Auth">' +
+    const titled =
+      '<div data-testid="conversation-view" data-conversation-title="Refactor Auth">' +
       '<div data-testid="agent-input-box"><textarea></textarea><button data-testid="model-selector-trigger">Exact model</button></div></div>';
     const f = await fixture(titled, '/');
     expect(f.requests).toHaveLength(1);
@@ -357,5 +405,116 @@ describe('reactive context ring', () => {
     await settle();
     expect(f.ring().title).toContain('~2,400 tokens');
     expect(f.ring().title).not.toContain('could not be identified');
+  });
+
+  it('ignores { success: false, error } IPC error envelopes without storing them into state.usage', async () => {
+    const f = await fixture();
+    expect(f.requests).toHaveLength(1);
+    f.requests[0].resolve({
+      success: false,
+      error: 'Database unavailable',
+      maxTokens: 77_777,
+      limitSource: 'public-catalog',
+    });
+    await settle();
+    expect(f.ring().title).toContain('Context usage unavailable');
+    expect(f.ring().title).not.toContain('Database unavailable');
+    expect(f.ring().title).not.toContain('77,777');
+    expect(f.ring().textContent).toBe('?');
+
+    f.dom.window.dispatchEvent(new f.dom.window.Event('focus'));
+    await settle();
+    expect(f.requests).toHaveLength(2);
+    f.requests[1].resolve({
+      conversationId: idA,
+      source: 'measured',
+      currentTokens: 12_345,
+      maxTokens: 100_000,
+      limitSource: 'configured',
+    });
+    await settle();
+    expect(f.ring().title).toContain('12,345');
+    expect(f.ring().textContent).toBe('');
+
+    f.dom.window.dispatchEvent(new f.dom.window.Event('focus'));
+    await settle();
+    expect(f.requests).toHaveLength(3);
+    f.requests[2].resolve({ success: false, error: 'Temporary failure' });
+    await settle();
+    expect(f.ring().title).toContain('12,345');
+    expect(f.ring().title).not.toContain('Temporary failure');
+    expect(f.ring().textContent).toBe('');
+  });
+
+  it('does not carry stale token counts onto an unidentified new chat', async () => {
+    const titled =
+      '<div data-testid="conversation-view" data-conversation-title="Project Chat">' +
+      '<div data-testid="agent-input-box"><textarea></textarea><button data-testid="model-selector-trigger">Exact model</button></div></div>';
+    const f = await fixture(titled, '/');
+    expect(f.requests).toHaveLength(1);
+    f.requests[0].resolve({
+      conversationId: idA,
+      source: 'measured',
+      currentTokens: 15_000,
+      maxTokens: 128_000,
+      limitSource: 'configured',
+    });
+    await settle();
+    expect(f.ring().title).toContain('15,000');
+
+    f.dom.window.dispatchEvent(new f.dom.window.Event('focus'));
+    await settle();
+    expect(f.requests).toHaveLength(2);
+    f.requests[1].resolve({
+      conversationId: '',
+      source: 'unavailable',
+      maxTokens: 128_000,
+      limitSource: 'configured',
+    });
+    await settle();
+    expect(f.ring().title).toContain('Context usage unavailable');
+    expect(f.ring().title).not.toContain('15,000');
+    expect(f.ring().textContent).toBe('?');
+  });
+
+  it('retries storage:get-custom-models on the next refresh after a failed fetch and caches once it succeeds', async () => {
+    const dom = new JSDOM(`<!doctype html><html><body>${composer}</body></html>`, {
+      url: `https://app.example/c/${idA}`,
+      runScripts: 'outside-only',
+      pretendToBeVisual: true,
+    });
+    windows.push(dom);
+    await new Promise<void>((done) => dom.window.addEventListener('DOMContentLoaded', () => done(), { once: true }));
+    let modelCalls = 0;
+    const invoke = vi.fn((channel: string) => {
+      if (channel === 'storage:get-custom-models') {
+        modelCalls++;
+        if (modelCalls === 1) return Promise.reject(new Error('IPC not ready'));
+        return Promise.resolve([{ name: 'custom/alpha', displayName: 'Alpha Custom' }]);
+      }
+      if (channel === 'storage:get-chat-context-usage') {
+        return Promise.resolve({ conversationId: idA, source: 'unavailable' });
+      }
+      throw new Error(`Unexpected IPC ${channel}`);
+    });
+    Object.assign(dom.getInternalVMContext(), {
+      exports: {},
+      require: (name: string) => {
+        if (name !== 'electron') throw new Error(`Sandbox dependency ${name}`);
+        return { ipcRenderer: { invoke } };
+      },
+    });
+    runInContext(preload, dom.getInternalVMContext());
+    dom.window.dispatchEvent(new dom.window.Event('DOMContentLoaded'));
+    await settle();
+    expect(modelCalls).toBe(1);
+
+    dom.window.dispatchEvent(new dom.window.Event('focus'));
+    await settle();
+    expect(modelCalls).toBe(2);
+
+    dom.window.dispatchEvent(new dom.window.Event('focus'));
+    await settle();
+    expect(modelCalls).toBe(2);
   });
 });

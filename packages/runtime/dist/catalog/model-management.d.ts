@@ -1,3 +1,4 @@
+import * as http from 'node:http';
 import { ModelStore, ModelEntry, ReasoningEffortTarget, SecretCodec } from '../vault/model-store';
 import type { CustomModelPricing } from './catalog-manifest';
 import { type ApiFormat } from './providers';
@@ -27,6 +28,25 @@ export interface GatewayConnection {
     url: string;
     token?: string;
     dashboardUrl?: string;
+    autoSync?: boolean;
+}
+export interface GatewaySyncOptions {
+    force?: boolean;
+    bypassEtag?: boolean;
+    minIntervalMs?: number;
+}
+export type GatewaySyncReason = 'disabled' | 'unconfigured' | 'cooldown' | 'not-modified' | 'no-diff' | 'error';
+export interface GatewaySyncResult {
+    success: true;
+    status: 'synced' | 'unchanged' | 'skipped' | 'offline';
+    added: number;
+    updated: number;
+    removed: number;
+    skippedCollisions: number;
+    count: number;
+    changed: boolean;
+    reason?: GatewaySyncReason;
+    error?: string;
 }
 export interface DiscoveredModel {
     id: string;
@@ -45,6 +65,7 @@ export declare function checkedUrl(value: string): URL;
 export declare function requestJson(urlValue: string, headers?: Record<string, string>, allowUnauthorized?: boolean, method?: 'GET' | 'POST', body?: string, timeoutMs?: number): Promise<{
     status: number;
     data: unknown;
+    headers?: http.IncomingHttpHeaders;
 }>;
 export declare function modelListUrl(apiUrl: string, format: string, provider?: string): string;
 export declare function parseModels(data: unknown, provider?: string): DiscoveredModel[];
@@ -272,6 +293,7 @@ export declare function createModelManager(directory: string, codec: SecretCodec
         }[];
     }>;
     getGateway(): {
+        autoSync?: boolean;
         token: string;
         url: string;
         dashboardUrl?: string;
@@ -288,6 +310,7 @@ export declare function createModelManager(directory: string, codec: SecretCodec
         success: boolean;
         count: number;
     }>;
+    syncGatewayModels(options?: GatewaySyncOptions): Promise<GatewaySyncResult>;
     openDashboard(): Promise<{
         success: boolean;
     }>;
@@ -343,6 +366,7 @@ export declare function createModelManager(directory: string, codec: SecretCodec
         updateCommand?: undefined;
         code?: undefined;
     }>;
+    isUpdateInProgress: () => boolean;
     openUpstreamUrl(targetUrl: string): Promise<{
         success: boolean;
     }>;
