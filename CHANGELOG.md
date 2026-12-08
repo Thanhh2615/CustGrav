@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.1.1] — 2026-12-08
+
+### Changed
+- fix(cli): default dataDirectory in proxy serviceCommand
+- fix(overlay): scope modal card sizing away from native .agy-dialog
+
 ## [2.1.0] — 2026-12-08
 
 ### Changed

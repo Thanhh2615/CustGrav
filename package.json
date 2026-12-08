@@ -1,7 +1,7 @@
 {
   "name": "custgrav",
   "productName": "CustGrav",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "CustGrav — Custom AI model proxy, multi-provider gateway, and desktop/IDE manager for Antigravity",
   "homepage": "https://github.com/Thanhh2615/CustGrav",
   "repository": {

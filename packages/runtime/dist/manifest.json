@@ -3,7 +3,7 @@
   "files": [
     {
       "path": "build-info.js",
-      "sha256": "25fd412d29fdd482cc733b39625840b574b489b2a924a3a7b232b654d64fa7d1"
+      "sha256": "ee27a56261d72e35d0f6268318c49ad039bd7f898f4006922a655cdea03fdb2c"
     },
     {
       "path": "catalog/catalog-manifest.js",
@@ -23,7 +23,7 @@
     },
     {
       "path": "catalog/model-management.js",
-      "sha256": "0daa6cf8d5d3601e049286cc6f4657fc78c4019fc621097d35bb0321f44744c2"
+      "sha256": "573a6b76d189c5ea3eb1d94dd9a55da7a7512f55247940fc65b7450da5789f3b"
     },
     {
       "path": "catalog/providers.js",
