@@ -117,7 +117,7 @@ exports.requireSuccess = requireSuccess;
   },
   './theme-and-dom': function (exports, module) {
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.NATIVE_CHEVRON_RIGHT_PATH = void 0;
+exports.NATIVE_REFRESH_PATH = exports.NATIVE_SEARCH_PATH = exports.NATIVE_CHEVRON_RIGHT_PATH = void 0;
 exports.formatProviderDisplayName = formatProviderDisplayName;
 exports.sanitizeUpdateCommand = sanitizeUpdateCommand;
 exports.readUiPrefs = readUiPrefs;
@@ -476,6 +476,8 @@ function renderReasoningLabel(value, trigger, model) {
     }
 }
 exports.NATIVE_CHEVRON_RIGHT_PATH = 'M517.85-480l-184-184L376-706.15L602.15-480L376-253.85L333.85-296l184-184Z';
+exports.NATIVE_SEARCH_PATH = 'M784-120L532-372q-30,24-69,38t-83,14q-109,0-184.5-75.5T120-580t75.5-184.5T380-840t184.5,75.5T640-580q0,44-14,83t-38,69l252,252l-56,56ZM380-400q75,0 127.5-52.5T560-580t-52.5-127.5T380-760t-127.5,52.5T200-580t52.5,127.5T380-400Z';
+exports.NATIVE_REFRESH_PATH = 'M480-160q-134,0-227-93t-93-227t93-227t227-93q69,0 132,28.5T720-690v-110h80v280H520v-80h168q-32-56-87.5-88T480-720q-100,0-170,70t-70,170t70,170t170,70q77,0 139-44t87-116h84q-28,106-114,173t-196,67Z';
 const NATIVE_CHECK_PATH = 'M382-339.38L727.54-684.92q8.92-8.92 20.88-9.12t21.27,9.12T779-663.54t-9.31,21.38l-362.38,363Q396.46-268.31 382-268.31t-25.31-10.85l-167-167q-8.92-8.92-8.81-21.19t9.42-21.58t21.38-9.31t21.38,9.31L382-339.38Z';
 const NATIVE_INFO_PATH = 'M450-290h60V-520H450v230Zm52.92-307.75q9.38-9.29 9.38-23.02t-9.29-23.02T480-653.07t-23.02,9.29t-9.29,23.02t9.38,23.02T480-588.46t22.92-9.29ZM480.07-100q-78.84,0-148.2-29.92T211.18-211.13T129.93-331.76T100-479.93t29.92-148.2t81.21-120.68t120.63-81.25T479.93-860t148.2,29.92t120.68,81.21t81.25,120.63T860-480.07t-29.92,148.2T748.87-211.18T628.24-129.93T480.07-100ZM480-160q134,0 227-93t93-227T707-707T480-800T253-707T160-480t93,227t227,93Zm0-320Z';
 let customModelIconSeq = 0;
@@ -1345,7 +1347,7 @@ function installStyles() {
     .agy-modal-head-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
     .agy-modal-subtitle{margin:0;font-size:var(--text-sm,12px);line-height:1.35;color:var(--muted-foreground,#8b8c94)}
     .agy-modal-subtitle:empty{display:none}
-    .agy-modal-body{padding:16px 20px;overflow-y:auto;flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:0}
+    .agy-modal-body{padding:16px 20px;overflow-y:auto;flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:0;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--foreground,#ededed) 20%,transparent) transparent}
     .agy-modal-body>p{margin:0 0 12px}
     #agy-diagnostics-summary{display:flex;flex-direction:column;gap:4px;margin-bottom:12px}
     #agy-diagnostics-summary .agy-stat-grid{margin:0 0 8px}
@@ -1360,18 +1362,49 @@ function installStyles() {
     .agy-tab[aria-selected="true"]::after{content:"";position:absolute;left:8px;right:8px;bottom:-1px;height:2px;border-radius:2px 2px 0 0;background:var(--primary,#2f71e3)}
     .agy-tab-panel{display:flex;flex-direction:column;gap:16px}
     .agy-form-section{display:flex;flex-direction:column;gap:0}
-    .agy-form-section-head{display:flex;align-items:center;gap:4px;margin-bottom:12px;padding-bottom:8px;border-bottom:1px solid var(--border,rgb(255 255 255 / 0.06))}
+    .agy-form-section-head{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-bottom:12px;padding-bottom:8px;border-bottom:1px solid var(--border,rgb(255 255 255 / 0.06))}
+    .agy-form-section-actions{display:inline-flex;align-items:center;gap:6px;margin-left:auto}
     .agy-form-section-title{margin:0;font-size:var(--text-sm,12px);line-height:1.333333;font-weight:var(--font-weight-medium,500);color:var(--secondary-foreground,#bcbdc6);letter-spacing:0}
     .agy-inline-note{margin:-4px 0 12px;font-size:var(--text-sm,12px);line-height:1.4;color:var(--muted-foreground,#8b8c94)}
     .agy-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
     .agy-grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 12px}
     .agy-span-all{grid-column:1 / -1}
-    .agy-discovery-panel{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--border,rgb(255 255 255 / 0.08));border-radius:var(--radius-lg,8px);background:var(--muted,rgb(255 255 255 / 0.025))}
-    .agy-discovery-panel label.agy-field{margin-bottom:4px!important}
-    .agy-discovery{max-height:224px;overflow:auto;margin:0}
-    .agy-choice{display:flex;gap:8px;align-items:center;padding:4px 8px;border-radius:6px;overflow-wrap:anywhere;font-size:var(--text-sm,12px);cursor:pointer}
+    @keyframes agy-discovery-enter{from{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:translateY(0)}}
+    .agy-discovery-panel{display:flex;flex-direction:column;gap:6px;margin:0 0 12px;padding:10px 12px;border:1px solid var(--border,rgb(255 255 255 / 0.1));border-radius:var(--radius-lg,8px);background:var(--muted,rgb(255 255 255 / 0.025));animation:agy-discovery-enter 160ms cubic-bezier(0.22,1,0.36,1)}
+    .agy-discovery-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+    .agy-discovery-title{display:inline-flex;align-items:baseline;gap:6px;font-size:var(--text-sm,12px);font-weight:var(--font-weight-medium,500);color:var(--foreground,#ededed)}
+    .agy-discovery-total{font-size:var(--text-xs,11px);font-weight:var(--font-weight-normal,400);color:var(--muted-foreground,#8b8c94);font-variant-numeric:tabular-nums}
+    .agy-discovery-search-wrap{position:relative;display:flex;align-items:center}
+    #agy-modal-overlay .agy-discovery-search-wrap input{height:30px;padding:0 28px 0 30px;border-radius:var(--radius-md,6px);background-color:var(--card,#161618)}
+    #agy-discovery-search::-webkit-search-cancel-button{-webkit-appearance:none;appearance:none}
+    .agy-discovery-search-icon{position:absolute;left:9px;display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;color:var(--muted-foreground,#8b8c94);pointer-events:none;opacity:0.78}
+    .agy-discovery-search-icon svg{width:14px;height:14px;display:block}
+    .agy-discovery-search-clear{appearance:none;position:absolute;right:5px;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:none;border-radius:4px;background:transparent;color:var(--muted-foreground,#8b8c94);font-size:14px;line-height:1;cursor:pointer;transition:color 140ms cubic-bezier(0.22,1,0.36,1),background-color 140ms cubic-bezier(0.22,1,0.36,1)}
+    .agy-discovery-search-clear:hover{color:var(--foreground,#ededed);background:color-mix(in srgb,var(--foreground,#ededed) 8%,transparent)}
+    .agy-discovery{display:flex;flex-direction:column;gap:6px;margin:0;min-width:0}
+    .agy-discovery-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:0}
+    .agy-discovery-summary{font-size:var(--text-xs,11px);color:var(--muted-foreground,#8b8c94);font-variant-numeric:tabular-nums}
+    .agy-discovery-list{display:flex;flex-direction:column;gap:2px;max-height:176px;overflow-y:auto;padding:2px;margin:0;border:1px solid var(--border,rgb(255 255 255 / 0.06));border-radius:var(--radius-md,6px);background:color-mix(in srgb,var(--card,#161618) 65%,transparent);scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--foreground,#ededed) 20%,transparent) transparent}
+    .agy-discovery-empty{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:12px;color:var(--muted-foreground,#8b8c94);font-size:var(--text-sm,12px)}
+    .agy-discovery-empty p{margin:0}
+    .agy-choice{display:flex;align-items:center;gap:8px;padding:0 4px 0 8px;border:1px solid transparent;border-radius:4px;min-width:0;transition:background-color 140ms cubic-bezier(0.22,1,0.36,1),border-color 140ms cubic-bezier(0.22,1,0.36,1)}
     .agy-choice:hover{background:color-mix(in srgb,var(--foreground,#ededed) 5%,transparent)}
-    .agy-choice span{min-width:0}
+    .agy-choice[data-picked="true"]{background:color-mix(in srgb,var(--primary,#2f71e3) 10%,transparent);border-color:color-mix(in srgb,var(--primary,#2f71e3) 30%,transparent)}
+    .agy-choice-check{flex-shrink:0;margin:0;cursor:pointer}
+    .agy-choice-pick{appearance:none;flex:1 1 auto;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px;border:none;border-radius:4px;background:transparent;color:var(--foreground,#ededed);font-family:var(--font-sans,inherit);font-size:var(--text-sm,12px);line-height:1.3;text-align:left;cursor:pointer}
+    .agy-choice-main{display:flex;align-items:baseline;gap:8px;min-width:0;flex:1 1 auto;overflow:hidden}
+    .agy-choice-name{font-weight:var(--font-weight-medium,500);color:var(--foreground,#ededed);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0;max-width:48%}
+    .agy-choice-id{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:var(--text-xs,11px);color:var(--muted-foreground,#8b8c94);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+    .agy-choice-id-only{font-size:var(--text-sm,12px);color:var(--foreground,#ededed)}
+    .agy-choice-meta{display:inline-flex;align-items:center;gap:8px;flex-shrink:0;font-size:var(--text-xs,11px);color:var(--muted-foreground,#8b8c94);font-variant-numeric:tabular-nums;white-space:nowrap}
+    .agy-choice-cue{font-size:var(--text-xs,11px);font-weight:var(--font-weight-medium,500);color:var(--muted-foreground,#8b8c94);opacity:0;min-width:48px;text-align:right;transition:opacity 140ms cubic-bezier(0.22,1,0.36,1),color 140ms cubic-bezier(0.22,1,0.36,1)}
+    .agy-choice:hover .agy-choice-cue,.agy-choice-pick:focus-visible .agy-choice-cue{opacity:1;color:var(--foreground,#ededed)}
+    .agy-choice[data-picked="true"] .agy-choice-cue{opacity:1;color:var(--primary,#4d8df6)}
+    .agy-discovery-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--border,rgb(255 255 255 / 0.06))}
+    .agy-discovery-pager{display:inline-flex;align-items:center;gap:4px}
+    .agy-discovery-page-info{font-size:var(--text-xs,11px);color:var(--muted-foreground,#8b8c94);padding:0 6px;font-variant-numeric:tabular-nums;white-space:nowrap}
+    .agy-discovery-foot-actions{display:inline-flex;align-items:center;gap:8px;margin-left:auto}
+    :where(#agy-modal-overlay) .agy-btn.agy-discovery-static-disabled:disabled{cursor:default}
     .agy-effort-field{display:flex;flex-direction:column;gap:8px;margin-bottom:12px;color:var(--secondary-foreground,#bcbdc6);font-size:var(--text-sm,12px);font-weight:var(--font-weight-medium,500)}
     .agy-effort-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
     .agy-effort-checks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
@@ -1438,7 +1471,7 @@ function installStyles() {
     .agy-reasoning-check{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;margin-left:16px;flex-shrink:0;color:inherit;opacity:0}
     .agy-reasoning-check[data-selected="true"]{opacity:1}
     .agy-reasoning-error{flex-shrink:0;padding:4px 8px 2px;font-size:var(--text-sm,12px);color:var(--error,#e5484d);overflow-wrap:anywhere}.agy-reasoning-error:empty{display:none}
-    @media(max-width:680px){.agy-controls-card{grid-template-columns:1fr}.agy-control-row{border-left:none;border-top:1px solid var(--border,rgb(255 255 255 / 0.06))}.agy-controls-card>.agy-control-row:first-child{border-top:none}.agy-grid,.agy-grid-3{grid-template-columns:1fr}.agy-effort-checks,.agy-stat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.agy-modal-head,.agy-modal-body,.agy-modal-foot{padding-left:16px;padding-right:16px}.agy-row .agy-actions{width:100%}}
+    @media(max-width:680px){.agy-controls-card{grid-template-columns:1fr}.agy-control-row{border-left:none;border-top:1px solid var(--border,rgb(255 255 255 / 0.06))}.agy-controls-card>.agy-control-row:first-child{border-top:none}.agy-grid,.agy-grid-3{grid-template-columns:1fr}.agy-effort-checks,.agy-stat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.agy-modal-head,.agy-modal-body,.agy-modal-foot{padding-left:16px;padding-right:16px}.agy-row .agy-actions{width:100%}.agy-choice-specs{display:none}}
     @media(prefers-reduced-motion:reduce){#agy-custom-models-section *,#agy-modal-overlay *,#agy-update-toast,#agy-update-toast *,.agy-reasoning-panel,.agy-reasoning-panel *,.agy-reasoning-trigger,.agy-model-search-input{transition:none!important;animation:none!important}}
   `;
     document.head.append(style);
@@ -2887,22 +2920,29 @@ function createModelManagerPanel(state, googleFleet) {
             };
             opencodeAuth.addEventListener('change', updateOpencodeAuth);
             apiUrl.addEventListener('input', updateOpencodeAuth);
+            const DISCOVERY_PAGE_SIZE = 24;
             const modelSection = (0, theme_and_dom_1.createFormSection)(basicsPanel, 'Model');
-            const grid = (0, theme_and_dom_1.element)('div', 'agy-grid');
-            const modelId = (0, theme_and_dom_1.field)(grid, 'Model ID', 'agy-model-id', seedModel?.externalModelName || '');
+            const modelSectionActions = (0, theme_and_dom_1.element)('div', 'agy-form-section-actions');
+            modelSection.querySelector(':scope > .agy-form-section-head')?.append(modelSectionActions);
+            const modelIdentityGrid = (0, theme_and_dom_1.element)('div', 'agy-grid');
+            const modelId = (0, theme_and_dom_1.field)(modelIdentityGrid, 'Model ID', 'agy-model-id', seedModel?.externalModelName || '');
             modelId.placeholder = 'e.g. gpt-5.2 or claude-sonnet-4-5';
-            const displayName = (0, theme_and_dom_1.field)(grid, 'Display name', 'agy-display-name', mode === 'duplicate'
+            const displayName = (0, theme_and_dom_1.field)(modelIdentityGrid, 'Display name', 'agy-display-name', mode === 'duplicate'
                 ? `${existing?.displayName || existing?.externalModelName || ''} copy`
                 : seedModel?.displayName || '');
             displayName.placeholder = 'Shown in model pickers';
+            const discoveryPanel = (0, theme_and_dom_1.element)('div', 'agy-discovery-panel');
+            discoveryPanel.id = 'agy-discovery-panel';
+            discoveryPanel.hidden = true;
+            const modelOptionsGrid = (0, theme_and_dom_1.element)('div', 'agy-grid');
             const initialResolvedFormat = existing ? (0, theme_and_dom_1.resolveModelApiFormat)(existing, providers) : preset().apiFormat;
-            const effort = (0, theme_and_dom_1.selectField)(grid, 'Thinking effort', 'agy-reasoning-effort', (0, theme_and_dom_1.reasoningOptions)(seedModel || { provider: provider.value, apiUrl: apiUrl.value.trim(), apiFormat: initialResolvedFormat }, providers), String(seedModel?.reasoningEffort || ''));
+            const effort = (0, theme_and_dom_1.selectField)(modelOptionsGrid, 'Thinking effort', 'agy-reasoning-effort', (0, theme_and_dom_1.reasoningOptions)(seedModel || { provider: provider.value, apiUrl: apiUrl.value.trim(), apiFormat: initialResolvedFormat }, providers), String(seedModel?.reasoningEffort || ''));
             (0, theme_and_dom_1.attachFieldInfo)(effort, 'Default effort level sent for this model. Can also be switched from any model picker');
-            const enabled = (0, theme_and_dom_1.selectField)(grid, 'Status', 'agy-enabled', [
+            const enabled = (0, theme_and_dom_1.selectField)(modelOptionsGrid, 'Status', 'agy-enabled', [
                 ['true', 'Enabled'],
                 ['false', 'Disabled'],
             ], String(seedModel?.enabled !== false));
-            modelSection.append(grid);
+            modelSection.append(modelIdentityGrid, discoveryPanel, modelOptionsGrid);
             const googleConfig = (0, theme_and_dom_1.element)('div', 'agy-subcard');
             googleConfig.id = 'agy-google-account-config';
             const googleProject = (0, theme_and_dom_1.field)(googleConfig, 'Default Cloud Code project (optional)', 'agy-google-project', String(existing?.googleProject || ''));
@@ -3184,21 +3224,40 @@ function createModelManagerPanel(state, googleFleet) {
                     (0, theme_and_dom_1.setStatus)(status, `Model "${rawId}" was not listed by the provider; existing settings kept.`);
                     return;
                 }
-                if (synced.supportsThinking !== undefined) {
-                    thinkingSupport.value = String(synced.supportsThinking);
+                applyDiscoveredMetadata(synced, false);
+                (0, theme_and_dom_1.setStatus)(status, `Synced metadata for ${rawId}. Save model to apply changes.`);
+            }, status, false, 'xs');
+            let lastAutoDisplayName = '';
+            let lastAutoContext = '';
+            let lastAutoMaxOutput = '';
+            displayName.addEventListener('input', () => {
+                if (displayName.value !== lastAutoDisplayName)
+                    lastAutoDisplayName = '';
+            });
+            context.addEventListener('input', () => {
+                if (context.value !== lastAutoContext)
+                    lastAutoContext = '';
+            });
+            maxOutput.addEventListener('input', () => {
+                if (maxOutput.value !== lastAutoMaxOutput)
+                    lastAutoMaxOutput = '';
+            });
+            function applyDiscoveredMetadata(meta, replaceAutoLimits) {
+                if (meta.supportsThinking !== undefined) {
+                    thinkingSupport.value = String(meta.supportsThinking);
                 }
-                if (Array.isArray(synced.supportedReasoningEfforts)) {
-                    const nextSet = new Set(synced.supportedReasoningEfforts);
+                if (Array.isArray(meta.supportedReasoningEfforts)) {
+                    const nextSet = new Set(meta.supportedReasoningEfforts);
                     for (const box of supportedCheckboxes)
                         box.checked = nextSet.has(box.value);
                 }
-                else if (synced.supportsThinking === false) {
+                else if (meta.supportsThinking === false) {
                     for (const box of supportedCheckboxes)
                         box.checked = false;
                 }
                 const syncedDeclared = readSupportedEfforts();
-                const validSyncedDefault = synced.defaultReasoningEffort && (!syncedDeclared || syncedDeclared.includes(synced.defaultReasoningEffort))
-                    ? synced.defaultReasoningEffort
+                const validSyncedDefault = meta.defaultReasoningEffort && (!syncedDeclared || syncedDeclared.includes(meta.defaultReasoningEffort))
+                    ? meta.defaultReasoningEffort
                     : undefined;
                 syncedFromProvider = true;
                 updateEffortOptions(validSyncedDefault);
@@ -3207,21 +3266,41 @@ function createModelManagerPanel(state, googleFleet) {
                     if (hasOption)
                         defaultEffort.value = validSyncedDefault;
                 }
-                else if (synced.supportsThinking === false || (syncedDeclared && synced.defaultReasoningEffort)) {
+                else if (meta.supportsThinking === false || (syncedDeclared && meta.defaultReasoningEffort)) {
                     defaultEffort.value = '';
                 }
                 updateEffortOptions();
-                if (synced.supportsVision !== undefined) {
-                    vision.value = String(synced.supportsVision);
+                if (meta.supportsVision !== undefined) {
+                    vision.value = String(meta.supportsVision);
                 }
-                if (typeof synced.contextWindow === 'number' && !context.value.trim()) {
-                    context.value = String(synced.contextWindow);
+                const canUpdateContext = !context.value.trim() || (replaceAutoLimits && lastAutoContext !== '' && context.value === lastAutoContext);
+                if (canUpdateContext) {
+                    if (typeof meta.contextWindow === 'number') {
+                        const nextVal = String(meta.contextWindow);
+                        context.value = nextVal;
+                        if (replaceAutoLimits)
+                            lastAutoContext = nextVal;
+                    }
+                    else if (replaceAutoLimits && lastAutoContext !== '' && context.value === lastAutoContext) {
+                        context.value = '';
+                        lastAutoContext = '';
+                    }
                 }
-                if (typeof synced.maxOutputTokens === 'number' && !maxOutput.value.trim()) {
-                    maxOutput.value = String(synced.maxOutputTokens);
+                const canUpdateMaxOutput = !maxOutput.value.trim() ||
+                    (replaceAutoLimits && lastAutoMaxOutput !== '' && maxOutput.value === lastAutoMaxOutput);
+                if (canUpdateMaxOutput) {
+                    if (typeof meta.maxOutputTokens === 'number') {
+                        const nextVal = String(meta.maxOutputTokens);
+                        maxOutput.value = nextVal;
+                        if (replaceAutoLimits)
+                            lastAutoMaxOutput = nextVal;
+                    }
+                    else if (replaceAutoLimits && lastAutoMaxOutput !== '' && maxOutput.value === lastAutoMaxOutput) {
+                        maxOutput.value = '';
+                        lastAutoMaxOutput = '';
+                    }
                 }
-                (0, theme_and_dom_1.setStatus)(status, `Synced metadata for ${rawId}. Save model to apply changes.`);
-            }, status, false, 'xs');
+            }
             const supportedEffortsHeader = (0, theme_and_dom_1.element)('div', 'agy-effort-head');
             supportedEffortsHeader.append(supportedEffortsLabel, syncMetadataButton);
             supportedEffortsField.append(supportedEffortsHeader, supportedEffortsBox);
@@ -3366,17 +3445,66 @@ function createModelManagerPanel(state, googleFleet) {
             const headers = (0, theme_and_dom_1.jsonField)(payloadsDetails, 'Custom headers (JSON)', 'agy-custom-headers', existing?.customHeaders);
             const extraBody = (0, theme_and_dom_1.jsonField)(payloadsDetails, 'Extra request fields (JSON)', 'agy-extra-body', seedModel?.extraBody);
             advancedPanel.append(payloadsDetails);
-            const discoveryPanel = (0, theme_and_dom_1.element)('div', 'agy-discovery-panel');
-            discoveryPanel.id = 'agy-discovery-panel';
-            discoveryPanel.hidden = true;
+            const discoveryHead = (0, theme_and_dom_1.element)('div', 'agy-discovery-head');
+            const discoveryTitle = (0, theme_and_dom_1.element)('span', 'agy-discovery-title', 'Provider models');
+            const discoveryTotal = (0, theme_and_dom_1.element)('span', 'agy-discovery-total');
+            discoveryTitle.append(discoveryTotal);
+            const hideDiscoveryBtn = (0, theme_and_dom_1.element)('button', 'agy-btn agy-button agy-button-xs agy-btn-ghost', 'Hide');
+            hideDiscoveryBtn.type = 'button';
+            discoveryHead.append(discoveryTitle, hideDiscoveryBtn);
             const discovery = (0, theme_and_dom_1.element)('div', 'agy-discovery');
-            const discoveryFilter = (0, theme_and_dom_1.element)('div');
+            const discoveryFilter = (0, theme_and_dom_1.element)('div', 'agy-discovery-search-wrap');
             discoveryFilter.hidden = true;
-            const discoverySearch = (0, theme_and_dom_1.field)(discoveryFilter, 'Search fetched models', 'agy-discovery-search', '', 'search');
-            discoverySearch.placeholder = 'Filter by name or ID';
-            discoverySearch.addEventListener('input', () => showChoices());
+            const discoverySearchLabel = (0, theme_and_dom_1.element)('label', 'agy-sr-only', 'Search fetched models');
+            discoverySearchLabel.htmlFor = 'agy-discovery-search';
+            const discoverySearchIcon = (0, theme_and_dom_1.element)('span', 'agy-discovery-search-icon');
+            discoverySearchIcon.setAttribute('aria-hidden', 'true');
+            discoverySearchIcon.append((0, theme_and_dom_1.createNativeSvg)(theme_and_dom_1.NATIVE_SEARCH_PATH, 14));
+            const discoverySearch = (0, theme_and_dom_1.element)('input', 'no-focus-ring');
+            discoverySearch.id = 'agy-discovery-search';
+            discoverySearch.type = 'search';
+            discoverySearch.autocomplete = 'off';
+            discoverySearch.placeholder = 'Search by model ID or display name';
+            const discoverySearchClear = (0, theme_and_dom_1.element)('button', 'agy-discovery-search-clear', '×');
+            discoverySearchClear.type = 'button';
+            discoverySearchClear.hidden = true;
+            discoverySearchClear.setAttribute('aria-label', 'Clear model search');
+            discoveryFilter.append(discoverySearchLabel, discoverySearchIcon, discoverySearch, discoverySearchClear);
             let choices = [];
             const selected = new Set();
+            let currentPage = 1;
+            let discoveryCollapsed = false;
+            let fetchSeq = 0;
+            const toggleDiscoveryBtn = (0, theme_and_dom_1.element)('button', 'agy-btn agy-button agy-button-xs agy-btn-ghost');
+            toggleDiscoveryBtn.type = 'button';
+            toggleDiscoveryBtn.hidden = true;
+            discoverySearch.addEventListener('input', () => {
+                currentPage = 1;
+                showChoices();
+            });
+            discoverySearch.addEventListener('keydown', (event) => {
+                if (event.key === 'Escape' && discoverySearch.value) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    discoverySearch.value = '';
+                    currentPage = 1;
+                    showChoices();
+                }
+            });
+            discoverySearchClear.addEventListener('click', () => {
+                discoverySearch.value = '';
+                currentPage = 1;
+                showChoices();
+                discoverySearch.focus({ preventScroll: true });
+            });
+            hideDiscoveryBtn.addEventListener('click', () => {
+                discoveryCollapsed = true;
+                syncDiscoveryVisibility();
+            });
+            toggleDiscoveryBtn.addEventListener('click', () => {
+                discoveryCollapsed = false;
+                syncDiscoveryVisibility();
+            });
             function hasWorkersAuthentication(customHeaders) {
                 const authentication = Object.fromEntries(Object.entries(customHeaders || {}).map(([key, value]) => [
                     key.toLowerCase(),
@@ -3606,45 +3734,72 @@ function createModelManagerPanel(state, googleFleet) {
                     config.copyFrom = existing.name;
                 return config;
             }
-            function showChoices() {
-                discovery.replaceChildren();
-                discoveryFilter.hidden = !choices.length;
-                discoveryPanel.hidden = !choices.length;
-                if (!choices.length)
-                    return;
-                const query = discoverySearch.value.trim().toLowerCase();
-                const visible = choices.filter((model) => `${model.displayName || ''} ${model.id}`.toLowerCase().includes(query));
-                const toolbar = (0, theme_and_dom_1.element)('div', 'agy-toolbar');
-                const count = (0, theme_and_dom_1.element)('span', 'agy-muted', `${visible.length} of ${choices.length} models · ${selected.size} selected`);
-                const pickActions = (0, theme_and_dom_1.element)('div', 'agy-actions');
-                pickActions.append((0, theme_and_dom_1.button)(query ? 'Select filtered' : 'Select all', () => {
-                    for (const model of visible)
-                        selected.add(model.id);
-                    showChoices();
-                }, status, false, 'xs'), (0, theme_and_dom_1.button)('Clear selection', () => {
-                    selected.clear();
-                    showChoices();
-                }, status, false, 'xs'));
-                toolbar.append(count, pickActions);
-                discovery.append(toolbar);
-                if (!visible.length)
-                    discovery.append((0, theme_and_dom_1.element)('p', 'agy-muted', 'No provider models match this search.'));
-                for (const model of visible) {
-                    const label = (0, theme_and_dom_1.element)('label', 'agy-choice');
-                    const checkbox = (0, theme_and_dom_1.element)('input', 'no-focus-ring');
-                    checkbox.type = 'checkbox';
-                    checkbox.checked = selected.has(model.id);
-                    checkbox.addEventListener('change', () => {
-                        if (checkbox.checked)
-                            selected.add(model.id);
-                        else
-                            selected.delete(model.id);
-                        count.textContent = `${visible.length} of ${choices.length} models · ${selected.size} selected`;
-                    });
-                    label.append(checkbox, (0, theme_and_dom_1.element)('span', '', model.displayName && model.displayName !== model.id ? `${model.displayName} · ${model.id}` : model.id));
-                    discovery.append(label);
+            function formatCompactTokens(tokens) {
+                if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens <= 0)
+                    return '';
+                if (tokens >= 1000000) {
+                    const scaled = tokens / 1000000;
+                    return `${Number(scaled.toFixed(tokens % 1000000 === 0 ? 0 : 1))}M`;
+                }
+                if (tokens >= 1000)
+                    return `${Math.round(tokens / 1000)}k`;
+                return String(tokens);
+            }
+            function formatChoiceSpecs(model) {
+                const specs = [];
+                const ctxLabel = formatCompactTokens(model.contextWindow);
+                if (ctxLabel)
+                    specs.push(ctxLabel);
+                if (model.supportsVision)
+                    specs.push('Vision');
+                if (model.supportsThinking)
+                    specs.push('Thinking');
+                return specs.join(' · ');
+            }
+            function syncDiscoveryVisibility() {
+                const hasChoices = choices.length > 0;
+                discoveryFilter.hidden = !hasChoices;
+                discoveryPanel.hidden = !hasChoices || discoveryCollapsed;
+                toggleDiscoveryBtn.hidden = !hasChoices || !discoveryCollapsed;
+                toggleDiscoveryBtn.textContent = hasChoices ? `Show models (${choices.length})` : '';
+                discoveryTotal.textContent = hasChoices ? String(choices.length) : '';
+            }
+            function syncPickedHighlight() {
+                const currentId = modelId.value.trim();
+                for (const row of discovery.querySelectorAll('.agy-choice')) {
+                    const picked = currentId !== '' && row.dataset.modelId === currentId;
+                    row.dataset.picked = picked ? 'true' : 'false';
+                    const pickBtn = row.querySelector('.agy-choice-pick');
+                    if (pickBtn)
+                        pickBtn.setAttribute('aria-pressed', String(picked));
+                    const cue = row.querySelector('.agy-choice-cue');
+                    if (cue)
+                        cue.textContent = picked ? 'Selected' : 'Use';
                 }
             }
+            modelId.addEventListener('input', syncPickedHighlight);
+            function pickChoice(model) {
+                const trimmedId = model.id.trim();
+                modelId.value = trimmedId;
+                const nextDisplayName = (model.displayName || trimmedId).trim();
+                if (!displayName.value.trim() || (lastAutoDisplayName !== '' && displayName.value === lastAutoDisplayName)) {
+                    displayName.value = nextDisplayName;
+                    lastAutoDisplayName = nextDisplayName;
+                }
+                applyDiscoveredMetadata(model, true);
+                syncPickedHighlight();
+                (0, theme_and_dom_1.setStatus)(status, `Selected ${trimmedId}. Review fields and choose Save model.`);
+            }
+            const discoveryPager = (0, theme_and_dom_1.element)('div', 'agy-discovery-pager');
+            discoveryPager.hidden = true;
+            const prevPageBtn = (0, theme_and_dom_1.element)('button', 'agy-btn agy-button agy-button-xs agy-btn-ghost agy-discovery-static-disabled', 'Previous');
+            prevPageBtn.type = 'button';
+            prevPageBtn.setAttribute('aria-label', 'Previous page');
+            const pageInfo = (0, theme_and_dom_1.element)('span', 'agy-discovery-page-info');
+            const nextPageBtn = (0, theme_and_dom_1.element)('button', 'agy-btn agy-button agy-button-xs agy-btn-ghost agy-discovery-static-disabled', 'Next');
+            nextPageBtn.type = 'button';
+            nextPageBtn.setAttribute('aria-label', 'Next page');
+            discoveryPager.append(prevPageBtn, pageInfo, nextPageBtn);
             const addSelectedBtn = (0, theme_and_dom_1.button)('Add selected', async () => {
                 if (!selected.size)
                     throw new Error('Select at least one model from the fetched list.');
@@ -3662,11 +3817,147 @@ function createModelManagerPanel(state, googleFleet) {
                 await modelsChanged();
                 (0, theme_and_dom_1.setStatus)(status, `Saved ${saved} models.`);
             }, status, false, 'xs');
-            const discoveryFoot = (0, theme_and_dom_1.element)('div', 'agy-actions');
-            discoveryFoot.style.justifyContent = 'flex-end';
-            discoveryFoot.append(addSelectedBtn);
-            discoveryPanel.append(discoveryFilter, discovery, discoveryFoot);
-            basicsPanel.append(discoveryPanel);
+            prevPageBtn.addEventListener('click', () => {
+                if (currentPage <= 1)
+                    return;
+                currentPage--;
+                showChoices(true);
+            });
+            nextPageBtn.addEventListener('click', () => {
+                currentPage++;
+                showChoices(true);
+            });
+            function showChoices(resetScroll = false) {
+                discovery.replaceChildren();
+                discoverySearchClear.hidden = !discoverySearch.value;
+                syncDiscoveryVisibility();
+                if (!choices.length) {
+                    discoveryPager.hidden = true;
+                    addSelectedBtn.classList.remove('agy-btn-role-on');
+                    return;
+                }
+                const tokens = discoverySearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+                const hasQuery = tokens.length > 0;
+                const visible = hasQuery
+                    ? choices.filter((model) => {
+                        const haystack = `${model.displayName || ''} ${model.id}`.toLowerCase();
+                        return tokens.every((token) => haystack.includes(token));
+                    })
+                    : choices;
+                const totalPages = Math.max(1, Math.ceil(visible.length / DISCOVERY_PAGE_SIZE));
+                if (currentPage > totalPages)
+                    currentPage = totalPages;
+                if (currentPage < 1)
+                    currentPage = 1;
+                const start = (currentPage - 1) * DISCOVERY_PAGE_SIZE;
+                const pageItems = visible.slice(start, start + DISCOVERY_PAGE_SIZE);
+                const end = start + pageItems.length;
+                const summaryText = () => {
+                    if (!visible.length)
+                        return `0 of ${choices.length} models · ${selected.size} selected`;
+                    if (hasQuery) {
+                        return totalPages > 1
+                            ? `Showing ${start + 1}–${end} of ${visible.length} matching (${choices.length} total) · ${selected.size} selected`
+                            : `${visible.length} of ${choices.length} matching · ${selected.size} selected`;
+                    }
+                    return totalPages > 1
+                        ? `Showing ${start + 1}–${end} of ${choices.length} models · ${selected.size} selected`
+                        : `${visible.length} of ${choices.length} models · ${selected.size} selected`;
+                };
+                const toolbar = (0, theme_and_dom_1.element)('div', 'agy-discovery-toolbar');
+                const count = (0, theme_and_dom_1.element)('span', 'agy-discovery-summary', summaryText());
+                const selectVisibleBtn = (0, theme_and_dom_1.element)('button', 'agy-btn agy-button agy-button-xs agy-btn-ghost agy-discovery-static-disabled', hasQuery ? 'Select filtered' : 'Select all');
+                selectVisibleBtn.type = 'button';
+                selectVisibleBtn.disabled = visible.length === 0;
+                selectVisibleBtn.addEventListener('click', () => {
+                    for (const model of visible)
+                        selected.add(model.id);
+                    showChoices();
+                });
+                const clearSelectionBtn = (0, theme_and_dom_1.element)('button', 'agy-btn agy-button agy-button-xs agy-btn-ghost agy-discovery-static-disabled', 'Clear selection');
+                clearSelectionBtn.type = 'button';
+                clearSelectionBtn.disabled = selected.size === 0;
+                clearSelectionBtn.addEventListener('click', () => {
+                    selected.clear();
+                    showChoices();
+                });
+                const pickActions = (0, theme_and_dom_1.element)('div', 'agy-actions');
+                pickActions.append(selectVisibleBtn, clearSelectionBtn);
+                toolbar.append(count, pickActions);
+                discovery.append(toolbar);
+                const list = (0, theme_and_dom_1.element)('div', 'agy-discovery-list');
+                if (!pageItems.length) {
+                    const empty = (0, theme_and_dom_1.element)('div', 'agy-discovery-empty');
+                    empty.append((0, theme_and_dom_1.element)('p', '', 'No provider models match this search.'));
+                    if (hasQuery) {
+                        const clearSearchBtn = (0, theme_and_dom_1.element)('button', 'agy-btn agy-button agy-button-xs', 'Clear search');
+                        clearSearchBtn.type = 'button';
+                        clearSearchBtn.addEventListener('click', () => {
+                            discoverySearch.value = '';
+                            currentPage = 1;
+                            showChoices();
+                            discoverySearch.focus({ preventScroll: true });
+                        });
+                        empty.append(clearSearchBtn);
+                    }
+                    list.append(empty);
+                }
+                else {
+                    const activeId = modelId.value.trim();
+                    for (const model of pageItems) {
+                        const trimmedId = model.id.trim();
+                        const isPicked = activeId !== '' && trimmedId === activeId;
+                        const row = (0, theme_and_dom_1.element)('div', 'agy-choice');
+                        row.dataset.modelId = trimmedId;
+                        row.dataset.picked = isPicked ? 'true' : 'false';
+                        const checkbox = (0, theme_and_dom_1.element)('input', 'no-focus-ring agy-choice-check');
+                        checkbox.type = 'checkbox';
+                        checkbox.checked = selected.has(model.id);
+                        checkbox.setAttribute('aria-label', `Select ${trimmedId} for batch import`);
+                        checkbox.addEventListener('change', () => {
+                            if (checkbox.checked)
+                                selected.add(model.id);
+                            else
+                                selected.delete(model.id);
+                            count.textContent = summaryText();
+                            clearSelectionBtn.disabled = selected.size === 0;
+                            addSelectedBtn.classList.toggle('agy-btn-role-on', selected.size > 0);
+                        });
+                        const pickBtn = (0, theme_and_dom_1.element)('button', 'agy-choice-pick');
+                        pickBtn.type = 'button';
+                        pickBtn.setAttribute('aria-pressed', String(isPicked));
+                        const main = (0, theme_and_dom_1.element)('span', 'agy-choice-main');
+                        if (model.displayName && model.displayName !== model.id) {
+                            main.append((0, theme_and_dom_1.element)('span', 'agy-choice-name', model.displayName), (0, theme_and_dom_1.element)('span', 'agy-choice-id', model.id));
+                        }
+                        else {
+                            main.append((0, theme_and_dom_1.element)('span', 'agy-choice-id agy-choice-id-only', model.id));
+                        }
+                        const meta = (0, theme_and_dom_1.element)('span', 'agy-choice-meta');
+                        const specs = formatChoiceSpecs(model);
+                        if (specs)
+                            meta.append((0, theme_and_dom_1.element)('span', 'agy-choice-specs', specs));
+                        meta.append((0, theme_and_dom_1.element)('span', 'agy-choice-cue', isPicked ? 'Selected' : 'Use'));
+                        pickBtn.append(main, meta);
+                        pickBtn.addEventListener('click', () => pickChoice(model));
+                        row.append(checkbox, pickBtn);
+                        list.append(row);
+                    }
+                }
+                discovery.append(list);
+                if (resetScroll)
+                    list.scrollTop = 0;
+                discoveryPager.hidden = totalPages <= 1;
+                prevPageBtn.disabled = currentPage <= 1;
+                nextPageBtn.disabled = currentPage >= totalPages;
+                pageInfo.textContent = `Page ${currentPage} of ${totalPages}`;
+                addSelectedBtn.classList.toggle('agy-btn-role-on', selected.size > 0);
+            }
+            const discoveryFoot = (0, theme_and_dom_1.element)('div', 'agy-discovery-foot');
+            const discoveryFootActions = (0, theme_and_dom_1.element)('div', 'agy-discovery-foot-actions');
+            discoveryFootActions.append(addSelectedBtn);
+            discoveryFoot.append(discoveryPager, discoveryFootActions);
+            discoveryPanel.append(discoveryHead, discoveryFilter, discovery, discoveryFoot);
             const testConnBtn = (0, theme_and_dom_1.button)('Test connection', async () => {
                 (0, theme_and_dom_1.setStatus)(status, 'Testing…');
                 const result = (0, types_1.requireSuccess)(await types_1.storageAPI.testModelConnection(connection()));
@@ -3690,21 +3981,38 @@ function createModelManagerPanel(state, googleFleet) {
             testToolsModalBtn.append((0, theme_and_dom_1.element)('span', 'agy-sr-only', ' (may incur charges)'));
             (0, theme_and_dom_1.attachTooltip)(testToolsModalBtn, 'Send a synthetic ping_check tool call round-trip (may incur provider charges)');
             const fetchModelsBtn = (0, theme_and_dom_1.button)('Fetch provider models', async () => {
+                const seq = ++fetchSeq;
                 (0, theme_and_dom_1.setStatus)(status, 'Fetching models…');
-                const result = await types_1.storageAPI.discoverModels(connection());
+                let result;
+                try {
+                    result = await types_1.storageAPI.discoverModels(connection());
+                }
+                catch (error) {
+                    if (seq !== fetchSeq || !body.isConnected)
+                        return;
+                    throw error;
+                }
+                if (seq !== fetchSeq || !body.isConnected)
+                    return;
                 (0, types_1.requireSuccess)(result);
                 choices = result.models || [];
                 discoverySearch.value = '';
                 selected.clear();
-                showChoices();
-                if (choices.length)
+                currentPage = 1;
+                discoveryCollapsed = false;
+                showChoices(true);
+                if (choices.length) {
                     tabs.select('model-basics');
+                    discoveryPanel.scrollIntoView?.({ block: 'nearest' });
+                }
                 (0, theme_and_dom_1.setStatus)(status, choices.length
-                    ? 'Select models below, then choose Add selected.'
+                    ? `Loaded ${choices.length} models. Click a row to fill Model ID, or check multiple and choose Add selected.`
                     : 'This provider returned no models. You can enter a model ID manually.');
             }, status, false, 'xs');
+            fetchModelsBtn.prepend((0, theme_and_dom_1.createNativeSvg)(theme_and_dom_1.NATIVE_REFRESH_PATH, 14));
+            modelSectionActions.append(toggleDiscoveryBtn, fetchModelsBtn);
             const footerLeft = (0, theme_and_dom_1.element)('div', 'agy-actions');
-            footerLeft.append(fetchModelsBtn, testConnBtn, testGenModalBtn, testToolsModalBtn);
+            footerLeft.append(testConnBtn, testGenModalBtn, testToolsModalBtn);
             const saveModelBtn = (0, theme_and_dom_1.button)('Save model', async () => {
                 (0, types_1.requireSuccess)(await types_1.storageAPI.saveCustomModel(modelConfig(modelId.value, displayName.value.trim())));
                 await modelsChanged();
@@ -3724,9 +4032,15 @@ function createModelManagerPanel(state, googleFleet) {
                 apiKey.value = '';
                 apiKey.placeholder = preset().keyRequired ? 'Enter provider API key' : 'Optional for local servers';
                 updateWorkersHint();
+                fetchSeq++;
                 choices = [];
                 selected.clear();
                 discoverySearch.value = '';
+                currentPage = 1;
+                discoveryCollapsed = false;
+                lastAutoDisplayName = '';
+                lastAutoContext = '';
+                lastAutoMaxOutput = '';
                 showChoices();
                 updateGoogleVisibility();
                 syncBackgroundGuardFields();

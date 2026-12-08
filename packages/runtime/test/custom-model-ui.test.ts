@@ -5630,4 +5630,241 @@ describe('Google fleet and native picker search', () => {
     await new Promise((resolve) => setTimeout(resolve, 40));
     expect(effortSub.querySelector('.agy-reasoning-control')).toBeNull();
   });
+
+  it('places Fetch provider models in the Model section and paginates large catalogs', async () => {
+    const f = await fixture();
+    f.handlers['storage:discover-models'] = () => ({
+      success: true,
+      models: Array.from({ length: 120 }, (_, i) => ({
+        id: `vendor/model-${String(i).padStart(3, '0')}`,
+        displayName: `Catalog model ${i}`,
+        contextWindow: 128000,
+        supportsVision: i % 2 === 0,
+      })),
+    });
+    await f.click('Add model');
+    const modal = f.document.getElementById('agy-modal-card')!;
+    const footer = modal.querySelector('.agy-modal-foot')!;
+    const modelIdInput = f.document.getElementById('agy-model-id')!;
+    const effortSelect = f.document.getElementById('agy-reasoning-effort')!;
+    const modelSection = modelIdInput.closest('section.agy-form-section')!;
+    const fetchBtn = [...modelSection.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent === 'Fetch provider models',
+    );
+    expect(fetchBtn).toBeTruthy();
+    expect(
+      [...footer.querySelectorAll<HTMLButtonElement>('button')].some(
+        (btn) => btn.textContent === 'Fetch provider models',
+      ),
+    ).toBe(false);
+
+    f.input('agy-api-key', 'test-key');
+    await f.click('Fetch provider models', modelSection);
+
+    const panel = f.document.getElementById('agy-discovery-panel')!;
+    expect(panel.hidden).toBe(false);
+    expect(modelSection.contains(panel)).toBe(true);
+    // Positioned inline between Model ID and Thinking effort
+    expect(Boolean(modelIdInput.compareDocumentPosition(panel) & f.dom.window.Node.DOCUMENT_POSITION_FOLLOWING)).toBe(
+      true,
+    );
+    expect(Boolean(panel.compareDocumentPosition(effortSelect) & f.dom.window.Node.DOCUMENT_POSITION_FOLLOWING)).toBe(
+      true,
+    );
+
+    expect(panel.querySelectorAll('.agy-choice')).toHaveLength(24);
+    expect(panel.querySelector('.agy-discovery')!.textContent).toContain('Showing 1–24 of 120 models');
+    expect(panel.querySelector('.agy-discovery-page-info')!.textContent).toBe('Page 1 of 5');
+
+    const prevBtn = [...panel.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent === 'Previous',
+    )!;
+    const nextBtn = [...panel.querySelectorAll<HTMLButtonElement>('button')].find((btn) => btn.textContent === 'Next')!;
+    expect(prevBtn.disabled).toBe(true);
+    expect(nextBtn.disabled).toBe(false);
+
+    await f.click('Next', panel);
+    expect(panel.querySelectorAll('.agy-choice')).toHaveLength(24);
+    expect(panel.querySelector('.agy-discovery')!.textContent).toContain('Showing 25–48 of 120 models');
+    expect(panel.querySelector('.agy-choice')!.getAttribute('data-model-id')).toBe('vendor/model-024');
+    expect(panel.querySelector('.agy-discovery-page-info')!.textContent).toBe('Page 2 of 5');
+
+    await f.click('Next', panel);
+    await f.click('Next', panel);
+    await f.click('Next', panel);
+    expect(panel.querySelectorAll('.agy-choice')).toHaveLength(24);
+    expect(panel.querySelector('.agy-discovery')!.textContent).toContain('Showing 97–120 of 120 models');
+    expect(panel.querySelector('.agy-discovery-page-info')!.textContent).toBe('Page 5 of 5');
+    const nextBtnLast = [...panel.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent === 'Next',
+    )!;
+    expect(nextBtnLast.disabled).toBe(true);
+
+    await f.click('Previous', panel);
+    expect(panel.querySelector('.agy-discovery-page-info')!.textContent).toBe('Page 4 of 5');
+  });
+
+  it('supports multi-token search across pages, resets page, and clears via button or Escape without closing modal', async () => {
+    const f = await fixture();
+    f.handlers['storage:discover-models'] = () => ({
+      success: true,
+      models: Array.from({ length: 120 }, (_, i) => ({
+        id: `anthropic/claude-v${i}`,
+        displayName: `Claude Sonnet Build ${i}`,
+      })),
+    });
+    await f.click('Add model');
+    f.input('agy-api-key', 'test-key');
+    await f.click('Fetch provider models');
+
+    const panel = f.document.getElementById('agy-discovery-panel')!;
+    await f.click('Next', panel);
+    await f.click('Next', panel);
+    expect(panel.querySelector('.agy-discovery-page-info')!.textContent).toBe('Page 3 of 5');
+
+    const search = f.input('agy-discovery-search', 'sonnet 115');
+    search.dispatchEvent(new f.dom.window.Event('input', { bubbles: true }));
+    expect(panel.querySelectorAll('.agy-choice')).toHaveLength(1);
+    expect(panel.querySelector('.agy-choice')!.getAttribute('data-model-id')).toBe('anthropic/claude-v115');
+    expect(panel.querySelector('.agy-discovery-pager')?.hasAttribute('hidden')).toBe(true);
+
+    // Escape clears active search without closing the modal
+    search.dispatchEvent(new f.dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(search.value).toBe('');
+    expect(f.document.querySelector('[role="dialog"]')).toBeTruthy();
+    expect(panel.querySelectorAll('.agy-choice')).toHaveLength(24);
+    expect(panel.querySelector('.agy-discovery-page-info')!.textContent).toBe('Page 1 of 5');
+
+    // Empty search state offers Clear search
+    search.value = 'nonexistent-xyz';
+    search.dispatchEvent(new f.dom.window.Event('input', { bubbles: true }));
+    expect(panel.querySelectorAll('.agy-choice')).toHaveLength(0);
+    expect(panel.querySelector('.agy-discovery')!.textContent).toContain('No provider models match');
+    await f.click('Clear search', panel);
+    expect(search.value).toBe('');
+    expect(panel.querySelectorAll('.agy-choice')).toHaveLength(24);
+
+    // Inline clear button resets search
+    search.value = 'v10';
+    search.dispatchEvent(new f.dom.window.Event('input', { bubbles: true }));
+    const clearBtn = panel.querySelector<HTMLButtonElement>('.agy-discovery-search-clear')!;
+    expect(clearBtn.hidden).toBe(false);
+    clearBtn.click();
+    expect(search.value).toBe('');
+    expect(clearBtn.hidden).toBe(true);
+    expect(panel.querySelectorAll('.agy-choice')).toHaveLength(24);
+  });
+
+  it('fills Model ID, smart-updates Display name, and syncs metadata when picking a single fetched model', async () => {
+    const f = await fixture();
+    f.handlers['storage:discover-models'] = () => ({
+      success: true,
+      models: [
+        {
+          id: 'openai/gpt-5.2',
+          displayName: 'GPT-5.2',
+          contextWindow: 128000,
+          maxOutputTokens: 16384,
+          supportsVision: true,
+          supportsThinking: true,
+          supportedReasoningEfforts: ['low', 'medium', 'high'],
+          defaultReasoningEffort: 'medium',
+        },
+        {
+          id: 'anthropic/claude-sonnet-4-5',
+          displayName: 'Claude Sonnet 4.5',
+          contextWindow: 200000,
+          maxOutputTokens: 8192,
+          supportsVision: false,
+          supportsThinking: false,
+        },
+      ],
+    });
+    await f.click('Add model');
+    f.input('agy-api-key', 'test-key');
+    await f.click('Fetch provider models');
+
+    const pickA = f.document.querySelector<HTMLButtonElement>('[data-model-id="openai/gpt-5.2"] .agy-choice-pick')!;
+    pickA.click();
+    expect(f.input('agy-model-id').value).toBe('openai/gpt-5.2');
+    expect(f.input('agy-display-name').value).toBe('GPT-5.2');
+    expect(f.input('agy-context-window').value).toBe('128000');
+    expect(f.input('agy-max-output').value).toBe('16384');
+    expect(f.input('agy-vision').value).toBe('true');
+    expect(f.input('agy-supports-thinking').value).toBe('true');
+    expect(
+      f.document.querySelector('[data-model-id="openai/gpt-5.2"]')?.getAttribute('data-picked'),
+    ).toBe('true');
+
+    // Switching picked model updates previously auto-filled fields
+    const pickB = f.document.querySelector<HTMLButtonElement>(
+      '[data-model-id="anthropic/claude-sonnet-4-5"] .agy-choice-pick',
+    )!;
+    pickB.click();
+    expect(f.input('agy-model-id').value).toBe('anthropic/claude-sonnet-4-5');
+    expect(f.input('agy-display-name').value).toBe('Claude Sonnet 4.5');
+    expect(f.input('agy-context-window').value).toBe('200000');
+    expect(f.input('agy-max-output').value).toBe('8192');
+    expect(f.input('agy-vision').value).toBe('false');
+    expect(f.input('agy-supports-thinking').value).toBe('false');
+
+    // User manual overrides to Display name & Context window are preserved
+    const displayInput = f.input('agy-display-name', 'My Custom Alias');
+    displayInput.dispatchEvent(new f.dom.window.Event('input', { bubbles: true }));
+    const contextInput = f.input('agy-context-window', '64000');
+    contextInput.dispatchEvent(new f.dom.window.Event('input', { bubbles: true }));
+
+    f.document.querySelector<HTMLButtonElement>('[data-model-id="openai/gpt-5.2"] .agy-choice-pick')!.click();
+    expect(f.input('agy-model-id').value).toBe('openai/gpt-5.2');
+    expect(f.input('agy-display-name').value).toBe('My Custom Alias');
+    expect(f.input('agy-context-window').value).toBe('64000');
+    expect(f.input('agy-max-output').value).toBe('16384');
+  });
+
+  it('toggles collapsed fetched catalog without losing selection and drops stale fetches on provider change', async () => {
+    const f = await fixture();
+    let resolveSlowFetch: ((value: unknown) => void) | undefined;
+    let callIndex = 0;
+    f.handlers['storage:discover-models'] = () => {
+      callIndex++;
+      if (callIndex === 1) {
+        return {
+          success: true,
+          models: Array.from({ length: 30 }, (_, i) => ({ id: `fast/model-${i}` })),
+        };
+      }
+      return new Promise((resolve) => {
+        resolveSlowFetch = resolve;
+      });
+    };
+
+    await f.click('Add model');
+    f.input('agy-api-key', 'test-key');
+    await f.click('Fetch provider models');
+
+    const panel = f.document.getElementById('agy-discovery-panel')!;
+    const firstCheck = panel.querySelector<HTMLInputElement>('.agy-choice input[type="checkbox"]')!;
+    firstCheck.checked = true;
+    firstCheck.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    expect(panel.querySelector('.agy-discovery')!.textContent).toContain('1 selected');
+
+    await f.click('Hide', panel);
+    expect(panel.hidden).toBe(true);
+    await f.click('Show models (30)');
+    expect(panel.hidden).toBe(false);
+    expect(panel.querySelector('.agy-discovery')!.textContent).toContain('1 selected');
+
+    // Trigger slow fetch, switch provider before it resolves -> stale result ignored
+    const fetchBtn = [...f.document.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent === 'Fetch provider models',
+    )!;
+    fetchBtn.click();
+    await Promise.resolve();
+    f.input('agy-provider', 'ollama').dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    resolveSlowFetch?.({ success: true, models: [{ id: 'stale/model-x' }] });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(panel.hidden).toBe(true);
+    expect(panel.querySelectorAll('.agy-choice')).toHaveLength(0);
+  });
 });

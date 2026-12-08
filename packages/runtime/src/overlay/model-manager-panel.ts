@@ -20,6 +20,8 @@ import {
 } from './types';
 import {
   NATIVE_CHEVRON_RIGHT_PATH,
+  NATIVE_REFRESH_PATH,
+  NATIVE_SEARCH_PATH,
   attachFieldInfo,
   attachTooltip,
   button,
@@ -783,12 +785,15 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       opencodeAuth.addEventListener('change', updateOpencodeAuth);
       apiUrl.addEventListener('input', updateOpencodeAuth);
 
+      const DISCOVERY_PAGE_SIZE = 24;
       const modelSection = createFormSection(basicsPanel, 'Model');
-      const grid = element('div', 'agy-grid');
-      const modelId = field(grid, 'Model ID', 'agy-model-id', seedModel?.externalModelName || '');
+      const modelSectionActions = element('div', 'agy-form-section-actions');
+      modelSection.querySelector<HTMLElement>(':scope > .agy-form-section-head')?.append(modelSectionActions);
+      const modelIdentityGrid = element('div', 'agy-grid');
+      const modelId = field(modelIdentityGrid, 'Model ID', 'agy-model-id', seedModel?.externalModelName || '');
       modelId.placeholder = 'e.g. gpt-5.2 or claude-sonnet-4-5';
       const displayName = field(
-        grid,
+        modelIdentityGrid,
         'Display name',
         'agy-display-name',
         mode === 'duplicate'
@@ -796,9 +801,13 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           : seedModel?.displayName || '',
       );
       displayName.placeholder = 'Shown in model pickers';
+      const discoveryPanel = element('div', 'agy-discovery-panel');
+      discoveryPanel.id = 'agy-discovery-panel';
+      discoveryPanel.hidden = true;
+      const modelOptionsGrid = element('div', 'agy-grid');
       const initialResolvedFormat = existing ? resolveModelApiFormat(existing, providers) : preset().apiFormat;
       const effort = selectField(
-        grid,
+        modelOptionsGrid,
         'Thinking effort',
         'agy-reasoning-effort',
         reasoningOptions(
@@ -809,7 +818,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       );
       attachFieldInfo(effort, 'Default effort level sent for this model. Can also be switched from any model picker');
       const enabled = selectField(
-        grid,
+        modelOptionsGrid,
         'Status',
         'agy-enabled',
         [
@@ -818,7 +827,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         ],
         String(seedModel?.enabled !== false),
       );
-      modelSection.append(grid);
+      modelSection.append(modelIdentityGrid, discoveryPanel, modelOptionsGrid);
 
       const googleConfig = element('div', 'agy-subcard');
       googleConfig.id = 'agy-google-account-config';
@@ -1257,44 +1266,89 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
             setStatus(status, `Model "${rawId}" was not listed by the provider; existing settings kept.`);
             return;
           }
-          if (synced.supportsThinking !== undefined) {
-            thinkingSupport.value = String(synced.supportsThinking);
-          }
-          if (Array.isArray(synced.supportedReasoningEfforts)) {
-            const nextSet = new Set(synced.supportedReasoningEfforts);
-            for (const box of supportedCheckboxes) box.checked = nextSet.has(box.value);
-          } else if (synced.supportsThinking === false) {
-            for (const box of supportedCheckboxes) box.checked = false;
-          }
-          const syncedDeclared = readSupportedEfforts();
-          const validSyncedDefault =
-            synced.defaultReasoningEffort && (!syncedDeclared || syncedDeclared.includes(synced.defaultReasoningEffort))
-              ? synced.defaultReasoningEffort
-              : undefined;
-          syncedFromProvider = true;
-          updateEffortOptions(validSyncedDefault);
-          if (validSyncedDefault) {
-            const hasOption = Array.from(defaultEffort.options).some((option) => option.value === validSyncedDefault);
-            if (hasOption) defaultEffort.value = validSyncedDefault;
-          } else if (synced.supportsThinking === false || (syncedDeclared && synced.defaultReasoningEffort)) {
-            defaultEffort.value = '';
-          }
-          updateEffortOptions();
-          if (synced.supportsVision !== undefined) {
-            vision.value = String(synced.supportsVision);
-          }
-          if (typeof synced.contextWindow === 'number' && !context.value.trim()) {
-            context.value = String(synced.contextWindow);
-          }
-          if (typeof synced.maxOutputTokens === 'number' && !maxOutput.value.trim()) {
-            maxOutput.value = String(synced.maxOutputTokens);
-          }
+          applyDiscoveredMetadata(synced, false);
           setStatus(status, `Synced metadata for ${rawId}. Save model to apply changes.`);
         },
         status,
         false,
         'xs',
       );
+      let lastAutoDisplayName = '';
+      let lastAutoContext = '';
+      let lastAutoMaxOutput = '';
+      displayName.addEventListener('input', () => {
+        if (displayName.value !== lastAutoDisplayName) lastAutoDisplayName = '';
+      });
+      context.addEventListener('input', () => {
+        if (context.value !== lastAutoContext) lastAutoContext = '';
+      });
+      maxOutput.addEventListener('input', () => {
+        if (maxOutput.value !== lastAutoMaxOutput) lastAutoMaxOutput = '';
+      });
+      function applyDiscoveredMetadata(
+        meta: Pick<
+          ModelChoice,
+          | 'supportsThinking'
+          | 'supportedReasoningEfforts'
+          | 'defaultReasoningEffort'
+          | 'supportsVision'
+          | 'contextWindow'
+          | 'maxOutputTokens'
+        >,
+        replaceAutoLimits: boolean,
+      ): void {
+        if (meta.supportsThinking !== undefined) {
+          thinkingSupport.value = String(meta.supportsThinking);
+        }
+        if (Array.isArray(meta.supportedReasoningEfforts)) {
+          const nextSet = new Set(meta.supportedReasoningEfforts);
+          for (const box of supportedCheckboxes) box.checked = nextSet.has(box.value);
+        } else if (meta.supportsThinking === false) {
+          for (const box of supportedCheckboxes) box.checked = false;
+        }
+        const syncedDeclared = readSupportedEfforts();
+        const validSyncedDefault =
+          meta.defaultReasoningEffort && (!syncedDeclared || syncedDeclared.includes(meta.defaultReasoningEffort))
+            ? meta.defaultReasoningEffort
+            : undefined;
+        syncedFromProvider = true;
+        updateEffortOptions(validSyncedDefault);
+        if (validSyncedDefault) {
+          const hasOption = Array.from(defaultEffort.options).some((option) => option.value === validSyncedDefault);
+          if (hasOption) defaultEffort.value = validSyncedDefault;
+        } else if (meta.supportsThinking === false || (syncedDeclared && meta.defaultReasoningEffort)) {
+          defaultEffort.value = '';
+        }
+        updateEffortOptions();
+        if (meta.supportsVision !== undefined) {
+          vision.value = String(meta.supportsVision);
+        }
+        const canUpdateContext =
+          !context.value.trim() || (replaceAutoLimits && lastAutoContext !== '' && context.value === lastAutoContext);
+        if (canUpdateContext) {
+          if (typeof meta.contextWindow === 'number') {
+            const nextVal = String(meta.contextWindow);
+            context.value = nextVal;
+            if (replaceAutoLimits) lastAutoContext = nextVal;
+          } else if (replaceAutoLimits && lastAutoContext !== '' && context.value === lastAutoContext) {
+            context.value = '';
+            lastAutoContext = '';
+          }
+        }
+        const canUpdateMaxOutput =
+          !maxOutput.value.trim() ||
+          (replaceAutoLimits && lastAutoMaxOutput !== '' && maxOutput.value === lastAutoMaxOutput);
+        if (canUpdateMaxOutput) {
+          if (typeof meta.maxOutputTokens === 'number') {
+            const nextVal = String(meta.maxOutputTokens);
+            maxOutput.value = nextVal;
+            if (replaceAutoLimits) lastAutoMaxOutput = nextVal;
+          } else if (replaceAutoLimits && lastAutoMaxOutput !== '' && maxOutput.value === lastAutoMaxOutput) {
+            maxOutput.value = '';
+            lastAutoMaxOutput = '';
+          }
+        }
+      }
       const supportedEffortsHeader = element('div', 'agy-effort-head');
       supportedEffortsHeader.append(supportedEffortsLabel, syncMetadataButton);
       supportedEffortsField.append(supportedEffortsHeader, supportedEffortsBox);
@@ -1524,17 +1578,66 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       );
       advancedPanel.append(payloadsDetails);
 
-      const discoveryPanel = element('div', 'agy-discovery-panel');
-      discoveryPanel.id = 'agy-discovery-panel';
-      discoveryPanel.hidden = true;
+      const discoveryHead = element('div', 'agy-discovery-head');
+      const discoveryTitle = element('span', 'agy-discovery-title', 'Provider models');
+      const discoveryTotal = element('span', 'agy-discovery-total');
+      discoveryTitle.append(discoveryTotal);
+      const hideDiscoveryBtn = element('button', 'agy-btn agy-button agy-button-xs agy-btn-ghost', 'Hide');
+      hideDiscoveryBtn.type = 'button';
+      discoveryHead.append(discoveryTitle, hideDiscoveryBtn);
       const discovery = element('div', 'agy-discovery');
-      const discoveryFilter = element('div');
+      const discoveryFilter = element('div', 'agy-discovery-search-wrap');
       discoveryFilter.hidden = true;
-      const discoverySearch = field(discoveryFilter, 'Search fetched models', 'agy-discovery-search', '', 'search');
-      discoverySearch.placeholder = 'Filter by name or ID';
-      discoverySearch.addEventListener('input', () => showChoices());
+      const discoverySearchLabel = element('label', 'agy-sr-only', 'Search fetched models');
+      discoverySearchLabel.htmlFor = 'agy-discovery-search';
+      const discoverySearchIcon = element('span', 'agy-discovery-search-icon');
+      discoverySearchIcon.setAttribute('aria-hidden', 'true');
+      discoverySearchIcon.append(createNativeSvg(NATIVE_SEARCH_PATH, 14));
+      const discoverySearch = element('input', 'no-focus-ring');
+      discoverySearch.id = 'agy-discovery-search';
+      discoverySearch.type = 'search';
+      discoverySearch.autocomplete = 'off';
+      discoverySearch.placeholder = 'Search by model ID or display name';
+      const discoverySearchClear = element('button', 'agy-discovery-search-clear', '×');
+      discoverySearchClear.type = 'button';
+      discoverySearchClear.hidden = true;
+      discoverySearchClear.setAttribute('aria-label', 'Clear model search');
+      discoveryFilter.append(discoverySearchLabel, discoverySearchIcon, discoverySearch, discoverySearchClear);
       let choices: ModelChoice[] = [];
       const selected = new Set<string>();
+      let currentPage = 1;
+      let discoveryCollapsed = false;
+      let fetchSeq = 0;
+      const toggleDiscoveryBtn = element('button', 'agy-btn agy-button agy-button-xs agy-btn-ghost');
+      toggleDiscoveryBtn.type = 'button';
+      toggleDiscoveryBtn.hidden = true;
+      discoverySearch.addEventListener('input', () => {
+        currentPage = 1;
+        showChoices();
+      });
+      discoverySearch.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && discoverySearch.value) {
+          event.preventDefault();
+          event.stopPropagation();
+          discoverySearch.value = '';
+          currentPage = 1;
+          showChoices();
+        }
+      });
+      discoverySearchClear.addEventListener('click', () => {
+        discoverySearch.value = '';
+        currentPage = 1;
+        showChoices();
+        discoverySearch.focus({ preventScroll: true });
+      });
+      hideDiscoveryBtn.addEventListener('click', () => {
+        discoveryCollapsed = true;
+        syncDiscoveryVisibility();
+      });
+      toggleDiscoveryBtn.addEventListener('click', () => {
+        discoveryCollapsed = false;
+        syncDiscoveryVisibility();
+      });
       function hasWorkersAuthentication(customHeaders?: Record<string, unknown>): boolean {
         const authentication = Object.fromEntries(
           Object.entries(customHeaders || {}).map(([key, value]) => [
@@ -1777,68 +1880,73 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         else if (existing?.name) config.copyFrom = existing.name;
         return config;
       }
-      function showChoices(): void {
-        discovery.replaceChildren();
-        discoveryFilter.hidden = !choices.length;
-        discoveryPanel.hidden = !choices.length;
-        if (!choices.length) return;
-        const query = discoverySearch.value.trim().toLowerCase();
-        const visible = choices.filter((model) =>
-          `${model.displayName || ''} ${model.id}`.toLowerCase().includes(query),
-        );
-        const toolbar = element('div', 'agy-toolbar');
-        const count = element(
-          'span',
-          'agy-muted',
-          `${visible.length} of ${choices.length} models · ${selected.size} selected`,
-        );
-        const pickActions = element('div', 'agy-actions');
-        pickActions.append(
-          button(
-            query ? 'Select filtered' : 'Select all',
-            () => {
-              for (const model of visible) selected.add(model.id);
-              showChoices();
-            },
-            status,
-            false,
-            'xs',
-          ),
-          button(
-            'Clear selection',
-            () => {
-              selected.clear();
-              showChoices();
-            },
-            status,
-            false,
-            'xs',
-          ),
-        );
-        toolbar.append(count, pickActions);
-        discovery.append(toolbar);
-        if (!visible.length) discovery.append(element('p', 'agy-muted', 'No provider models match this search.'));
-        for (const model of visible) {
-          const label = element('label', 'agy-choice');
-          const checkbox = element('input', 'no-focus-ring');
-          checkbox.type = 'checkbox';
-          checkbox.checked = selected.has(model.id);
-          checkbox.addEventListener('change', () => {
-            if (checkbox.checked) selected.add(model.id);
-            else selected.delete(model.id);
-            count.textContent = `${visible.length} of ${choices.length} models · ${selected.size} selected`;
-          });
-          label.append(
-            checkbox,
-            element(
-              'span',
-              '',
-              model.displayName && model.displayName !== model.id ? `${model.displayName} · ${model.id}` : model.id,
-            ),
-          );
-          discovery.append(label);
+      function formatCompactTokens(tokens?: number): string {
+        if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens <= 0) return '';
+        if (tokens >= 1_000_000) {
+          const scaled = tokens / 1_000_000;
+          return `${Number(scaled.toFixed(tokens % 1_000_000 === 0 ? 0 : 1))}M`;
+        }
+        if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
+        return String(tokens);
+      }
+      function formatChoiceSpecs(model: ModelChoice): string {
+        const specs: string[] = [];
+        const ctxLabel = formatCompactTokens(model.contextWindow);
+        if (ctxLabel) specs.push(ctxLabel);
+        if (model.supportsVision) specs.push('Vision');
+        if (model.supportsThinking) specs.push('Thinking');
+        return specs.join(' · ');
+      }
+      function syncDiscoveryVisibility(): void {
+        const hasChoices = choices.length > 0;
+        discoveryFilter.hidden = !hasChoices;
+        discoveryPanel.hidden = !hasChoices || discoveryCollapsed;
+        toggleDiscoveryBtn.hidden = !hasChoices || !discoveryCollapsed;
+        toggleDiscoveryBtn.textContent = hasChoices ? `Show models (${choices.length})` : '';
+        discoveryTotal.textContent = hasChoices ? String(choices.length) : '';
+      }
+      function syncPickedHighlight(): void {
+        const currentId = modelId.value.trim();
+        for (const row of discovery.querySelectorAll<HTMLElement>('.agy-choice')) {
+          const picked = currentId !== '' && row.dataset.modelId === currentId;
+          row.dataset.picked = picked ? 'true' : 'false';
+          const pickBtn = row.querySelector<HTMLButtonElement>('.agy-choice-pick');
+          if (pickBtn) pickBtn.setAttribute('aria-pressed', String(picked));
+          const cue = row.querySelector<HTMLElement>('.agy-choice-cue');
+          if (cue) cue.textContent = picked ? 'Selected' : 'Use';
         }
       }
+      modelId.addEventListener('input', syncPickedHighlight);
+      function pickChoice(model: ModelChoice): void {
+        const trimmedId = model.id.trim();
+        modelId.value = trimmedId;
+        const nextDisplayName = (model.displayName || trimmedId).trim();
+        if (!displayName.value.trim() || (lastAutoDisplayName !== '' && displayName.value === lastAutoDisplayName)) {
+          displayName.value = nextDisplayName;
+          lastAutoDisplayName = nextDisplayName;
+        }
+        applyDiscoveredMetadata(model, true);
+        syncPickedHighlight();
+        setStatus(status, `Selected ${trimmedId}. Review fields and choose Save model.`);
+      }
+      const discoveryPager = element('div', 'agy-discovery-pager');
+      discoveryPager.hidden = true;
+      const prevPageBtn = element(
+        'button',
+        'agy-btn agy-button agy-button-xs agy-btn-ghost agy-discovery-static-disabled',
+        'Previous',
+      );
+      prevPageBtn.type = 'button';
+      prevPageBtn.setAttribute('aria-label', 'Previous page');
+      const pageInfo = element('span', 'agy-discovery-page-info');
+      const nextPageBtn = element(
+        'button',
+        'agy-btn agy-button agy-button-xs agy-btn-ghost agy-discovery-static-disabled',
+        'Next',
+      );
+      nextPageBtn.type = 'button';
+      nextPageBtn.setAttribute('aria-label', 'Next page');
+      discoveryPager.append(prevPageBtn, pageInfo, nextPageBtn);
       const addSelectedBtn = button(
         'Add selected',
         async () => {
@@ -1863,11 +1971,149 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         false,
         'xs',
       );
-      const discoveryFoot = element('div', 'agy-actions');
-      discoveryFoot.style.justifyContent = 'flex-end';
-      discoveryFoot.append(addSelectedBtn);
-      discoveryPanel.append(discoveryFilter, discovery, discoveryFoot);
-      basicsPanel.append(discoveryPanel);
+      prevPageBtn.addEventListener('click', () => {
+        if (currentPage <= 1) return;
+        currentPage--;
+        showChoices(true);
+      });
+      nextPageBtn.addEventListener('click', () => {
+        currentPage++;
+        showChoices(true);
+      });
+      function showChoices(resetScroll = false): void {
+        discovery.replaceChildren();
+        discoverySearchClear.hidden = !discoverySearch.value;
+        syncDiscoveryVisibility();
+        if (!choices.length) {
+          discoveryPager.hidden = true;
+          addSelectedBtn.classList.remove('agy-btn-role-on');
+          return;
+        }
+        const tokens = discoverySearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const hasQuery = tokens.length > 0;
+        const visible = hasQuery
+          ? choices.filter((model) => {
+              const haystack = `${model.displayName || ''} ${model.id}`.toLowerCase();
+              return tokens.every((token) => haystack.includes(token));
+            })
+          : choices;
+        const totalPages = Math.max(1, Math.ceil(visible.length / DISCOVERY_PAGE_SIZE));
+        if (currentPage > totalPages) currentPage = totalPages;
+        if (currentPage < 1) currentPage = 1;
+        const start = (currentPage - 1) * DISCOVERY_PAGE_SIZE;
+        const pageItems = visible.slice(start, start + DISCOVERY_PAGE_SIZE);
+        const end = start + pageItems.length;
+        const summaryText = (): string => {
+          if (!visible.length) return `0 of ${choices.length} models · ${selected.size} selected`;
+          if (hasQuery) {
+            return totalPages > 1
+              ? `Showing ${start + 1}–${end} of ${visible.length} matching (${choices.length} total) · ${selected.size} selected`
+              : `${visible.length} of ${choices.length} matching · ${selected.size} selected`;
+          }
+          return totalPages > 1
+            ? `Showing ${start + 1}–${end} of ${choices.length} models · ${selected.size} selected`
+            : `${visible.length} of ${choices.length} models · ${selected.size} selected`;
+        };
+        const toolbar = element('div', 'agy-discovery-toolbar');
+        const count = element('span', 'agy-discovery-summary', summaryText());
+        const selectVisibleBtn = element(
+          'button',
+          'agy-btn agy-button agy-button-xs agy-btn-ghost agy-discovery-static-disabled',
+          hasQuery ? 'Select filtered' : 'Select all',
+        );
+        selectVisibleBtn.type = 'button';
+        selectVisibleBtn.disabled = visible.length === 0;
+        selectVisibleBtn.addEventListener('click', () => {
+          for (const model of visible) selected.add(model.id);
+          showChoices();
+        });
+        const clearSelectionBtn = element(
+          'button',
+          'agy-btn agy-button agy-button-xs agy-btn-ghost agy-discovery-static-disabled',
+          'Clear selection',
+        );
+        clearSelectionBtn.type = 'button';
+        clearSelectionBtn.disabled = selected.size === 0;
+        clearSelectionBtn.addEventListener('click', () => {
+          selected.clear();
+          showChoices();
+        });
+        const pickActions = element('div', 'agy-actions');
+        pickActions.append(selectVisibleBtn, clearSelectionBtn);
+        toolbar.append(count, pickActions);
+        discovery.append(toolbar);
+
+        const list = element('div', 'agy-discovery-list');
+        if (!pageItems.length) {
+          const empty = element('div', 'agy-discovery-empty');
+          empty.append(element('p', '', 'No provider models match this search.'));
+          if (hasQuery) {
+            const clearSearchBtn = element('button', 'agy-btn agy-button agy-button-xs', 'Clear search');
+            clearSearchBtn.type = 'button';
+            clearSearchBtn.addEventListener('click', () => {
+              discoverySearch.value = '';
+              currentPage = 1;
+              showChoices();
+              discoverySearch.focus({ preventScroll: true });
+            });
+            empty.append(clearSearchBtn);
+          }
+          list.append(empty);
+        } else {
+          const activeId = modelId.value.trim();
+          for (const model of pageItems) {
+            const trimmedId = model.id.trim();
+            const isPicked = activeId !== '' && trimmedId === activeId;
+            const row = element('div', 'agy-choice');
+            row.dataset.modelId = trimmedId;
+            row.dataset.picked = isPicked ? 'true' : 'false';
+            const checkbox = element('input', 'no-focus-ring agy-choice-check');
+            checkbox.type = 'checkbox';
+            checkbox.checked = selected.has(model.id);
+            checkbox.setAttribute('aria-label', `Select ${trimmedId} for batch import`);
+            checkbox.addEventListener('change', () => {
+              if (checkbox.checked) selected.add(model.id);
+              else selected.delete(model.id);
+              count.textContent = summaryText();
+              clearSelectionBtn.disabled = selected.size === 0;
+              addSelectedBtn.classList.toggle('agy-btn-role-on', selected.size > 0);
+            });
+            const pickBtn = element('button', 'agy-choice-pick');
+            pickBtn.type = 'button';
+            pickBtn.setAttribute('aria-pressed', String(isPicked));
+            const main = element('span', 'agy-choice-main');
+            if (model.displayName && model.displayName !== model.id) {
+              main.append(
+                element('span', 'agy-choice-name', model.displayName),
+                element('span', 'agy-choice-id', model.id),
+              );
+            } else {
+              main.append(element('span', 'agy-choice-id agy-choice-id-only', model.id));
+            }
+            const meta = element('span', 'agy-choice-meta');
+            const specs = formatChoiceSpecs(model);
+            if (specs) meta.append(element('span', 'agy-choice-specs', specs));
+            meta.append(element('span', 'agy-choice-cue', isPicked ? 'Selected' : 'Use'));
+            pickBtn.append(main, meta);
+            pickBtn.addEventListener('click', () => pickChoice(model));
+            row.append(checkbox, pickBtn);
+            list.append(row);
+          }
+        }
+        discovery.append(list);
+        if (resetScroll) list.scrollTop = 0;
+
+        discoveryPager.hidden = totalPages <= 1;
+        prevPageBtn.disabled = currentPage <= 1;
+        nextPageBtn.disabled = currentPage >= totalPages;
+        pageInfo.textContent = `Page ${currentPage} of ${totalPages}`;
+        addSelectedBtn.classList.toggle('agy-btn-role-on', selected.size > 0);
+      }
+      const discoveryFoot = element('div', 'agy-discovery-foot');
+      const discoveryFootActions = element('div', 'agy-discovery-foot-actions');
+      discoveryFootActions.append(addSelectedBtn);
+      discoveryFoot.append(discoveryPager, discoveryFootActions);
+      discoveryPanel.append(discoveryHead, discoveryFilter, discovery, discoveryFoot);
 
       const testConnBtn = button(
         'Test connection',
@@ -1915,18 +2161,31 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       const fetchModelsBtn = button(
         'Fetch provider models',
         async () => {
+          const seq = ++fetchSeq;
           setStatus(status, 'Fetching models…');
-          const result = await storageAPI.discoverModels(connection());
+          let result: DiscoveryResult;
+          try {
+            result = await storageAPI.discoverModels(connection());
+          } catch (error) {
+            if (seq !== fetchSeq || !body.isConnected) return;
+            throw error;
+          }
+          if (seq !== fetchSeq || !body.isConnected) return;
           requireSuccess(result);
           choices = result.models || [];
           discoverySearch.value = '';
           selected.clear();
-          showChoices();
-          if (choices.length) tabs.select('model-basics');
+          currentPage = 1;
+          discoveryCollapsed = false;
+          showChoices(true);
+          if (choices.length) {
+            tabs.select('model-basics');
+            discoveryPanel.scrollIntoView?.({ block: 'nearest' });
+          }
           setStatus(
             status,
             choices.length
-              ? 'Select models below, then choose Add selected.'
+              ? `Loaded ${choices.length} models. Click a row to fill Model ID, or check multiple and choose Add selected.`
               : 'This provider returned no models. You can enter a model ID manually.',
           );
         },
@@ -1934,8 +2193,10 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         false,
         'xs',
       );
+      fetchModelsBtn.prepend(createNativeSvg(NATIVE_REFRESH_PATH, 14));
+      modelSectionActions.append(toggleDiscoveryBtn, fetchModelsBtn);
       const footerLeft = element('div', 'agy-actions');
-      footerLeft.append(fetchModelsBtn, testConnBtn, testGenModalBtn, testToolsModalBtn);
+      footerLeft.append(testConnBtn, testGenModalBtn, testToolsModalBtn);
       const saveModelBtn = button(
         'Save model',
         async () => {
@@ -1959,9 +2220,15 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         apiKey.value = '';
         apiKey.placeholder = preset().keyRequired ? 'Enter provider API key' : 'Optional for local servers';
         updateWorkersHint();
+        fetchSeq++;
         choices = [];
         selected.clear();
         discoverySearch.value = '';
+        currentPage = 1;
+        discoveryCollapsed = false;
+        lastAutoDisplayName = '';
+        lastAutoContext = '';
+        lastAutoMaxOutput = '';
         showChoices();
         updateGoogleVisibility();
         syncBackgroundGuardFields();
