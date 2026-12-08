@@ -16,10 +16,11 @@
 
 | Host Mode | Patches `app.asar`? | In-App Overlay | Standalone Browser UI | CLI Management | MCP Servers |
 | --- | --- | --- | --- | --- | --- |
-| **Desktop Host (`custgrav host`)** | Yes (`dist/custgrav/` + 3 minimal hooks) | Yes (`dist/overlay.js`) | Optional | Yes | Yes |
-| **macOS Cloned Host (`custgrav host clone-mac`)** | Only on cloned `.app` | Yes | Optional | Yes | Yes |
-| **IDE Host (`custgrav ide` + `custgrav proxy`)** | No | No | Yes (`--open`) | Yes | Yes (`ide mcp`) |
-| **Centralized Hub (`custgrav hub`)** | No | No | Yes (Web Console) | Yes | Pairs with runtime |
+| **Desktop Host (`custgrav host`)** | Yes (`dist/custgrav/` + 3 minimal hooks) | Yes (`dist/overlay.js`) | Optional | Yes | Telemetry (`desktop-readonly`); delegation needs `proxy start` |
+| **macOS Cloned Host (`custgrav host clone-mac`)** | Only on cloned `.app` | Yes | Optional | Yes | Telemetry (`desktop-readonly`); delegation needs `proxy start` |
+| **IDE Host (`custgrav ide` + `custgrav proxy`)** | No | No | Yes (`--open`) | Yes | Yes (`ide mcp`, key `"custom-models"`) |
+| **Zero-Patch IDE (`custgrav zero-patch`)** | No (zero IDE binary/JS edits) | No | Yes (`--open`) | Yes | Yes (`ide mcp`, key `"custom-models"`) |
+| **Centralized Hub (`custgrav hub start`)** | No | No | Yes (Web Console) | Yes | Pairs with runtime |
 
 ## Wire Format Feature Matrix
 
@@ -40,9 +41,10 @@
 
 | Component | License | Attribution File |
 | --- | --- | --- |
-| CustGrav | Apache-2.0 | `LICENSE`, `NOTICE` |
+| CustGrav (root, `@custgrav/kernel`, `@custgrav/runtime`, `@custgrav/cli`) | Apache-2.0 | `LICENSE`, `NOTICE` |
+| `@custgrav/hub` (`packages/hub/`) | MIT | `packages/hub/LICENSE`, `NOTICE` |
 | `12errh/antigravity-proxy` (`457d0490ffdca79cce99b4c0acfb059aa83426b9`) | MIT | `THIRD_PARTY_LICENSES/antigravity-proxy.MIT` |
-| Chart.js (vendored in Web Console) | MIT | `THIRD_PARTY_LICENSES/chartjs.MIT` |
+| Chart.js `v4.4.7` (vendored in Web Console) | MIT | `THIRD_PARTY_LICENSES/chartjs.MIT` |
 
 ## Related Documentation
 

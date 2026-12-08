@@ -18,7 +18,7 @@ Toàn bộ tên tệp của vendor (`dist/main.js`, `dist/languageServer.js`, `d
 
 ## Build Manifest SHA-256 (`dist/manifest.json`)
 
-Thay vì duy trì danh sách tệp tĩnh dễ lệch, `packages/cli/build/bundle-overlay.mjs` tự sinh tệp `packages/runtime/dist/manifest.json` tất định chuẩn LF:
+Thay vì duy trì danh sách tệp tĩnh dễ lệch, `packages/cli/build/bundle-overlay.mjs` tự sinh tất định chuẩn LF hai tệp `packages/runtime/dist/build-info.js` (`{ version, commit: "", branch: "" }` trừ khi truyền opt-in `CUSTGRAV_RELEASE_COMMIT` / `CUSTGRAV_RELEASE_BRANCH`) và `packages/runtime/dist/manifest.json`:
 
 ```json
 {
@@ -31,12 +31,13 @@ Thay vì duy trì danh sách tệp tĩnh dễ lệch, `packages/cli/build/bundle
 }
 ```
 
-Trước khi sao chép vào `app.asar` (và khi chạy `custgrav doctor`), `verifyBuildManifest()` kiểm tra:
+Trước khi sao chép vào `app.asar` (và khi chạy `custgrav doctor`), `verifyBuildManifest()` (đặt tại `packages/cli/commands/manifest.mjs` không phụ thuộc, được `host.mjs` re-export) kiểm tra:
 
 1. `manifest.json` tồn tại, parse hợp lệ và khai báo `version: 1`.
 2. Mọi `path` đều là đường dẫn tương đối chuẩn hóa, không thoát khỏi `packages/runtime/dist/` (từ chối `..`, đường dẫn tuyệt đối và ký tự null).
 3. Mọi tệp khai báo đều tồn tại trên đĩa và khớp chính xác mã băm SHA-256.
-4. Không tồn tại thư mục `dist/overlay/` dư thừa (toàn bộ UI renderer nằm gọn trong `dist/overlay.js`).
+
+Ngoài ra, `bundle-overlay.mjs` **ném lỗi ngay lúc build** nếu phát hiện thư mục `packages/runtime/dist/overlay/` dư thừa (toàn bộ UI renderer nằm gọn trong `dist/overlay.js`), và CI độc lập kiểm tra cả việc vắng mặt `dist/overlay/` lẫn khớp 1:1 danh sách tệp + SHA-256 giữa đĩa và `manifest.json`.
 
 ## Bất biến xuống dòng & tự chứa
 
@@ -47,7 +48,7 @@ Trước khi sao chép vào `app.asar` (và khi chạy `custgrav doctor`), `veri
 
 - Bản sao lưu `app.asar` gốc nằm trong thư mục trạng thái cục bộ `custgrav` của HĐH (ghi đè qua `CUSTGRAV_STATE_DIR`), tách ngoài kho mã nguồn.
 - `custgrav host --check` kiểm tra đầy đủ chữ ký hook mà không ghi đĩa.
-- `custgrav host update check` / `prepare` phát hiện sai lệch phiên bản vendor trước khi cập nhật tại chỗ.
+- `custgrav host update check --resources <path>` / `prepare --resources <path>` phát hiện sai lệch phiên bản vendor trước khi cập nhật tại chỗ (**chỉ Windows**; trả về `PROCESS_CHECK_UNAVAILABLE` trên macOS/Linux).
 - `custgrav host --restore` khôi phục bản sao lưu vendor đã xác minh.
 - Trên macOS, `custgrav host clone-mac` cô lập việc patch trên một bản sao `.app` riêng để giữ nguyên bundle gốc.
 

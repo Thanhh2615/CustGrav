@@ -8,7 +8,9 @@ CustGrav centralizes capability resolution, adaptive thinking parameters, signat
 
 Both runtime models and `@custgrav/hub` routes validate effort values against the single shared `VALID_REASONING_EFFORTS` contract from `@custgrav/kernel/reasoning` (`packages/kernel/src/reasoning.ts`):
 
-- Supported values cover `minimal`, `low`, `medium`, `high`, `xhigh`, and `max` (or `none` / provider default when omitted), mapped per model family in `packages/kernel/src/capabilities.ts`.
+- Supported values cover `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, and `ultra` (plus `none` / provider default when omitted), mapped per model family in `packages/kernel/src/capabilities.ts`.
+- **Zero-Hardcode Discovery & Wire Deduplication:** Instead of fixed per-model tables, CustGrav parses `supportedReasoningEfforts`, `defaultReasoningEffort`, and `supported_parameters` returned by provider catalogs (`/v1/models`, OpenRouter, Ollama `/api/show`, Codex CLI), hides the **Thinking effort** submenu only when thinking is explicitly unsupported (`supportsThinking: false`, `no-think/*`, or reasoning parameters omitted in `supported_parameters`), and deduplicates wire-identical levels (for example Adaptive Anthropic collapsing duplicate effort labels or budget-identical OpenAI/Google/Anthropic levels).
+- **OpenAI Responses Background Guard (`backgroundGuard`):** For short auxiliary text-only turns (no declared tools, media, or tool history) on `openai-responses` models, lowers `reasoningEffort` to `effort` (`'minimal' | 'low' | 'medium'`, default `'low'`) whenever the estimated **input token count** is at or below `maxApproxTokens` (`64..64000`, default `4000`). Note that `maxApproxTokens` is an **input-token threshold**, not an output token (`max_output_tokens`) cap, leaving normal conversation turns unchanged.
 - Invalid values are rejected at validation boundaries (`schema-validator.ts` and `console-api.ts`) rather than silently sent upstream.
 - For **Anthropic Claude** models:
   - Adaptive thinking, `output_config.effort`, and inter-turn `thinking` / `redacted_thinking` blocks are preserved and translated safely.

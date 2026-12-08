@@ -8,7 +8,9 @@ CustGrav tập trung toàn bộ logic xác định năng lực mô hình, tham s
 
 Cả cấu hình mô hình runtime lẫn route của `@custgrav/hub` đều kiểm tra giá trị effort theo hằng số dùng chung `VALID_REASONING_EFFORTS` từ `@custgrav/kernel/reasoning` (`packages/kernel/src/reasoning.ts`):
 
-- Hỗ trợ các mức `minimal`, `low`, `medium`, `high`, `xhigh` và `max` (hoặc `none` / mặc định của provider khi bỏ trống), được ánh xạ theo từng họ mô hình trong `packages/kernel/src/capabilities.ts`.
+- Hỗ trợ các mức `minimal`, `low`, `medium`, `high`, `xhigh`, `max` và `ultra` (kèm `none` / mặc định của provider khi bỏ trống), được ánh xạ theo từng họ mô hình trong `packages/kernel/src/capabilities.ts`.
+- **Nhận diện 3 lớp không fix cứng & Khử trùng lặp wire:** Thay vì viết bảng fix cứng theo tên model, CustGrav đọc trực tiếp `supportedReasoningEfforts`, `defaultReasoningEffort` và `supported_parameters` từ catalog nhà cung cấp (`/v1/models`, OpenRouter, Ollama `/api/show`, Codex CLI), chỉ ẩn menu **Thinking effort** khi model thực sự không hỗ trợ thinking (`supportsThinking: false`, tiền tố `no-think/*`, hoặc `supported_parameters` không có tham số reasoning), đồng thời loại bỏ các mức trùng nhau ở lớp chuyển đổi wire thực tế (như Anthropic Adaptive hoặc các mức trùng thinking budget).
+- **Bảo vệ reasoning tác vụ nền trên OpenAI Responses (`backgroundGuard`):** Với các lượt phụ ngắn thuần văn bản (không khai báo tool, không có media hoặc lịch sử tool) trên mô hình `openai-responses`, tự hạ `reasoningEffort` xuống `effort` (`'minimal' | 'low' | 'medium'`, mặc định `'low'`) khi **số input token ước lượng** nhỏ hơn hoặc bằng `maxApproxTokens` (`64..64000`, mặc định `4000`). Lưu ý: `maxApproxTokens` là **ngưỡng input token ước lượng** để hạ mức reasoning, **không** phải giới hạn `max_output_tokens`, và không ảnh hưởng tới các lượt hội thoại bình thường.
 - Giá trị không hợp lệ bị từ chối ngay tại biên kiểm tra (`schema-validator.ts` và `console-api.ts`) thay vì gửi âm thầm lên upstream.
 - Với dòng **Anthropic Claude**:
   - Giữ nguyên và chuyển đổi an toàn adaptive thinking, `output_config.effort`, cùng các khối `thinking` / `redacted_thinking` giữa các lượt hội thoại.

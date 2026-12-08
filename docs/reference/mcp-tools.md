@@ -14,8 +14,8 @@ Both servers communicate exclusively over loopback (`127.0.0.1`) with the local 
 ### Launch
 
 ```bash
-node packages/cli/bin.mjs mcp telemetry
-# or alias:
+custgrav mcp telemetry [--data-dir <path>] [--proxy-port <n>]
+# or alias (source checkout):
 npm run telemetry:mcp
 ```
 
@@ -34,12 +34,14 @@ Every tool sets `additionalProperties: false` and rejects any argument keys.
 ### Launch or Register in IDE
 
 ```bash
-node packages/cli/bin.mjs mcp delegation
-# or auto-register in IDE MCP settings:
-node packages/cli/bin.mjs ide mcp apply
+custgrav mcp delegation [--data-dir <path>]
+# or auto-register under key "custom-models" in IDE ~/.gemini/config/mcp_config.json:
+custgrav ide mcp apply
+custgrav ide mcp status
+custgrav ide mcp restore
 ```
 
-> **Important:** The owned CustGrav loopback proxy must already be running (`custgrav proxy start` or desktop host). Delegation sends an independent **text-only** request — it does **not** spawn an IDE-native subagent or grant file, terminal, or tool access to the child model.
+> **Important:** `custgrav ide mcp apply` registers `packages/cli/mcp/delegation.mjs` under the JSON key **`"custom-models"`** (not `"custgrav-delegation"`). Delegation discovers the running proxy by reading **`<dataDir>/.ide-proxy/state.json`**, so it requires the **standalone** loopback proxy (`custgrav proxy start`) — it is **not** served by the embedded Desktop host (`desktop-hook.ts` does not create `.ide-proxy/state.json`). Delegation sends an independent **text-only** request — it does **not** spawn an IDE-native subagent or grant file, terminal, or tool access to the child model.
 
 ### `list_custom_models`
 
@@ -80,7 +82,7 @@ Any extra keys (such as URLs, API keys, or custom tools) are rejected immediatel
       "command": "node",
       "args": ["/absolute/path/to/CustGrav/packages/cli/bin.mjs", "mcp", "telemetry"]
     },
-    "custgrav-delegation": {
+    "custom-models": {
       "command": "node",
       "args": ["/absolute/path/to/CustGrav/packages/cli/bin.mjs", "mcp", "delegation"]
     }

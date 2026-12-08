@@ -2,43 +2,67 @@
 
 **English** · [Tiếng Việt](../vi/guides/workers-ai.md) · [Docs Home](../index.md)
 
-CustGrav includes a dedicated setup wizard (`custgrav workers-ai` / `packages/cli/commands/workers-ai.mjs` backed by `packages/runtime/src/catalog/workers-ai-setup.ts`) for provisioning, validating, and rotating **Cloudflare Workers AI** API tokens and OpenAI-compatible model entries.
+CustGrav includes a dedicated setup wizard (`custgrav workers-ai <mode>` / `packages/cli/commands/workers-ai.mjs` backed by `packages/runtime/src/catalog/workers-ai-setup.ts`) for provisioning, validating, creating, and rotating **Cloudflare Workers AI** API tokens and OpenAI-compatible model entries.
 
 ## Prerequisites
 
 - A Cloudflare **Account ID** (strictly 32 hexadecimal characters).
-- A scoped Cloudflare API token with **Workers AI Read/Edit** permissions (or stored inside a local file passed via `--token-file` / `--bootstrap-file` so the secret never appears in shell history).
+- A scoped Cloudflare API token with **Workers AI Read/Edit** permissions (for `existing` / `verify-only`), or a Cloudflare bootstrap API token able to create a scoped token (for `create`). Pass secrets via a private local file (`--token-file` / `--bootstrap-file`), environment variables (`CF_WORKERS_AI_TOKEN` / `CF_BOOTSTRAP_TOKEN`), or the masked interactive TTY prompt — raw token command arguments are never accepted.
 
-## Running the Wizard
+## Modes & Examples
 
-Interactive setup:
+The first positional argument is the **mode** (`wizard`, `existing`, `create`, or `verify-only`; omitting it defaults to `wizard` — passing flags before the mode exits with status `1`).
+
+Interactive wizard (requires a TTY):
 
 ```bash
-node packages/cli/bin.mjs workers-ai
+custgrav workers-ai
+# or explicitly:
+custgrav workers-ai wizard
 ```
 
-Non-interactive / file-backed token setup:
+Configure using an **existing** scoped token read from a private file:
 
 ```bash
-node packages/cli/bin.mjs workers-ai \
+custgrav workers-ai existing \
   --account-id "<32-hex-account-id>" \
   --token-file "/path/to/cf-token.txt" \
   --select "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 ```
 
+**Create** a new scoped Cloudflare Workers AI token with a real upstream TTL (`create` mode):
+
+```bash
+custgrav workers-ai create \
+  --account-id "<32-hex-account-id>" \
+  --bootstrap-file "/path/to/bootstrap-token.txt" \
+  --select "@cf/meta/llama-3.3-70b-instruct-fp8-fast" \
+  --expires-in-days 90
+```
+
+**Verify** catalog access without writing files, creating tokens, or running generation:
+
+```bash
+custgrav workers-ai verify-only \
+  --account-id "<32-hex-account-id>" \
+  --token-file "/path/to/cf-token.txt"
+```
+
 ## Available Options
 
-| Flag | Description |
-| --- | --- |
-| `--account-id <hex>` | Cloudflare 32-character hex Account ID |
-| `--token-file <path>` | Read API token from a local file (trimmed, never echoed) |
-| `--bootstrap-file <path>` | Load a bootstrap JSON/key file for automated setup |
-| `--select <models>` | Select specific Workers AI model slugs |
-| `--rotate` | Rotate an existing Workers AI token safely |
-| `--expires-in-days <n>` | Record an expiration reminder `n` days from now |
-| `--expires-on <date>` | Record an explicit ISO expiration date |
-| `--data-dir <path>` | Override the target configuration directory |
-| `--help` | Display usage details |
+| Flag | Applicable Modes | Description |
+| --- | --- | --- |
+| `--account-id <hex>` | All (required outside `wizard` / `create`) | Cloudflare 32-character hex Account ID |
+| `--token-file <path>` | `existing`, `verify-only`, `wizard` | Read a **plain-text** Workers AI API token from a private regular non-symlink file (`<= 8192` bytes; Unix permissions `0600`, trimmed, never echoed). Alternative: `CF_WORKERS_AI_TOKEN`. |
+| `--bootstrap-file <path>` | `create`, `wizard` | Read a **plain-text** Cloudflare bootstrap token from a private regular non-symlink file (`<= 8192` bytes; Unix permissions `0600`, trimmed, never echoed). Alternative: `CF_BOOTSTRAP_TOKEN`. |
+| `--select <models>` | `existing`, `create`, `wizard` | Comma-separated distinct Workers AI model slugs |
+| `--rotate` | `existing`, `create`, `wizard` | Rotate an existing Workers AI token safely for the selected account (`--account-id` required in `existing` mode) |
+| `--expires-in-days <1..365>` | `create` only | Sets the **actual Cloudflare scoped token TTL** (`1..365` days from creation; mutually exclusive with `--expires-on`) |
+| `--expires-on <UTC_ISO_DATE>` | `create` only | Sets the **actual Cloudflare scoped token expiration date** in UTC ISO format (mutually exclusive with `--expires-in-days`) |
+| `--data-dir <path>` | All | Override the target configuration directory (default `~/.gemini/antigravity`) |
+| `-h`, `--help` | Standalone | Display usage details and exit `0` |
+
+> **Security note:** Supply either `--token-file` or `CF_WORKERS_AI_TOKEN` (not both), and either `--bootstrap-file` or `CF_BOOTSTRAP_TOKEN` (not both). On Unix, token files with any group/other permission bits (`mode & 0o077 !== 0`), symlinks, or files larger than `8192` bytes are rejected.
 
 ## URL Validation & Endpoint Shape
 
@@ -52,10 +76,13 @@ Any malformed account ID (path separators, query strings, host overrides) is rej
 
 ## Rotating Tokens
 
-When your token nears expiration (`--expires-in-days` / `--expires-on`), rotate it in place without duplicating saved models:
+When your token nears expiration, rotate it in place without duplicating saved models by passing the mode (`existing` or `create`) and `--account-id`:
 
 ```bash
-node packages/cli/bin.mjs workers-ai --rotate --token-file "/path/to/new-token.txt"
+custgrav workers-ai existing \
+  --rotate \
+  --account-id "<32-hex-account-id>" \
+  --token-file "/path/to/new-token.txt"
 ```
 
 Delete temporary token files after setup completes.

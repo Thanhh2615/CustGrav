@@ -18,7 +18,7 @@ All vendor filenames (`dist/main.js`, `dist/languageServer.js`, `dist/preload.js
 
 ## SHA-256 Build Manifest (`dist/manifest.json`)
 
-Rather than maintaining a fragile hardcoded list of build files, `packages/cli/build/bundle-overlay.mjs` emits a deterministic, LF-only `packages/runtime/dist/manifest.json`:
+Rather than maintaining a fragile hardcoded list of build files, `packages/cli/build/bundle-overlay.mjs` emits deterministic, LF-only `packages/runtime/dist/build-info.js` (`{ version, commit: "", branch: "" }` unless opt-in `CUSTGRAV_RELEASE_COMMIT` / `CUSTGRAV_RELEASE_BRANCH` are provided) and `packages/runtime/dist/manifest.json`:
 
 ```json
 {
@@ -31,12 +31,13 @@ Rather than maintaining a fragile hardcoded list of build files, `packages/cli/b
 }
 ```
 
-Before copying anything into `app.asar` (and during `custgrav doctor`), `verifyBuildManifest()` checks:
+Before copying anything into `app.asar` (and during `custgrav doctor`), `verifyBuildManifest()` (in zero-dep `packages/cli/commands/manifest.mjs`, re-exported by `host.mjs`) checks:
 
 1. `manifest.json` exists, parses cleanly, and declares `version: 1`.
 2. Every `path` is strictly relative, normalized, and cannot traverse outside `packages/runtime/dist/` (rejects `..`, absolute paths, and null bytes).
 3. Every listed file exists on disk and its SHA-256 digest matches exactly.
-4. No unexpected `dist/overlay/` directory remains (all renderer UI ships inside `dist/overlay.js`).
+
+In addition, `bundle-overlay.mjs` **throws an error during build** if a stray `packages/runtime/dist/overlay/` directory is found (all renderer UI ships inside `dist/overlay.js`), and CI independently verifies both the absence of `dist/overlay/` and a 1:1 file-list + SHA-256 match between disk and `manifest.json`.
 
 ## Line-Ending & Self-Containment Invariants
 
@@ -47,7 +48,7 @@ Before copying anything into `app.asar` (and during `custgrav doctor`), `verifyB
 
 - Backups of unmodified `app.asar` live under the OS local state folder `custgrav` (override with `CUSTGRAV_STATE_DIR`), outside the repo tree.
 - `custgrav host --check` performs full signature verification without touching disk.
-- `custgrav host update check` / `prepare` detects vendor version drift before an in-place upgrade.
+- `custgrav host update check --resources <path>` / `prepare --resources <path>` detects vendor version drift before an in-place upgrade (**Windows-only**; returns `PROCESS_CHECK_UNAVAILABLE` on macOS/Linux).
 - `custgrav host --restore` atomically restores the verified vendor backup.
 - On macOS, `custgrav host clone-mac` isolates patching inside a separate `.app` copy so the original vendor bundle stays untouched.
 

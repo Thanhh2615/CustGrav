@@ -9,16 +9,16 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <strong>Tiếng Việt</strong> · <a href="docs/vi/index.md">Tài liệu</a> · <a href="CHANGELOG.md">Nhật ký thay đổi</a>
+  <a href="README.md">English</a> · <strong>Tiếng Việt</strong> · <a href="docs/vi/index.md">Tài liệu</a> · <a href="CHANGELOG.md">Nhật ký thay đổi</a> · <a href="SECURITY.md">Bảo mật</a>
 </p>
 
 <p align="center">
-  <code>Node &gt;= 22.13</code> · <code>npm workspaces</code> · <code>Apache-2.0</code> · <code>v2.0.0</code>
+  <code>Node &gt;= 22.13</code> · <code>npm workspaces</code> · <code>Apache-2.0 (Hub: MIT)</code> · <code>v2.0.0</code>
 </p>
 
 ---
 
-CustGrav kết nối **OpenAI Chat Completions**, **OpenAI Responses**, **Anthropic Messages**, **Google Cloud Code / Gemini**, **Ollama**, **Cloudflare Workers AI**, **OpenRouter** và các endpoint tương thích OpenAI/Anthropic vào client Google Antigravity — không gửi telemetry bên thứ ba và không thêm phụ thuộc runtime ngoài lockfile workspace duy nhất.
+CustGrav kết nối **OpenAI Chat Completions**, **OpenAI Responses**, **Anthropic Messages**, **Google Cloud Code / Gemini**, **Ollama**, **Cloudflare Workers AI**, **OpenRouter** và các endpoint tương thích OpenAI/Anthropic vào client Google Antigravity với không có telemetry bên thứ ba. Dự án được phát hành dưới dạng **một gói npm `custgrav` tự chứa duy nhất** kèm sẵn các bundle runtime và hub đã biên dịch (`@custgrav/kernel` không có phụ thuộc runtime bên ngoài).
 
 ## Kiến trúc tổng quan
 
@@ -32,41 +32,65 @@ flowchart LR
   HUB --> K
 ```
 
-| Workspace | Vai trò | Sản phẩm build |
-| --- | --- | --- |
-| [`packages/kernel`](packages/kernel/package.json) | Codec giao thức thuần (không I/O), nhận diện năng lực mô hình, ánh xạ mức reasoning effort, làm sạch chữ ký tư duy, chuẩn hóa usage và LRU compat cache hậu-2xx | Song song ESM + CJS (`strict: true`) |
-| [`packages/runtime`](packages/runtime/package.json) | Proxy wire Gemini nội bộ, circuit breaker, chuyển mạch cụm tài khoản Google, kho lưu cấu hình mã hóa, overlay giao diện chạy trong sandbox và hook host | `packages/runtime/dist/` tự chứa + `manifest.json` SHA-256 |
-| [`packages/hub`](packages/hub/package.json) | Hub định tuyến đa nhà cung cấp có xác thực, lịch sử request/session bằng SQLite, replay, thống kê chi phí và Web Console mô-đun hóa hoạt động offline | `packages/hub/dist/` + `packages/hub/console/` |
-| [`packages/cli`](packages/cli/package.json) | Bộ điều phối lệnh `custgrav` duy nhất, trình patch ASAR dạng giao dịch, cấu hình IDE, chẩn đoán và máy chủ MCP stdio | `packages/cli/bin.mjs` |
+| Workspace | Vai trò | Sản phẩm build | Giấy phép |
+| --- | --- | --- | --- |
+| [`packages/kernel`](packages/kernel/package.json) | Codec giao thức thuần (không I/O), nhận diện năng lực mô hình, ánh xạ mức reasoning effort, làm sạch chữ ký tư duy, chuẩn hóa usage và LRU compat cache hậu-2xx | Song song ESM + CJS (`strict: true`) | Apache-2.0 |
+| [`packages/runtime`](packages/runtime/package.json) | Proxy wire Gemini nội bộ, circuit breaker, chuyển mạch cụm tài khoản Google, kho lưu cấu hình mã hóa, overlay giao diện chạy trong sandbox và hook host | `packages/runtime/dist/` tự chứa + `manifest.json` SHA-256 | Apache-2.0 |
+| [`packages/hub`](packages/hub/package.json) | Hub định tuyến đa nhà cung cấp có xác thực, lịch sử request/session bằng SQLite, replay, thống kê chi phí và Web Console mô-đun hóa | `packages/hub/dist/` tự chứa (vendor ESM kernel) + `packages/hub/console/` | MIT |
+| [`packages/cli`](packages/cli/package.json) | Bộ điều phối lệnh `custgrav` duy nhất, trình patch ASAR dạng giao dịch, cấu hình IDE, chẩn đoán và máy chủ MCP stdio | `packages/cli/bin.mjs` | Apache-2.0 |
 
 ## Tính năng nổi bật
 
-- **Dịch giao thức đa chiều:** Hỗ trợ đầy đủ streaming SSE và JSON giữa Gemini/Cloud Code, OpenAI Chat Completions, OpenAI Responses, Anthropic Messages (adaptive thinking, `output_config.effort`, prompt caching, khối PDF/ảnh) và Ollama.
+- **CLI thân thiện & Giao diện thao tác nhanh:** Chạy đúng 1 lệnh `custgrav up` để tự nhận diện host IDE/Desktop, nạp cấu hình, khởi động lại proxy và chạy `doctor` (tự kiểm tra build cũ khi chạy từ mã nguồn), hoặc gõ `custgrav` / `custgrav menu` để mở menu chọn số tương tác. Ngay trong **Settings → Models & Usage** hỗ trợ nút **Restart** nhanh, tooltip chú thích rõ ràng, nút bấm 1 chạm `Sync` / `Orchestrator` / `Executor`, kiểm thử nội tuyến và kiểm tra cập nhật opt-in.
+- **Tổng hợp vai trò Orchestrator & Executor bản địa:** Hợp nhất các mô hình tùy chỉnh đã đăng ký vào bộ chọn vai trò gốc của cả Cloud Code (`listExperiments`) lẫn AICode Mendel (`:fetchConfig`), lọc theo catalog thực tế và tùy biến sâu qua `orchestrator_roles_config.json`, UI modal hoặc CLI.
+- **Phát hiện Thinking Effort 3 lớp & Dịch đa giao thức:** Hỗ trợ đầy đủ OpenAI Chat Completions, OpenAI Responses (kèm bộ bảo vệ mức reasoning cho tác vụ nền), Anthropic Messages (`output_config.effort`, adaptive thinking, prompt caching, PDF/ảnh), Ollama và **Codex CLI local OAuth (`codex-local`)**, tự động suy diễn và loại bỏ các mức effort trùng nhau theo wire thực tế mà không fix cứng model.
 - **Vệ sinh reasoning & chữ ký tư duy:** Phát lại `thinking` / `redacted_thinking` có chữ ký hợp lệ, gom `signature_delta` theo block index có giới hạn, lọc thẻ `<think>` nội tuyến chưa ký và tách riêng mức effort cho tác vụ compaction.
-- **Bền bỉ & bảo mật mặc định:** Circuit breaker theo từng mô hình, chuỗi retry/fallback, giải nén stream/lỗi có giới hạn dung lượng, kiểm tra host/origin loopback, mã hóa API key (`crypto-store`) và webhook chống SSRF ghim IP DNS.
-- **Tích hợp host dạng giao dịch (transactional):** Kiểm tra SHA-256 của `packages/runtime/dist/manifest.json` trước khi patch, giữ bản sao lưu khôi phục ngoài thư mục cài đặt tại `CUSTGRAV_STATE_DIR`, hỗ trợ nhân bản `.app` trên macOS và từ chối symlink/path traversal.
-- **Web Console mô-đun hóa offline-first:** Quản lý API key nhà cung cấp, ma trận bí danh mô hình, reasoning effort, chuỗi failover, log SSE trực tiếp, replay lịch sử SQLite và ước tính chi phí tại chỗ mà không tải font từ CDN bên ngoài.
+- **Bền bỉ & bảo mật mặc định:** Circuit breaker theo từng mô hình, chuỗi retry/fallback, giải nén stream/lỗi có giới hạn dung lượng, kiểm tra host/origin loopback, mã hóa API key (`crypto-store`), kiểm soát chặt đường dẫn/symlink/MIME cho `file://`, lọc bí mật trong log, mặc định ẩn `#token=` trên CLI (truyền `--show-token` nếu cần) và webhook chống SSRF ghim IP DNS.
+- **Tích hợp host dạng giao dịch & Zero-Patch dự phòng:** Kiểm tra SHA-256 của `packages/runtime/dist/manifest.json` trước khi patch, giữ bản sao lưu khôi phục ngoài thư mục cài đặt tại `CUSTGRAV_STATE_DIR`, hỗ trợ nhân bản `.app` trên macOS và chế độ IDE Zero-Patch opt-in (`custgrav zero-patch`).
+- **Web Console mô-đun hóa:** Quản lý API key nhà cung cấp, ma trận bí danh mô hình, reasoning effort, chuỗi failover, log SSE trực tiếp, replay lịch sử SQLite và ước tính chi phí tại chỗ mà không tải font từ CDN bên ngoài, dùng Chart.js `v4.4.7` đóng gói sẵn (icon SVG nhà cung cấp tùy chọn được ghim phiên bản `simple-icons@16.40.0` kèm `referrerpolicy="no-referrer"`).
 - **Máy chủ MCP tích hợp:** Cung cấp `custgrav mcp telemetry` (chỉ số proxy và usage) cùng `custgrav mcp delegation` (`list_custom_models`, `delegate_to_model`).
 
 ## Bắt đầu nhanh
 
+Yêu cầu **Node.js `>= 22.13.0`**.
+
+### Cách A: Cài đặt từ npm (Khuyến nghị)
+
 ```bash
-# 1. Cài đặt phụ thuộc workspace (yêu cầu Node.js >= 22.13)
+# Cài toàn cục dưới dạng một gói tự chứa duy nhất
+npm i -g custgrav
+
+# Tự nhận diện host Antigravity, nạp cấu hình, khởi động lại proxy và chạy chẩn đoán
+custgrav up
+
+# Hoặc mở menu chọn số tương tác bất kỳ lúc nào trong terminal
+custgrav menu
+# (hoặc chạy nhanh không cần cài toàn cục qua `npx custgrav`)
+npx custgrav
+```
+
+### Cách B: Cài đặt từ mã nguồn
+
+```bash
+# 1. Clone kho mã nguồn
+git clone https://github.com/Thanhh2615/CustGrav.git
+cd CustGrav
+
+# 2. Cài đặt phụ thuộc workspace với lifecycle scripts bị tắt
 npm ci --ignore-scripts
 
-# 2. Build kernel, runtime tự chứa (+ manifest.json) và hub định tuyến
+# 3. Biên dịch kernel, runtime tự chứa (+ manifest.json) và hub
 npm run build
 npm run hub:build
 
-# 3. Xem danh sách lệnh CLI và chạy chẩn đoán chỉ đọc
-node packages/cli/bin.mjs --help
-node packages/cli/bin.mjs doctor
+# 4. Chạy thiết lập 1 lệnh (hoặc liên kết toàn cục bằng `npm link --ignore-scripts`)
+npm run up
 ```
 
-Bước tiếp theo:
-- **Host ứng dụng Desktop:** `node packages/cli/bin.mjs host --check`, sau đó đóng ứng dụng và chạy `node packages/cli/bin.mjs host` ([hướng dẫn](docs/vi/start/desktop-host.md)).
-- **Host IDE:** `node packages/cli/bin.mjs ide apply` và `node packages/cli/bin.mjs proxy start` ([hướng dẫn](docs/vi/start/ide-host.md)).
-- **Hub tập trung + Web Console:** `node packages/cli/bin.mjs hub start --foreground` ([hướng dẫn](docs/vi/start/remote-hub.md)).
+Chế độ chuyên biệt:
+- **Host ứng dụng Desktop:** `custgrav host --check`, sau đó đóng ứng dụng và chạy `custgrav host` (hoặc `custgrav up --mode desktop --launch`) ([hướng dẫn](docs/vi/start/desktop-host.md)).
+- **Host IDE:** `custgrav up --mode ide --launch` (hoặc `custgrav ide apply` + `custgrav proxy restart`, cùng chế độ `custgrav zero-patch`) ([hướng dẫn](docs/vi/start/ide-host.md)).
+- **Hub tập trung + Web Console:** `custgrav hub start` hoặc `custgrav hub start --foreground` ([hướng dẫn](docs/vi/start/remote-hub.md)).
 
 ## Kiểm chứng
 
@@ -74,6 +98,7 @@ Bước tiếp theo:
 npm test                 # Bộ test Vitest (@custgrav/kernel + @custgrav/runtime)
 npm run hub:test         # Bộ test Node độc lập (@custgrav/hub)
 npm run lint             # ESLint trên packages/{kernel,runtime}
+npm run format:check     # Kiểm tra định dạng Prettier
 npm run test:integration # Smoke test đầu-cuối proxy -> hub -> provider
 ```
 
@@ -87,6 +112,19 @@ npm run test:integration # Smoke test đầu-cuối proxy -> hub -> provider
 | Kiến trúc | [Tổng quan](docs/vi/architecture/overview.md) · [Giao thức wire](docs/vi/architecture/wire-protocols.md) · [Điểm ghép host](docs/vi/architecture/host-injection-seam.md) · [Bảo mật](docs/vi/architecture/security-model.md) | [Overview](docs/architecture/overview.md) · [Wire Protocols](docs/architecture/wire-protocols.md) · [Host Seam](docs/architecture/host-injection-seam.md) · [Security](docs/architecture/security-model.md) |
 | Tham chiếu | [CLI](docs/vi/reference/cli.md) · [Schema cấu hình](docs/vi/reference/config-schema.md) · [Công cụ MCP](docs/vi/reference/mcp-tools.md) · [Tương thích](docs/vi/reference/compatibility-matrix.md) | [CLI](docs/reference/cli.md) · [Config Schema](docs/reference/config-schema.md) · [MCP Tools](docs/reference/mcp-tools.md) · [Compatibility](docs/reference/compatibility-matrix.md) |
 
+## Tuyên bố miễn trừ trách nhiệm
+
+CustGrav là một **dự án mã nguồn mở độc lập**, **không liên kết, không được xác nhận và không được tài trợ bởi** Google LLC, OpenAI hay Anthropic. Mọi tên sản phẩm, logo và nhãn hiệu đều thuộc sở hữu của chủ sở hữu tương ứng.
+
+- **Rủi ro khi patch host cục bộ:** Chế độ Desktop chỉnh sửa gói `app.asar` đã cài trên máy của bạn (có thể làm mất hiệu lực chữ ký số cho tới khi khôi phục bằng `custgrav host --restore` hoặc cô lập qua `custgrav host clone-mac` trên macOS). Hãy dùng chế độ IDE độc lập hoặc Zero-Patch nếu bạn không muốn sửa tệp archive của ứng dụng desktop.
+- **Điều khoản dịch vụ (ToS) của nhà cung cấp:** Bạn tự chịu trách nhiệm tuân thủ Điều khoản dịch vụ, chính sách sử dụng hợp lệ, hạn mức quota và điều khoản thanh toán của Google Antigravity cũng như mọi nhà cung cấp AI hoặc phiên OAuth mà bạn kết nối.
+
+## Bảo mật & Báo cáo lỗ hổng
+
+Xem [SECURITY.md](SECURITY.md) để biết các phiên bản được hỗ trợ, ranh giới tin cậy và hướng dẫn báo cáo riêng tư qua GitHub Security Advisories.
+
 ## Giấy phép & Ghi nhận
 
-Phát hành theo **Apache License 2.0** ([LICENSE](LICENSE)). Thông tin ghi nhận thành phần bên thứ ba và toàn văn giấy phép MIT đi kèm nằm trong [NOTICE](NOTICE) và thư mục `THIRD_PARTY_LICENSES/`.
+- Gói gốc, `@custgrav/kernel`, `@custgrav/runtime` và `@custgrav/cli`: **Apache License 2.0** ([LICENSE](LICENSE)).
+- `@custgrav/hub` (`packages/hub/`): **MIT License** ([packages/hub/LICENSE](packages/hub/LICENSE)).
+- Thông tin ghi nhận thành phần bên thứ ba và toàn văn giấy phép MIT đi kèm: [NOTICE](NOTICE) và [THIRD_PARTY_LICENSES/](THIRD_PARTY_LICENSES/).

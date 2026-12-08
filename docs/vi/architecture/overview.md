@@ -2,7 +2,7 @@
 
 [English](../../architecture/overview.md) · **Tiếng Việt** · [Trang chủ tài liệu](../index.md)
 
-CustGrav v2.0.0 được thiết kế theo mô hình **monorepo 4 workspace của npm** (`packages/*`), dùng một `package-lock.json` duy nhất ở gốc và không bổ sung phụ thuộc runtime bên ngoài nào mới.
+CustGrav v2.0.0 được thiết kế theo mô hình **monorepo 4 workspace của npm** (`packages/*`), dùng một `package-lock.json` duy nhất ở gốc và phát hành dưới dạng **một gói npm `custgrav` tự chứa duy nhất** (`@custgrav/kernel` không có phụ thuộc runtime bên ngoài).
 
 ## Đồ thị Workspace
 
@@ -42,7 +42,7 @@ Logic giao thức và reasoning thuần, không có side-effect, được chia s
 - `compat-cache.ts` — bộ đệm opt-out tương thích sau HTTP 2xx có giới hạn kích thước
 - `codecs/` — các bộ mã hóa giao thức thuần (`google.ts`, `ollama.ts`, `tools.ts`, `degraded-tools.ts`, `media.ts`, `types.ts`)
 
-Được biên dịch song song ra `dist/esm/` (cho `@custgrav/hub`) và `dist/cjs/` (được vendor vào `@custgrav/runtime`).
+Được biên dịch song song ra `dist/esm/` (vendor vào `@custgrav/hub` qua `sync-hub-kernel.mjs`) và `dist/cjs/` (vendor vào `@custgrav/runtime` qua `sync-kernel-dist.mjs`).
 
 ### 2. `@custgrav/runtime` (`packages/runtime/`)
 
@@ -50,7 +50,7 @@ Các module TypeScript chia theo miền nghiệp vụ, biên dịch ra CommonJS 
 
 - `vault/` — lưu trữ bí mật mã hóa (`crypto-store.ts`), khóa tệp (`file-lock.ts`), kho mô hình (`model-store.ts`), kiểm tra lược đồ (`schema-validator.ts`)
 - `catalog/` — preset provider (`providers.ts`), manifest/định danh/hành động (`catalog-manifest.ts`, `model-identity.ts`, `model-actions.ts`, `model-management.ts`), delegation (`model-delegation.ts`), thiết lập Cloudflare Workers AI (`workers-ai-setup.ts`)
-- `fleet/` — pool Google OAuth (`google-oauth.ts`, `google-onboarding.ts`, `google-accounts.ts`, `google-native-client.ts`, `google-pool-policy.ts`, `google-access-errors.ts`)
+- `fleet/` — pool Google OAuth (`google-oauth.ts`, `google-onboarding.ts`, `google-accounts.ts`, `google-native-client.ts`, `google-pool-policy.ts`, `google-access-errors.ts`) và Codex CLI local OAuth (`codex-auth.ts`)
 - `engine/` — máy chủ HTTP proxy loopback (`server.ts`), thực thi request (`request-executor.ts`), prompt cache (`prompt-cache.ts`), chuẩn hóa lỗi upstream (`upstream-errors.ts`), tiện ích HTTP (`http-helpers.ts`), giải quyết tệp (`file-resolver.ts`), translator (`translators/{openai,openai-responses,anthropic,ollama,images,utils}.ts`), protobuf codec (`protobuf-codec.ts`), định tuyến subagent, circuit breaker, chẩn đoán
 - `host/` — hook Desktop (`desktop-hook.ts`), cầu nối IPC (`ipc-bridge.ts`), preload context-usage (`context-usage-preload.ts`), dịch vụ loopback độc lập (`loopback-service.ts`)
 - `overlay/` — giao diện cho Electron renderer và trình duyệt độc lập, đóng gói thành một tệp `dist/overlay.js` duy nhất
@@ -71,19 +71,20 @@ Máy chủ ESM tập trung tùy chọn dựa trên `node:sqlite` gốc của Nod
 
 Tệp thực thi thống nhất (`bin.mjs`, khai báo thành lệnh `custgrav` trong `package.json` gốc):
 
-- `commands/` — `host`, `ide`, `ide-mcp`, `proxy`, `hub`, `models`, `doctor`, `workers-ai`
+- `commands/` — `up`, `menu`, `zero-patch`, `manifest` (helper xác minh manifest không phụ thuộc giúp lazy-load `host.mjs`), `host`, `ide`, `ide-mcp`, `proxy`, `hub`, `models`, `doctor`, `workers-ai`
 - `patcher/` — `runtime-patch`, `binary-patch`, `macos-clone`, `update-preflight`
 - `mcp/` — stdio MCP server `telemetry` và `delegation`
-- `build/` — `sync-kernel-dist`, `bundle-overlay`, `integration-smoke`
+- `build/` — `sync-kernel-dist`, `sync-hub-kernel`, `bundle-overlay`, `integration-smoke`
 
-## Chuỗi build Runtime tự chứa
+## Chuỗi build tự chứa
 
-Do `app.asar` trên desktop không thể phân giải symlink workspace trong `node_modules/@custgrav/kernel`:
+Do `app.asar` trên desktop và gói npm đơn tự chứa không thể dựa vào symlink workspace trong `node_modules/@custgrav/kernel`:
 
 1. `npm run kernel:build` biên dịch `@custgrav/kernel` ra ESM và CJS.
 2. `tsc` biên dịch `@custgrav/runtime` vào `packages/runtime/dist/`.
 3. `packages/cli/build/sync-kernel-dist.mjs` sao chép `packages/kernel/dist/cjs/**/*.js` vào `packages/runtime/dist/kernel/` (chỉ dùng LF) và viết lại mọi lệnh `require("@custgrav/kernel[/sub]")` thành đường dẫn tương đối.
-4. `packages/cli/build/bundle-overlay.mjs` đóng gói `overlay/` thành một tệp `packages/runtime/dist/overlay.js` an toàn trong sandbox, xóa mọi thư mục `dist/overlay/` dư thừa và xuất `packages/runtime/dist/manifest.json` tất định chuẩn LF (`{ version: 1, files: [{ path, sha256 }] }`).
+4. `packages/cli/build/bundle-overlay.mjs` đóng gói `overlay/` thành một tệp `packages/runtime/dist/overlay.js` an toàn trong sandbox, **ném lỗi nếu phát hiện thư mục `dist/overlay/` dư thừa** (CI cũng độc lập kiểm tra vắng mặt `packages/runtime/dist/overlay/`), ghi `packages/runtime/dist/build-info.js` tất định (`{ version, commit: "", branch: "" }` mặc định; opt-in qua `CUSTGRAV_RELEASE_COMMIT` / `CUSTGRAV_RELEASE_BRANCH`), và xuất `packages/runtime/dist/manifest.json` tất định chuẩn LF (`{ version: 1, files: [{ path, sha256 }] }`).
+5. `npm run hub:build` biên dịch `@custgrav/hub` vào `packages/hub/dist/` và chạy `packages/cli/build/sync-hub-kernel.mjs` để sao chép `packages/kernel/dist/esm/**/*.js` vào `packages/hub/dist/kernel/` (chuẩn LF) và viết lại mọi import tĩnh/động `@custgrav/kernel` thành đường dẫn `.js` tương đối.
 
 ## Tài liệu liên quan
 

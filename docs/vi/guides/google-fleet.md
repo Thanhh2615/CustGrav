@@ -15,13 +15,13 @@ Phân hệ **Google Fleet** (`packages/runtime/src/fleet/` và `engine/google-po
 | `fleet/google-pool-policy.ts` | Thứ tự chọn tài khoản, định tuyến dính (sticky) và tính thời gian cooldown |
 | `fleet/google-access-errors.ts` | Phân loại lỗi 429 hết quota, thu hồi xác thực và từ chối quyền |
 | `engine/google-pool-failover.ts` | Vòng lặp thử lại và failover tài khoản trong quá trình thực thi request |
-| `overlay/google-fleet-panel.ts` | Tab giao diện trong overlay Desktop và console trình duyệt độc lập |
+| `overlay/google-fleet-panel.ts` | Mục thu gọn **Google account fleet** trong overlay Desktop và console trình duyệt độc lập |
 
 ## Thêm & quản lý tài khoản
 
-1. Mở overlay **CustGrav** trong Google Antigravity (hoặc chạy proxy độc lập bằng `node packages/cli/bin.mjs proxy start --open`).
-2. Chuyển sang tab **Google Fleet**.
-3. Chọn **Add Account** để hoàn tất luồng OAuth loopback cục bộ trên trình duyệt.
+1. Mở **Settings → Models & Usage** trong Google Antigravity (hoặc chạy proxy độc lập bằng `custgrav proxy start --open`) và đảm bảo đã cấu hình ít nhất một mô hình `google-cloudcode`.
+2. Tìm mục **Google account fleet** (`Google Account Pool`, `#agy-google-account-pool-section`, tự động ẩn khi chưa có mô hình `google-cloudcode`) và chọn mô hình đích nếu có nhiều pool.
+3. Bấm **`+ Add Account`** để hoàn tất luồng OAuth loopback cục bộ trên trình duyệt (có thể bấm **Refresh quotas** để làm mới quota theo yêu cầu).
 4. Sau khi onboarding xong, token được mã hóa cục bộ qua `vault/crypto-store.ts` và không bao giờ ghi log dạng văn bản thuần.
 
 ## Cơ chế Failover & Cooldown

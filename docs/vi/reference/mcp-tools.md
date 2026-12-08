@@ -14,8 +14,8 @@ Cả hai máy chủ chỉ giao tiếp qua loopback (`127.0.0.1`) với proxy Cus
 ### Khởi chạy
 
 ```bash
-node packages/cli/bin.mjs mcp telemetry
-# hoặc dùng alias:
+custgrav mcp telemetry [--data-dir <path>] [--proxy-port <n>]
+# hoặc dùng alias (bản mã nguồn):
 npm run telemetry:mcp
 ```
 
@@ -34,12 +34,14 @@ Mọi công cụ đều đặt `additionalProperties: false` và từ chối n�
 ### Khởi chạy hoặc đăng ký vào IDE
 
 ```bash
-node packages/cli/bin.mjs mcp delegation
-# hoặc tự động đăng ký trong cấu hình MCP của IDE:
-node packages/cli/bin.mjs ide mcp apply
+custgrav mcp delegation [--data-dir <path>]
+# hoặc tự động đăng ký dưới khóa "custom-models" trong ~/.gemini/config/mcp_config.json của IDE:
+custgrav ide mcp apply
+custgrav ide mcp status
+custgrav ide mcp restore
 ```
 
-> **Lưu ý quan trọng:** Loopback proxy CustGrav phải đang chạy sẵn (`custgrav proxy start` hoặc host desktop). Delegation chỉ gửi một request **thuần văn bản** độc lập — **không** tạo subagent gốc của IDE và không cấp quyền đọc tệp, chạy terminal hay gọi tool cho mô hình con.
+> **Lưu ý quan trọng:** `custgrav ide mcp apply` đăng ký `packages/cli/mcp/delegation.mjs` dưới khóa JSON **`"custom-models"`** (không phải `"custgrav-delegation"`). Delegation tìm proxy đang chạy bằng cách đọc **`<dataDir>/.ide-proxy/state.json`**, nên **bắt buộc chạy loopback proxy độc lập (`custgrav proxy start`)** — **không** hỗ trợ host Desktop nhúng (`desktop-hook.ts` không tạo `.ide-proxy/state.json`). Delegation chỉ gửi một request **thuần văn bản** độc lập — **không** tạo subagent gốc của IDE và không cấp quyền đọc tệp, chạy terminal hay gọi tool cho mô hình con.
 
 ### `list_custom_models`
 
@@ -80,7 +82,7 @@ Mọi khóa dư thừa (như URL, API key hoặc định nghĩa tool) đều b�
       "command": "node",
       "args": ["/absolute/path/to/CustGrav/packages/cli/bin.mjs", "mcp", "telemetry"]
     },
-    "custgrav-delegation": {
+    "custom-models": {
       "command": "node",
       "args": ["/absolute/path/to/CustGrav/packages/cli/bin.mjs", "mcp", "delegation"]
     }

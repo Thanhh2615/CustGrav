@@ -16,10 +16,11 @@
 
 | Chế độ Host | Có patch `app.asar`? | Overlay trong app | UI trình duyệt độc lập | Quản lý qua CLI | MCP Server |
 | --- | --- | --- | --- | --- | --- |
-| **Host Desktop (`custgrav host`)** | Có (`dist/custgrav/` + 3 hook tối giản) | Có (`dist/overlay.js`) | Tùy chọn | Có | Có |
-| **Host nhân bản macOS (`custgrav host clone-mac`)** | Chỉ trên bản `.app` sao chép | Có | Tùy chọn | Có | Có |
-| **Host IDE (`custgrav ide` + `custgrav proxy`)** | Không | Không | Có (`--open`) | Có | Có (`ide mcp`) |
-| **Hub tập trung (`custgrav hub`)** | Không | Không | Có (Web Console) | Có | Kết hợp với runtime |
+| **Host Desktop (`custgrav host`)** | Có (`dist/custgrav/` + 3 hook tối giản) | Có (`dist/overlay.js`) | Tùy chọn | Có | Telemetry (`desktop-readonly`); delegation cần `proxy start` |
+| **Host nhân bản macOS (`custgrav host clone-mac`)** | Chỉ trên bản `.app` sao chép | Có | Tùy chọn | Có | Telemetry (`desktop-readonly`); delegation cần `proxy start` |
+| **Host IDE (`custgrav ide` + `custgrav proxy`)** | Không | Không | Có (`--open`) | Có | Có (`ide mcp`, khóa `"custom-models"`) |
+| **IDE Zero-Patch (`custgrav zero-patch`)** | Không (không sửa file nhị phân/JS IDE) | Không | Có (`--open`) | Có | Có (`ide mcp`, khóa `"custom-models"`) |
+| **Hub tập trung (`custgrav hub start`)** | Không | Không | Có (Web Console) | Có | Kết hợp với runtime |
 
 ## Ma trận tính năng theo giao thức
 
@@ -40,9 +41,10 @@
 
 | Thành phần | Giấy phép | Tệp bản quyền |
 | --- | --- | --- |
-| CustGrav | Apache-2.0 | `LICENSE`, `NOTICE` |
+| CustGrav (gói gốc, `@custgrav/kernel`, `@custgrav/runtime`, `@custgrav/cli`) | Apache-2.0 | `LICENSE`, `NOTICE` |
+| `@custgrav/hub` (`packages/hub/`) | MIT | `packages/hub/LICENSE`, `NOTICE` |
 | `12errh/antigravity-proxy` (`457d0490ffdca79cce99b4c0acfb059aa83426b9`) | MIT | `THIRD_PARTY_LICENSES/antigravity-proxy.MIT` |
-| Chart.js (đóng gói cục bộ trong Web Console) | MIT | `THIRD_PARTY_LICENSES/chartjs.MIT` |
+| Chart.js `v4.4.7` (đóng gói cục bộ trong Web Console) | MIT | `THIRD_PARTY_LICENSES/chartjs.MIT` |
 
 ## Tài liệu liên quan
 

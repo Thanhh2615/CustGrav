@@ -4,28 +4,32 @@
 
 This tutorial covers patching, verifying, updating, and restoring a desktop **Google Antigravity** installation using the unified `custgrav` CLI.
 
-> **Prerequisite:** Build the runtime first with `npm run build` so `packages/runtime/dist/manifest.json` and `packages/runtime/dist/overlay.js` are present and verified.
+> **Prerequisite:** If you installed from **npm** (`npm i -g custgrav`), `packages/runtime/dist/` is already prebuilt. If you run from a **source checkout**, build the runtime first with `npm run build` so `packages/runtime/dist/manifest.json` and `packages/runtime/dist/overlay.js` are present and verified.
 
 ## 1. Dry-Run Inspection (`--check`)
 
 Inspect the detected installation path, archive layout, and vendor hook signatures without altering any file:
 
 ```bash
-node packages/cli/bin.mjs host --check
+custgrav host --check
 ```
 
-If Google Antigravity is installed in a non-default location, pass `--resources <path>` (or set `ANTIGRAVITY_IDE_RESOURCES` / `ANTIGRAVITY_INSTALL_ROOT`):
+If Google Antigravity is installed in a non-default location, pass `--resources <path>` explicitly:
 
 ```bash
-node packages/cli/bin.mjs host --check --resources "C:\path\to\Antigravity\resources"
+custgrav host --check --resources "C:\path\to\Antigravity\resources"
 ```
 
 ## 2. Apply the Desktop Patch
 
-Close every running Google Antigravity window before patching, then run:
+Close every running Google Antigravity window before patching, then run either the unified one-command flow or `host` directly:
 
 ```bash
-node packages/cli/bin.mjs host
+custgrav up --mode desktop
+# Or patch and launch the resolved Desktop binary immediately:
+custgrav up --mode desktop --launch
+# Or run host directly:
+custgrav host
 ```
 
 What `custgrav host` does:
@@ -40,48 +44,61 @@ What `custgrav host` does:
 To avoid mutating the original signed `/Applications/Antigravity.app` bundle on macOS, clone and patch a separate copy:
 
 ```bash
-node packages/cli/bin.mjs host clone-mac --source /Applications/Antigravity.app --target ~/Applications/Antigravity-CustGrav.app
+custgrav host clone-mac --source /Applications/Antigravity.app --target ~/Applications/Antigravity-CustGrav.app
 ```
 
-Add `--sign` / `--verify` flags as needed for local code-signing policies (see [CLI Reference](../reference/cli.md)).
+`clone-mac` accepts `--source <app>`, `--target <app>`, and `--help`, and automatically re-signs the cloned copy ad hoc (see [CLI Reference](../reference/cli.md)).
 
 ### Optional: Language Server Binary Patch
 
 For host releases that also require binary routing adjustment, inspect and opt in explicitly with `--patch-language-server`:
 
 ```bash
-node packages/cli/bin.mjs host --check --patch-language-server
-node packages/cli/bin.mjs host --patch-language-server
+custgrav host --check --patch-language-server
+custgrav host --patch-language-server
 ```
 
 ## 3. Open the In-App Model Manager
 
-Launch Google Antigravity and click the **CustGrav** model manager trigger injected alongside the model picker. From the overlay you can:
+Launch Google Antigravity and open **Settings → Models & Usage** where CustGrav injects its streamlined **Custom Models** manager alongside hover/focus tooltips:
 
-- Add, edit, enable, disable, or probe custom models.
+- Click **Restart** at the top-right header anytime to relaunch Google Antigravity so catalog, runtime, and role changes take effect immediately.
+- Add, edit, enable/disable, or duplicate models; hover any action button to read its behavior/charge tooltip without extra confirmation modals.
+- Run 1-click inline row actions under **Configuration tools**: **Test**, **Test generation**, **Test tools**, **Sync** (refreshes thinking levels, vision, and token limits from the provider), **Orchestrator** / **Executor** role toggles, and **Effort variants**, plus inline **Discover local** probing and the **Orchestrator roles** policy modal.
 - Manage encrypted provider API keys stored locally in `~/.gemini/antigravity/`.
-- Manage Google OAuth account pools and quota cooldowns.
+- Manage Google OAuth account pools and quota cooldowns in the **Google account fleet** section once at least one `google-cloudcode` model is configured.
 
-## 4. Safe Host Upgrades
+### Optional: Overlay Upstream Update Check
 
-Before allowing Google Antigravity to auto-update, check and prepare the host archive:
+Inside **Configuration tools**, the `CustGrav` (`Thanhh2615/CustGrav · main`) card provides an **opt-in** upstream update check (`storage:check-upstream-update` / `storage:apply-upstream-update`):
+
+- **`Check update`:** Queries `https://api.github.com/repos/Thanhh2615/CustGrav/commits/main` only when you click it, without modifying local files.
+- **`Auto-check`:** Opt-in checkbox (**off by default**). When enabled, checks GitHub every 6 hours while **Settings → Models & Usage** is open.
+- **`Update now`:** Available only when `~/.gemini/antigravity/custgrav_install.json` (written by `custgrav up`) points to a clean local **GitHub source checkout** (`.git` present). It fetches `origin/main`, fast-forward updates (aborts with `LOCKFILE_CHANGED` if `package-lock.json` changed so dependencies never desync), rebuilds, and spawns a detached helper script that waits for Antigravity to exit, re-applies `custgrav up --mode desktop --no-build --no-doctor` (preserving `--patch-language-server`), and relaunches only if patching exits with status `0`.
+- **npm installations:** Prebuilt npm installs have no `.git` checkout, so automatic in-place pulling is disabled and the UI directs you to upgrade with `npm i -g custgrav@latest`.
+
+## 4. Safe Host Upgrades (Windows Only)
+
+Before allowing Google Antigravity to auto-update on **Windows**, check and prepare the host archive with the required `--resources <path>` flag:
 
 ```bash
-node packages/cli/bin.mjs host update check
-node packages/cli/bin.mjs host update prepare
+custgrav host update check --resources "C:\path\to\Antigravity\resources"
+custgrav host update prepare --resources "C:\path\to\Antigravity\resources"
 ```
 
-After the vendor update finishes, re-run `node packages/cli/bin.mjs host --check` and then `node packages/cli/bin.mjs host`.
+> **Platform limitation:** `custgrav host update check|prepare` relies on Windows process inspection and is **Windows-only** — running it on macOS or Linux exits with `PROCESS_CHECK_UNAVAILABLE`. On macOS/Linux, close the app manually, run `custgrav host --restore` before upgrading Antigravity, then re-patch after the update completes.
+
+After the vendor update finishes, re-run `custgrav host --check` and then `custgrav host`.
 
 ## 5. Cleanly Restore the Original Host
 
 Close Google Antigravity and restore the backed-up vendor `app.asar`:
 
 ```bash
-node packages/cli/bin.mjs host --restore
+custgrav host --restore
 ```
 
-Run `node packages/cli/bin.mjs doctor` afterward to confirm the host state.
+Run `custgrav doctor` afterward to confirm the host state.
 
 ## Related Documentation
 

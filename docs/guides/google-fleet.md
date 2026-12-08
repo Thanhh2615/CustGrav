@@ -15,13 +15,13 @@ The **Google Fleet** subsystem (`packages/runtime/src/fleet/` and `engine/google
 | `fleet/google-pool-policy.ts` | Selection ordering, sticky routing, and cooldown calculation |
 | `fleet/google-access-errors.ts` | Classifies 429 quota limits, auth revocation, and permission denials |
 | `engine/google-pool-failover.ts` | Runtime retry and account failover loop during request execution |
-| `overlay/google-fleet-panel.ts` | UI panel inside the Desktop overlay and standalone browser console |
+| `overlay/google-fleet-panel.ts` | Collapsible **Google account fleet** section inside the Desktop overlay and standalone browser console |
 
 ## Adding & Managing Accounts
 
-1. Open the **CustGrav** overlay inside Google Antigravity (or start the standalone proxy with `node packages/cli/bin.mjs proxy start --open`).
-2. Switch to the **Google Fleet** tab.
-3. Click **Add Account** to run the local loopback OAuth flow in your browser.
+1. Open **Settings → Models & Usage** inside Google Antigravity (or start the standalone proxy with `custgrav proxy start --open`) and ensure at least one `google-cloudcode` model is configured.
+2. Locate the **Google account fleet** section (`Google Account Pool`, `#agy-google-account-pool-section`, hidden automatically when no `google-cloudcode` model exists) and select the target pool model if you have multiple.
+3. Click **`+ Add Account`** to run the local loopback OAuth flow in your browser (use **Refresh quotas** to poll account quotas on demand).
 4. Once onboarded, tokens are encrypted locally via `vault/crypto-store.ts` and never logged in plain text.
 
 ## Failover & Cooldown Behavior
