@@ -282,15 +282,6 @@ export function getSessionContent(sessionId: string): any[] {
   return db.prepare('SELECT * FROM requests WHERE session_id = ? ORDER BY timestamp ASC').all(sessionId);
 }
 
-export function getRequestsByTimeRange(startTime: string, endTime?: string): any[] {
-  if (endTime) {
-    return db
-      .prepare('SELECT * FROM requests WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp ASC')
-      .all(startTime, endTime);
-  }
-  return db.prepare('SELECT * FROM requests WHERE timestamp >= ? ORDER BY timestamp ASC').all(startTime);
-}
-
 export function deleteSession(sessionId: string): void {
   db.prepare('DELETE FROM request_snapshots WHERE request_id IN (SELECT id FROM requests WHERE session_id = ?)').run(
     sessionId,

@@ -160,8 +160,3 @@ export function findEndpointMismatches(providerMap: Record<string, Record<string
   check('default', defaults['zen'], 'zen');
   return warnings;
 }
-
-/** @deprecated Use findEndpointMismatches — responses/messages are now served. */
-export function findGoEndpointMismatches(providerMap: Record<string, Record<string, string | string[]>>): string[] {
-  return findEndpointMismatches(providerMap);
-}

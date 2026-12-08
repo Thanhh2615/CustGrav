@@ -1,7 +1,5 @@
 import fs from 'fs';
 import dotenv from 'dotenv';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import { logger } from './logger.js';
 import { initializeConfig } from './storage/settings.js';
 import { dataFile, writeFileAtomic } from './storage/data-paths.js';
@@ -9,8 +7,6 @@ import { hasForbiddenKey, isForbiddenKey, isPlainObject, validateProviderBaseUrl
 import type { ProviderConfig, ProviderId } from './adapter.js';
 import type { LocalProviderInfo } from './providers/local-discovery.js';
 import { getProviderApiKey, getProviderDefinition } from './providers/provider-catalog.js';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // Migrate config to user home and use that path
 const ENV_PATH = initializeConfig();

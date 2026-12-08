@@ -11,12 +11,7 @@ import { tmpdir } from 'node:os';
 import { EventEmitter } from 'node:events';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
-import {
-  detectModelCapabilities,
-  detectModelCapabilitiesByName,
-  nativeCatalogCapabilities,
-  nativeModelExperiments,
-} from '@custgrav/kernel';
+import { detectModelCapabilities, detectModelCapabilitiesByName } from '@custgrav/kernel';
 import { validateCustomModel } from '../src/vault/schema-validator';
 import * as modelCache from '../src/engine/model-cache';
 import * as modelCatalog from '../src/engine/model-catalog';

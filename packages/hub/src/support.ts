@@ -44,11 +44,6 @@ export function hasForbiddenKey(obj: Record<string, unknown>): boolean {
   return Object.getOwnPropertyNames(obj).some((key) => FORBIDDEN_OBJECT_KEYS.has(key));
 }
 
-export function isLoopbackHost(host: string): boolean {
-  const normalized = host.replace(/^\[|\]$/g, '').toLowerCase();
-  return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1';
-}
-
 /** Preserve provider-specific prefixes such as /inference/v1 and /openai/v1. */
 export function providerUrl(value: string): URL {
   const url = new URL(value);
@@ -67,7 +62,13 @@ export function validateProviderBaseUrl(value: string, label = 'Base URL'): URL 
   } catch {
     throw new Error(`${label} must be a valid URL without embedded credentials`);
   }
-  if (url.protocol === 'http:' && !isLoopbackHost(url.hostname)) {
+  const normalizedHost = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (
+    url.protocol === 'http:' &&
+    normalizedHost !== '127.0.0.1' &&
+    normalizedHost !== 'localhost' &&
+    normalizedHost !== '::1'
+  ) {
     throw new Error(`${label} must use https:// for non-loopback hosts`);
   }
   return url;

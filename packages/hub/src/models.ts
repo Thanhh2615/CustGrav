@@ -1,7 +1,5 @@
 import { dataFile } from './storage/data-paths.js';
 import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import { detectModelCapabilities } from './model-capabilities.js';
 import type { ModelCapabilities } from './model-capabilities.js';
 import type { ProviderId } from './adapter.js';
@@ -10,7 +8,6 @@ import { validateCompactionEffort, type HubCompactionEffort as CompactionEffort 
 
 export type RoutingMode = 'priority-chain' | 'per-model-per-provider';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MODELS_PATH = dataFile('models.json');
 
 export type ProviderModelValue = string | string[];

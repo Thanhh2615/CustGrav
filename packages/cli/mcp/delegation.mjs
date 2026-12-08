@@ -8,22 +8,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { readPackageVersion } from '../commands/manifest.mjs';
 
 const MAX_INPUT_BYTES = 65536;
 const MAX_REQUEST_BYTES = 256 * 1024;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 120000;
 const MODE = 'text-only';
-function readPackageVersion() {
-  try {
-    const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'package.json');
-    const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-    return typeof parsed?.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '2.0.0';
-  } catch {
-    return '2.0.0';
-  }
-}
-const PACKAGE_VERSION = readPackageVersion();
 class DelegationError extends Error {}
 const fail = (message) => new DelegationError(message);
 const textResult = (text, isError = false) => ({ content: [{ type: 'text', text }], ...(isError ? { isError } : {}) });
@@ -211,7 +202,7 @@ export const DELEGATION_TOOLS = [
 ];
 
 export function createDelegationServer(options, { timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
-  const server = new Server({ name: 'custgrav-delegation', version: PACKAGE_VERSION }, {
+  const server = new Server({ name: 'custgrav-delegation', version: readPackageVersion() }, {
     capabilities: { tools: {} },
     instructions: 'Use saved custom models for independent text-only tasks. This server does not implement native IDE subagents or provide child tools/files. The owned model proxy must already be running.',
   });

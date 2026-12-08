@@ -1,4 +1,3 @@
-// eslint-disable-next-line @typescript-eslint/no-var-requires
 const { safeStorage, app } = (() => {
   try {
     return require('electron');
@@ -236,7 +235,7 @@ export function removePlaintextBackup(filePath: string): boolean {
 export function isEncryptionAvailable(): boolean {
   try {
     return !!(safeStorage && safeStorage.isEncryptionAvailable());
-  } catch (_e) {
+  } catch {
     return false;
   }
 }

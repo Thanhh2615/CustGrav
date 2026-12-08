@@ -77,7 +77,6 @@ const SYSTEM_MESSAGE_HEADER =
   'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.';
 const SYSTEM_MESSAGE_PREFIX = `${SYSTEM_MESSAGE_HEADER}\n\n<SYSTEM_MESSAGE>\n`;
 const SYSTEM_MESSAGE_SUFFIX = '\n</SYSTEM_MESSAGE>';
-const DELIVERED_MESSAGE_PREFIX = /^\[Message\] (?:timestamp=\S+ )?sender=\S+ priority=\S+ content=/;
 const DESCRIPTION =
   'Model for this subagent: inherit (default), flash_lite, flash, or pro, or the exact saved name of an enabled custom model configured in Antigravity. Display labels and unconfigured model names are not accepted.';
 
@@ -120,11 +119,6 @@ function isLeadingDeveloperOrSystemPreamble(content: NonNullable<GeminiBody['con
     if (part.text.includes(MARKER_LITERAL_PREFIX)) return false;
   }
   return true;
-}
-
-function isDeliveredSystemMessage(text: string): boolean {
-  const body = extractSystemMessageBody(text);
-  return body !== undefined && DELIVERED_MESSAGE_PREFIX.test(body);
 }
 
 function object(value: unknown): JsonObject | undefined {
@@ -453,7 +447,11 @@ export class SubagentRoutingBridge {
         const issued = tokens(text);
         for (const token of issued) {
           this.requireMarker(token);
-          if (index !== firstUser || (skippedSystemPreamble && !isDeliveredSystemMessage(text)))
+          const deliveredBody = skippedSystemPreamble ? extractSystemMessageBody(text) : undefined;
+          const isDelivered =
+            deliveredBody !== undefined &&
+            /^\[Message\] (?:timestamp=\S+ )?sender=\S+ priority=\S+ content=/.test(deliveredBody);
+          if (index !== firstUser || (skippedSystemPreamble && !isDelivered))
             throw new SubagentRoutingError('A subagent routing marker must belong to the initial child prompt.');
           routingTokens.add(token);
           part.text = stripMarker(part.text as string, token);

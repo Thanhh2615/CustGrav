@@ -13,7 +13,7 @@ import { reloadRouter, streamResponse } from './engine.js';
 import { postValidatedWebhook, validateWebhookUrl } from './router.js';
 export { validateWebhookUrl };
 import * as db from './storage/db.js';
-import { USER_ENV_PATH, USER_LOGS_DIR, dataFile, writeFileAtomic } from './storage/data-paths.js';
+import { USER_ENV_PATH, dataFile, writeFileAtomic } from './storage/data-paths.js';
 import { readSettings, writeSettings, SettingsValidationError, type WriteSettingsResult } from './storage/settings.js';
 import { BUILTIN_PROVIDERS, getProviderApiKey } from './providers/provider-catalog.js';
 import { getAllPricing, savePricing, reload as reloadPricing } from './pricing.js';
@@ -71,7 +71,6 @@ function findDashboardDir(): string {
 const dashboardDir = findDashboardDir();
 const dashboardHtml = path.join(dashboardDir, 'index.html');
 const loginHtml = path.join(dashboardDir, 'login.html');
-const logDir = USER_LOGS_DIR;
 const MAX_BODY_SIZE = 1024 * 1024; // 1MB limit for dashboard POST bodies
 const BODY_TIMEOUT_MS = 10_000;
 
@@ -140,157 +139,6 @@ export function collectBody(
     req.on('aborted', onAborted);
     req.on('close', onClose);
   });
-}
-
-// ---- Session helpers (DB-backed, no raw log reads) ----
-
-interface SessionSummary {
-  file: string;
-  date: string;
-  startTime: string;
-  endTime: string | null;
-  duration: string | null;
-  requestCount: number;
-  models: string[];
-  sizeBytes: number;
-}
-
-interface SessionCacheEntry {
-  date: string;
-  count: number;
-  sessions: SessionSummary[];
-  cachedAt: number;
-}
-
-let sessionListCache: SessionCacheEntry[] = [];
-let sessionListCacheTime = 0;
-const SESSION_LIST_CACHE_TTL_MS = 30_000;
-
-function fileToSession(file: string, stat: fs.Stats): SessionSummary | null {
-  const m = file.match(/proxy_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\.log$/);
-  if (!m) return null;
-  const [, yr, mo, dy, hr, mi, sc] = m;
-  const date = `${yr}-${mo}-${dy}`;
-  const startTime = `${date}T${hr}:${mi}:${sc}`;
-  return { file, date, startTime, endTime: null, duration: null, requestCount: 0, models: [], sizeBytes: stat.size };
-}
-
-function refreshSessionListCache(): SessionCacheEntry[] {
-  const now = Date.now();
-  if (now - sessionListCacheTime < SESSION_LIST_CACHE_TTL_MS && sessionListCache.length > 0) {
-    return sessionListCache;
-  }
-  try {
-    if (!fs.existsSync(logDir)) {
-      sessionListCache = [];
-      sessionListCacheTime = now;
-      return [];
-    }
-    const files = fs.readdirSync(logDir).filter((f) => f.startsWith('proxy_') && f.endsWith('.log'));
-    const byDate = new Map<string, SessionSummary[]>();
-    for (const f of files) {
-      try {
-        const st = fs.statSync(path.join(logDir, f));
-        const summary = fileToSession(f, st);
-        if (!summary) continue;
-        const list = byDate.get(summary.date) || [];
-        list.push(summary);
-        byDate.set(summary.date, list);
-      } catch {
-        /* ignore */
-      }
-    }
-    const entries: SessionCacheEntry[] = [];
-    for (const [date, sessions] of byDate) {
-      sessions.sort((a, b) => a.startTime.localeCompare(b.startTime));
-      // Backfill request count from DB (cheap, indexed by timestamp)
-      for (const s of sessions) {
-        const sessionStart = new Date(s.startTime);
-        const reqs = db.getRequestsByTimeRange(sessionStart.toISOString());
-        s.requestCount = reqs.length;
-        if (reqs.length > 0) {
-          const models = new Set<string>();
-          for (const r of reqs) {
-            if (r.model) models.add(r.model);
-          }
-          s.models = Array.from(models);
-          const firstTs = reqs[0].timestamp;
-          const lastTs = reqs[reqs.length - 1].timestamp;
-          s.endTime = lastTs;
-          const durMs = new Date(lastTs).getTime() - new Date(firstTs).getTime();
-          s.duration =
-            durMs > 0
-              ? durMs >= 3600000
-                ? `${(durMs / 3600000).toFixed(1)}h`
-                : durMs >= 60000
-                  ? `${Math.floor(durMs / 60000)}m ${Math.floor((durMs % 60000) / 1000)}s`
-                  : `${Math.floor(durMs / 1000)}s`
-              : '—';
-        }
-      }
-      entries.push({ date, count: sessions.length, sessions, cachedAt: now });
-    }
-    entries.sort((a, b) => b.date.localeCompare(a.date));
-    sessionListCache = entries;
-    sessionListCacheTime = now;
-    return entries;
-  } catch (err: any) {
-    logger.warn('[dashboard] session list refresh failed', { error: err.message });
-    return sessionListCache;
-  }
-}
-
-function invalidateSessionListCache(): void {
-  sessionListCacheTime = 0;
-}
-
-function getSessionDates(): { date: string; count: number; totalSizeBytes: number }[] {
-  return refreshSessionListCache().map((e) => ({
-    date: e.date,
-    count: e.count,
-    totalSizeBytes: e.sessions.reduce((s, x) => s + x.sizeBytes, 0),
-  }));
-}
-
-function getSessionsForDate(date: string): SessionSummary[] {
-  const entry = refreshSessionListCache().find((e) => e.date === date);
-  return entry ? entry.sessions : [];
-}
-
-function getSessionContent(
-  filename: string,
-  maxBytes = 2_000_000,
-): { content: string; truncated: boolean; sizeBytes: number } | null {
-  try {
-    const filepath = path.join(logDir, path.basename(filename));
-    if (!filepath.startsWith(logDir + path.sep)) return null;
-    const stat = fs.statSync(filepath);
-    const fd = fs.openSync(filepath, 'r');
-    try {
-      const size = stat.size;
-      const readSize = Math.min(size, maxBytes);
-      const buf = Buffer.alloc(readSize);
-      fs.readSync(fd, buf, 0, readSize, size - readSize);
-      const text = size >= 2 && buf[0] === 0xff && buf[1] === 0xfe ? buf.toString('utf16le') : buf.toString('utf-8');
-      return { content: text, truncated: size > readSize, sizeBytes: size };
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    return null;
-  }
-}
-
-function deleteSessionFile(filename: string): boolean {
-  try {
-    const filepath = path.join(logDir, path.basename(filename));
-    if (!filepath.startsWith(logDir + path.sep)) return false;
-    fs.unlinkSync(filepath);
-    invalidateSessionListCache();
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 const BASE_SECURITY_HEADERS: Record<string, string> = {
@@ -1102,7 +950,6 @@ export function createDashboardHandler(
     }
 
     if (url.pathname === '/api/sessions/refresh' && method === 'POST') {
-      invalidateSessionListCache();
       jsonResp(res, { ok: true });
       return;
     }

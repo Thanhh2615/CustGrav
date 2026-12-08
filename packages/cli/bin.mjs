@@ -3,23 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readPackageVersion } from './commands/manifest.mjs';
 
 const CLI_DIR = path.dirname(fileURLToPath(import.meta.url));
-function readCliPackage() {
-  for (const candidate of [path.join(CLI_DIR, 'package.json'), path.resolve(CLI_DIR, '..', '..', 'package.json')]) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'));
-      if (parsed && typeof parsed.version === 'string') return parsed;
-    } catch {
-      // Installed npm packages may omit the workspace package.json under packages/cli/.
-    }
-  }
-  return { version: '2.0.0' };
-}
-const PKG = readCliPackage();
+const CLI_VERSION = readPackageVersion();
 
 export const HELP_TEXT = [
-  `custgrav ${PKG.version} — CustGrav multi-provider proxy, routing hub, and host manager`,
+  `custgrav ${CLI_VERSION} — CustGrav multi-provider proxy, routing hub, and host manager`,
   '',
   'Usage:',
   '  custgrav                   Open interactive menu in a terminal (or show help non-interactively)',
@@ -102,7 +92,7 @@ function main(argv) {
     return;
   }
   if (target.builtin === 'version') {
-    console.log(PKG.version);
+    console.log(CLI_VERSION);
     return;
   }
   if (target.error) {

@@ -38,10 +38,6 @@ let blocklist: BlocklistData = { blockedProviders: [], blockedModels: [], conten
 let compiledModels: CompiledModelRule[] = [];
 let compiledContent: CompiledContentRule[] = [];
 
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 function compileModelGlob(pattern: string): RegExp | null {
   if (!pattern.includes('*')) return null;
   const collapsed = pattern.replace(/\*+/g, '*');
@@ -49,7 +45,13 @@ function compileModelGlob(pattern: string): RegExp | null {
   if (wildcardCount > MAX_GLOB_WILDCARDS) {
     throw new BlocklistValidationError(`Blocked model glob has too many wildcards (max ${MAX_GLOB_WILDCARDS})`);
   }
-  const source = '^' + collapsed.split('*').map(escapeRegex).join('.*') + '$';
+  const source =
+    '^' +
+    collapsed
+      .split('*')
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('.*') +
+    '$';
   try {
     return new RegExp(source);
   } catch {

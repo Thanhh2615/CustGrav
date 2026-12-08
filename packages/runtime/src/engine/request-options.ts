@@ -19,8 +19,6 @@ const EFFORT_BUDGETS = RUNTIME_EFFORT_BUDGETS;
 
 export const DEFAULT_BACKGROUND_GUARD_EFFORT: BackgroundGuardEffort = 'low';
 export const DEFAULT_BACKGROUND_GUARD_MAX_TOKENS = 4000;
-export const MIN_BACKGROUND_GUARD_TOKENS = 64;
-export const MAX_BACKGROUND_GUARD_TOKENS = 64_000;
 
 const EFFORT_RANK: Record<AnyEffort, number> = {
   none: 0,
@@ -60,11 +58,6 @@ function partHasMedia(part: unknown): boolean {
   );
 }
 
-function partHasToolHistory(part: unknown): boolean {
-  if (!isPlainObject(part)) return false;
-  return Boolean(part.functionCall ?? part.function_call ?? part.functionResponse ?? part.function_response);
-}
-
 export function hasMediaOrToolHistory(body: GeminiBody): boolean {
   if (isPlainObject(body.systemInstruction) && Array.isArray(body.systemInstruction.parts)) {
     if (body.systemInstruction.parts.some(partHasMedia)) return true;
@@ -72,7 +65,15 @@ export function hasMediaOrToolHistory(body: GeminiBody): boolean {
   if (!Array.isArray(body.contents)) return false;
   for (const content of body.contents) {
     if (!isPlainObject(content) || !Array.isArray(content.parts)) continue;
-    if (content.parts.some((part) => partHasMedia(part) || partHasToolHistory(part))) return true;
+    if (
+      content.parts.some(
+        (part) =>
+          partHasMedia(part) ||
+          (isPlainObject(part) &&
+            Boolean(part.functionCall ?? part.function_call ?? part.functionResponse ?? part.function_response)),
+      )
+    )
+      return true;
   }
   return false;
 }

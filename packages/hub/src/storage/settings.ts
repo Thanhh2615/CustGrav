@@ -50,14 +50,6 @@ export function readSettings(): Record<string, string> {
   return dotenv.parse(fs.readFileSync(initializeConfig(), 'utf8'));
 }
 
-function hasOriginChanged(currentUrl: string, nextUrl: string): boolean {
-  try {
-    return new URL(currentUrl).origin !== new URL(nextUrl).origin;
-  } catch {
-    return currentUrl !== nextUrl;
-  }
-}
-
 export function writeSettings(updates: Record<string, unknown>): WriteSettingsResult {
   const current = readSettings();
   const before = { ...current };
@@ -97,7 +89,13 @@ export function writeSettings(updates: Record<string, unknown>): WriteSettingsRe
     const trimmedNext = current[provider.baseUrlEnv] || '';
     const currentEffective = before[provider.baseUrlEnv] || process.env[provider.baseUrlEnv] || provider.baseUrl;
     const nextEffective = trimmedNext || provider.baseUrl;
-    if (!hasOriginChanged(currentEffective, nextEffective)) continue;
+    let originChanged: boolean;
+    try {
+      originChanged = new URL(currentEffective).origin !== new URL(nextEffective).origin;
+    } catch {
+      originChanged = currentEffective !== nextEffective;
+    }
+    if (!originChanged) continue;
     const keyNames = [provider.envKey, ...(provider.apiKeyAliases || [])].filter(Boolean);
     const suppliedNewKey = keyNames.some(
       (k) => Object.hasOwn(updates, k) && typeof updates[k] === 'string' && updates[k].trim().length > 0,

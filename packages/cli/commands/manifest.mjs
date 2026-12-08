@@ -9,6 +9,21 @@ const HASH = /^[a-f0-9]{64}$/;
 export const DEFAULT_DIST_DIR = path.join(PROJECT, 'packages', 'runtime', 'dist');
 export const DIST_MANIFEST_FILENAME = 'manifest.json';
 
+export function readPackageVersion() {
+  for (const candidate of [
+    path.join(PROJECT, 'packages', 'cli', 'package.json'),
+    path.join(PROJECT, 'package.json'),
+  ]) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+      if (typeof parsed?.version === 'string' && parsed.version.trim()) return parsed.version.trim();
+    } catch {
+      // Installed npm packages may omit the workspace package.json under packages/cli/.
+    }
+  }
+  return '2.0.0';
+}
+
 function fail(code, message) {
   const error = new Error(`${code}: ${message}`);
   error.code = code;

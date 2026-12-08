@@ -115,10 +115,6 @@ function isUnnamedUnknownParameterOrMentions(errorBody: string, targetPattern: R
   return namedParam === null;
 }
 
-function buildScopedOptOutKey(apiUrl: string, externalName: string, format: ApiFormat, credentialTag: string): string {
-  return `${format}|${compatOptOutKey(apiUrl, externalName)}|${credentialTag}`;
-}
-
 function computeCredentialTag(
   model: CustomModel,
   accountLease?: GoogleAccountLease,
@@ -537,12 +533,7 @@ export async function runCustomModelRequest(
               }
             }
             const effectiveApiUrl = codexLocal ? CODEX_PINNED_API_URL : model.apiUrl;
-            const optOutKey = buildScopedOptOutKey(
-              effectiveApiUrl,
-              externalName,
-              format,
-              computeCredentialTag(model, accountLease, codexAuth),
-            );
+            const optOutKey = `${format}|${compatOptOutKey(effectiveApiUrl, externalName)}|${computeCredentialTag(model, accountLease, codexAuth)}`;
             const userSetStreamOptions =
               model.extraBody !== undefined && Object.prototype.hasOwnProperty.call(model.extraBody, 'stream_options');
             const userSetPromptCacheKey =

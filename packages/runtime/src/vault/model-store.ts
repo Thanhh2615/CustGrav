@@ -913,32 +913,6 @@ export async function resetOrchestratorRolesConfigAsync(dataDirectory: string): 
   return withRolesLockAsync(filename, () => applyResetRolesConfig(filename));
 }
 
-function validateAndSaveRolesUpdate(
-  dataDirectory: string,
-  filename: string,
-  candidate: unknown,
-): OrchestratorRolesConfig {
-  const validated = validateOrchestratorRolesConfig(candidate);
-  if (!validated.valid || !validated.value) {
-    throw new Error(validated.error || 'Invalid orchestrator roles configuration');
-  }
-  // applySaveRolesConfig expects filename while loadOrchestratorRolesConfigState uses dataDirectory
-  void dataDirectory;
-  return applySaveRolesConfig(filename, validated.value);
-}
-
-export function updateOrchestratorRolesConfig(
-  dataDirectory: string,
-  mutator: (current: OrchestratorRolesConfig) => unknown,
-): OrchestratorRolesConfig {
-  const filename = orchestratorRolesConfigPath(dataDirectory);
-  return withRolesLockSync(filename, () => {
-    const { config } = loadOrchestratorRolesConfigState(dataDirectory);
-    const candidate = mutator(cloneOrchestratorRolesConfig(config));
-    return validateAndSaveRolesUpdate(dataDirectory, filename, candidate);
-  });
-}
-
 export async function updateOrchestratorRolesConfigAsync(
   dataDirectory: string,
   mutator: (current: OrchestratorRolesConfig) => unknown | Promise<unknown>,
@@ -947,6 +921,10 @@ export async function updateOrchestratorRolesConfigAsync(
   return withRolesLockAsync(filename, async () => {
     const { config } = loadOrchestratorRolesConfigState(dataDirectory);
     const candidate = await mutator(cloneOrchestratorRolesConfig(config));
-    return validateAndSaveRolesUpdate(dataDirectory, filename, candidate);
+    const validated = validateOrchestratorRolesConfig(candidate);
+    if (!validated.valid || !validated.value) {
+      throw new Error(validated.error || 'Invalid orchestrator roles configuration');
+    }
+    return applySaveRolesConfig(filename, validated.value);
   });
 }

@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { readPackageVersion } from '../commands/manifest.mjs';
 
 const DEFAULT_PROXY_PORT = 50999;
 const DEFAULT_TIMEOUT_MS = 2000;
@@ -28,16 +29,6 @@ const PROVIDER_FORMATS = {
   'google-cloudcode': 'google',
 };
 
-function readPackageVersion() {
-  try {
-    const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'package.json');
-    const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-    return typeof parsed?.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '2.0.0';
-  } catch {
-    return '2.0.0';
-  }
-}
-const PACKAGE_VERSION = readPackageVersion();
 const ANTHROPIC_BY_DEFAULT = new Set(['deepseek', 'kimi', 'fireworks', 'lmstudio', 'llamacpp']);
 const SAFE_REQUEST_KEYS = [
   'id',
@@ -536,7 +527,7 @@ function validateArguments(name, args) {
 
 export function createTelemetryServer(options, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const server = new Server(
-    { name: 'custgrav-telemetry', version: PACKAGE_VERSION },
+    { name: 'custgrav-telemetry', version: readPackageVersion() },
     {
       capabilities: { tools: {} },
       instructions:

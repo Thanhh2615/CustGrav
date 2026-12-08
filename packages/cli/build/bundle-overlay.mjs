@@ -19,7 +19,6 @@ const DEFAULT_PRELOAD_DIR = path.join(REPO_ROOT, 'packages', 'runtime', 'src', '
 const DEFAULT_DIST_DIR = path.join(REPO_ROOT, 'packages', 'runtime', 'dist');
 const DEFAULT_OUTPUT_FILE = path.join(DEFAULT_DIST_DIR, 'overlay.js');
 const DEFAULT_ORPHAN_DIR = path.join(DEFAULT_DIST_DIR, 'overlay');
-const DEFAULT_BUILD_INFO_FILE = path.join(DEFAULT_DIST_DIR, 'build-info.js');
 const DEFAULT_MANIFEST_FILE = path.join(DEFAULT_DIST_DIR, 'manifest.json');
 const DEFAULT_TSCONFIG_PATH = path.join(REPO_ROOT, 'packages', 'runtime', 'tsconfig.overlay.json');
 
@@ -41,11 +40,6 @@ function normalizePathKey(filePath) {
 
 function normalizeLf(text) {
   return text.replace(/\r\n/g, '\n');
-}
-
-function staticLiteralText(node) {
-  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
-  return undefined;
 }
 
 function isTypeOrPropertyName(node) {
@@ -540,7 +534,7 @@ export function emitBuildInfo(distDir = DEFAULT_DIST_DIR, repoRoot = REPO_ROOT) 
     ].join('\n'),
   );
   const rootDir = path.resolve(distDir);
-  const targetFile = rootDir === path.resolve(DEFAULT_DIST_DIR) ? DEFAULT_BUILD_INFO_FILE : path.join(rootDir, 'build-info.js');
+  const targetFile = path.join(rootDir, 'build-info.js');
   fs.mkdirSync(rootDir, { recursive: true });
   try {
     if (fs.existsSync(targetFile) && fs.readFileSync(targetFile, 'utf8') === payload) {
