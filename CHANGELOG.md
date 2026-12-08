@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.1.0] — 2026-12-08
+
+### Changed
+- feat(runtime): harden overlay and IPC UX and add gateway alias auto-sync
+- feat(hub): align console contracts and add conditional ETag on model endpoints
+
 ## [2.0.5] — 2026-12-08
 
 ### Changed

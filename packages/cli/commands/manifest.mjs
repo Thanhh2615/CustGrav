@@ -21,7 +21,7 @@ export function readPackageVersion() {
       // Installed npm packages may omit the workspace package.json under packages/cli/.
     }
   }
-  return '2.0.5';
+  return '2.1.0';
 }
 
 function fail(code, message) {
