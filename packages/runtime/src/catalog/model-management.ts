@@ -416,6 +416,8 @@ export interface AutoUpdateInspection {
   repoRoot?: string;
   resources?: string;
   currentBranch?: string;
+  installedCommit?: string;
+  installedVersion?: string;
   updateCommand: string;
 }
 
@@ -611,6 +613,8 @@ export function inspectLocalCheckout(
   ];
   let repoRoot: string | undefined;
   let resources: string | undefined;
+  let installedCommit: string | undefined;
+  let installedVersion: string | undefined;
   let npmInstalled = false;
 
   if (resolvedHostMode === 'standalone' && !insideAsar) {
@@ -624,7 +628,15 @@ export function inspectLocalCheckout(
           repoRoot?: unknown;
           resources?: unknown;
           installKind?: unknown;
+          installedCommit?: unknown;
+          installedVersion?: unknown;
         };
+        if (typeof meta.installedCommit === 'string' && GIT_SHA_RE.test(meta.installedCommit.trim())) {
+          installedCommit = meta.installedCommit.trim().toLowerCase();
+        }
+        if (typeof meta.installedVersion === 'string' && meta.installedVersion.trim()) {
+          installedVersion = meta.installedVersion.trim();
+        }
         if (meta.installKind === 'npm') {
           npmInstalled = true;
         }
@@ -733,6 +745,8 @@ export function inspectLocalCheckout(
     repoRoot,
     ...(resources ? { resources } : {}),
     currentBranch,
+    ...(installedCommit ? { installedCommit } : {}),
+    ...(installedVersion ? { installedVersion } : {}),
     updateCommand: MANUAL_UPDATE_COMMAND,
   };
 }
@@ -740,10 +754,11 @@ export function inspectLocalCheckout(
 function isAllowedUpstreamUrl(rawUrl: string): URL | null {
   try {
     const url = checkedUrl(rawUrl);
-    const allowedPrefix = `/${UPSTREAM_REPO}`;
+    const allowedPrefix = `/${UPSTREAM_REPO}`.toLowerCase();
+    const pathname = url.pathname.toLowerCase();
     if (
       url.origin !== 'https://github.com' ||
-      (url.pathname !== allowedPrefix && !url.pathname.startsWith(`${allowedPrefix}/`))
+      (pathname !== allowedPrefix && !pathname.startsWith(`${allowedPrefix}/`))
     ) {
       return null;
     }
@@ -1823,8 +1838,10 @@ export function createModelManager(
         throw new Error('GitHub returned an unexpected commit response.');
       }
       const shortSha = sha.slice(0, 7);
-      const baseCommit = (dependencies.upstreamBaseCommit || '').trim();
-      const hasBaseCommit = GIT_SHA_RE.test(baseCommit);
+      const inspection = dependencies.inspectAutoUpdate();
+      const rawBaseCommit = (dependencies.upstreamBaseCommit || inspection.installedCommit || '').trim();
+      const hasBaseCommit = GIT_SHA_RE.test(rawBaseCommit);
+      const baseCommit = hasBaseCommit ? rawBaseCommit.slice(0, 7).toLowerCase() : '';
       const rawMessage = typeof payload.commit?.message === 'string' ? payload.commit.message : '';
       const messageLines = rawMessage.split(/\r?\n/);
       const latestMessage = messageLines[0]?.trim() || 'Latest commit on main';
@@ -1897,7 +1914,6 @@ export function createModelManager(
           /* non-fatal: commit summary already available */
         }
       }
-      const inspection = dependencies.inspectAutoUpdate();
       return {
         success: true,
         repo: UPSTREAM_REPO,
@@ -1968,11 +1984,21 @@ export function createModelManager(
           throw new Error(`Could not resolve upstream origin/${UPSTREAM_BRANCH} commit SHA.`);
         }
         const targetCommit = targetFull.slice(0, 7);
-        const runtimeBase = (dependencies.upstreamBaseCommit || '').trim().toLowerCase();
+        const runtimeBase = (dependencies.upstreamBaseCommit || inspection.installedCommit || '').trim().toLowerCase();
         const alreadyMerged = fromFull.toLowerCase() === targetFull.toLowerCase();
+        let repoVersion = '';
+        try {
+          const parsedPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
+            version?: unknown;
+          };
+          if (typeof parsedPkg?.version === 'string') repoVersion = parsedPkg.version.trim();
+        } catch {
+          /* ignore when mock repoRoot has no package.json */
+        }
         const runtimeMatchesTarget =
-          runtimeBase.length === 0 ||
-          (GIT_SHA_RE.test(runtimeBase) && targetFull.toLowerCase().startsWith(runtimeBase));
+          runtimeBase.length > 0
+            ? GIT_SHA_RE.test(runtimeBase) && targetFull.toLowerCase().startsWith(runtimeBase)
+            : repoVersion.length === 0 || repoVersion === buildInfo.version;
         if (alreadyMerged && runtimeMatchesTarget) {
           return {
             success: true,

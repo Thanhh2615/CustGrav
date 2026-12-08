@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { verifyBuildManifest, DIST_MANIFEST_FILENAME } from './manifest.mjs';
+import { verifyBuildManifest, readPackageVersion, DIST_MANIFEST_FILENAME } from './manifest.mjs';
 import { configureIde, launchIde, proxyEndpoint } from './ide.mjs';
 import { zeroPatchCommand } from './zero-patch.mjs';
 import { serviceCommand } from './proxy.mjs';
@@ -703,10 +703,24 @@ export async function runUpCommand(rawOptions = {}, deps = {}) {
     }
   }
 
+  let installedCommit;
+  if (sourceCheckout) {
+    const rev = spawnSync('git', ['-C', path.resolve(rootDir), 'rev-parse', 'HEAD'], {
+      encoding: 'utf8',
+      timeout: 3000,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const sha = rev.status === 0 ? (rev.stdout || '').trim().toLowerCase() : '';
+    if (/^[a-f0-9]{7,40}$/.test(sha)) installedCommit = sha;
+  }
+
   saveInstallMeta(dataDirectory, {
     repoRoot: path.resolve(rootDir),
     mode,
     ...(mode === 'desktop' && apply?.resources ? { resources: path.resolve(apply.resources) } : {}),
+    installedVersion: readPackageVersion(),
+    ...(installedCommit ? { installedCommit } : {}),
     updatedAt: new Date().toISOString(),
   });
 

@@ -877,7 +877,8 @@ describe('LOW #7: prototype pollution, PowerShell quoting, GCM authTagLength, co
   it('handles deterministic empty build-info commit and suggests npm i -g custgrav@latest without .git', async () => {
     const npmRoot = makeTempDir('custgrav-npm-install-');
     const dataDir = makeTempDir('custgrav-data-dir-');
-    fs.writeFileSync(path.join(npmRoot, 'package.json'), JSON.stringify({ name: 'custgrav', version: '2.0.0' }));
+    const currentPkgVersion = (JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8')) as { version: string }).version;
+    fs.writeFileSync(path.join(npmRoot, 'package.json'), JSON.stringify({ name: 'custgrav', version: currentPkgVersion }));
 
     const inspection = inspectLocalCheckout(dataDir, 'standalone', [npmRoot]);
     expect(inspection).toMatchObject({

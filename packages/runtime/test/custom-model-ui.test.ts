@@ -5545,4 +5545,89 @@ describe('Google fleet and native picker search', () => {
       f.dom.window.cancelAnimationFrame = origCancelRaf;
     }
   });
+
+  it('decorates Settings Orchestrator Model & Executor Model Base UI Tlc dropdowns even when trigger shows native effort', async () => {
+    const f = await fixture('<section id="settings"><h2>Models &amp; Usage</h2></section>', [
+      {
+        ...model,
+        name: 'models/codex-62-astra',
+        displayName: 'Codex 6.2 Astra',
+        externalModelName: 'gpt-5.4-astra',
+        reasoningEffort: 'low',
+        supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+      },
+      {
+        ...model,
+        name: 'models/codex-62-sol',
+        displayName: 'Codex 6.2 Sol',
+        externalModelName: 'gpt-5.4-sol',
+        reasoningEffort: 'medium',
+        supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+      },
+    ]);
+    await settle();
+
+    // Mirror exact shipped Antigravity 44.9.1 Tlc component (main.js @ 6574477..6576283)
+    const rowHost = f.document.createElement('div');
+    rowHost.dataset.testid = 'orchestrator-model';
+    rowHost.innerHTML = `
+      <div>
+        <span id="orchestrator-picker-label-1">Orchestrator Model</span>
+        <span id="orchestrator-picker-description-1">Plans the work.</span>
+      </div>
+      <button type="button" class="agy-select-trigger" aria-haspopup="menu" aria-expanded="true"
+        aria-controls="tlc-orch-menu" aria-labelledby="orchestrator-picker-label-1 orchestrator-picker-value-1">
+        <span id="orchestrator-picker-value-1">
+          <img data-icon="" data-testid="model-selector-icon" src="data:image/svg+xml,<svg/>" />
+          <span class="min-w-0 truncate">Gemini 4 Neon</span>
+          <span class="shrink-0 opacity-70">Extra High</span>
+        </span>
+      </button>
+    `;
+    f.document.body.appendChild(rowHost);
+
+    const menu = f.document.createElement('div');
+    menu.id = 'tlc-orch-menu';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('data-open', '');
+    menu.innerHTML = `
+      <div class="flex flex-col">
+        <div role="menuitem" aria-haspopup="menu" data-testid="orchestrator-picker-row">
+          <img data-icon="" data-testid="model-selector-icon" src="data:image/svg+xml,<svg/>" />
+          <span>Gemini 4 Neon</span>
+          <span class="opacity-70">Extra High</span>
+        </div>
+        <div role="menuitem" data-testid="orchestrator-picker-row" id="tlc-astra">
+          <span data-icon="" aria-hidden="true" style="width:14px;height:14px"></span>
+          <span>Codex 6.2 Astra</span>
+        </div>
+        <div role="menuitem" data-testid="orchestrator-picker-row" id="tlc-sol">
+          <span data-icon="" aria-hidden="true" style="width:14px;height:14px"></span>
+          <span>Codex 6.2 Sol</span>
+        </div>
+      </div>
+    `;
+    f.document.body.appendChild(menu);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    const astraRow = f.document.getElementById('tlc-astra')!;
+    const solRow = f.document.getElementById('tlc-sol')!;
+    expect(menu.querySelector('.agy-model-search-box')).toBeNull();
+    expect(astraRow.querySelector('.agy-reasoning-value')?.textContent).toBe('Low');
+    expect(solRow.querySelector('.agy-reasoning-value')?.textContent).toBe('Medium');
+    expect(astraRow.querySelector('.agy-custom-model-icon')).toBeTruthy();
+
+    // Native effort submenu opened from a role="menuitem" row inside Tlc MUST remain excluded
+    const nativeRow = menu.querySelector<HTMLElement>('[role="menuitem"][aria-haspopup="menu"]')!;
+    nativeRow.setAttribute('aria-expanded', 'true');
+    nativeRow.setAttribute('aria-controls', 'tlc-native-effort');
+    const effortSub = f.document.createElement('div');
+    effortSub.id = 'tlc-native-effort';
+    effortSub.setAttribute('role', 'menu');
+    effortSub.setAttribute('data-nested', '');
+    effortSub.innerHTML = `<div role="menuitemradio"><span data-testid="orchestrator-picker-effort" data-effort="high">High</span></div>`;
+    menu.appendChild(effortSub);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(effortSub.querySelector('.agy-reasoning-control')).toBeNull();
+  });
 });

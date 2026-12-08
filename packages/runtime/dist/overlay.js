@@ -5267,7 +5267,10 @@ function createPickerObserver(state) {
     function isRoleSelectorTrigger(node) {
         if (node.closest('#agy-modal-overlay, #agy-custom-models-section, [role="menu"], [role="listbox"]'))
             return false;
-        if (node.matches('[data-testid*="orchestrator"][data-testid*="model"], [data-testid*="executor"][data-testid*="model"]')) {
+        if (node.matches('[data-testid*="orchestrator"][data-testid*="model"], [data-testid*="executor"][data-testid*="model"]') ||
+            Boolean(node.closest('[data-testid="orchestrator-model"], [data-testid="orchestrator-executor-model"]') &&
+                (node.matches('button[aria-haspopup]:not([aria-haspopup="false"])') ||
+                    node.getAttribute('role') === 'combobox'))) {
             return true;
         }
         const ariaLabel = (node.getAttribute('aria-label') || '').trim();
@@ -5307,7 +5310,7 @@ function createPickerObserver(state) {
     }
     function findRoleSelectorTriggers() {
         const found = new Set();
-        for (const node of Array.from(document.querySelectorAll('[data-testid*="orchestrator"][data-testid*="model"], [data-testid*="executor"][data-testid*="model"]'))) {
+        for (const node of Array.from(document.querySelectorAll('[data-testid*="orchestrator"][data-testid*="model"], [data-testid*="executor"][data-testid*="model"], [data-testid="orchestrator-model"] button[aria-haspopup]:not([aria-haspopup="false"]), [data-testid="orchestrator-executor-model"] button[aria-haspopup]:not([aria-haspopup="false"])'))) {
             if (!node.matches('[data-testid="model-selector-trigger"]') && isRoleSelectorTrigger(node))
                 found.add(node);
         }
@@ -5363,6 +5366,8 @@ function createPickerObserver(state) {
     }
     function isRowNativeEffortTrigger(row) {
         if (row.closest('.agy-reasoning-control, .agy-reasoning-panel'))
+            return false;
+        if (!row.matches('[role="menuitem"], [role="menuitemradio"], [role="option"]'))
             return false;
         if (row.matches('[data-testid="model-selector-orchestrator"]'))
             return false;

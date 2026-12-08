@@ -1976,6 +1976,74 @@ describe('reasoning effort persistence and upstream update check', () => {
     });
     expect(cleanCalls.some((c) => c.includes(`merge --ff-only ${toFull}`))).toBe(true);
     expect(hookCalls).toEqual([{ fromCommit: '1111111', toCommit: '2222222', repoRoot: fakeRepo }]);
+
+    // 4. Deterministic build (empty build-info commit ""): uses installedCommit for upToDate & triggers rebuild when repo version differs
+    fs.writeFileSync(path.join(fakeRepo, 'package.json'), JSON.stringify({ name: 'custgrav', version: '9.9.9' }));
+    let versionMismatchBuilt = false;
+    const emptyCommitManager = createModelManager(directory, codec, async () => {}, {
+      upstreamBaseCommit: '',
+      upstreamCommitUrl: 'http://127.0.0.1:1/unused',
+      inspectAutoUpdate: () => ({
+        canAutoUpdate: true,
+        mode: 'desktop-staged',
+        repoRoot: fakeRepo,
+        resources: fakeRepo,
+        currentBranch: 'main',
+        updateCommand: 'git pull --ff-only && npm run build && custgrav up',
+      }),
+      runCommand: async (file, args) => {
+        if (args.includes('HEAD') || args.includes('origin/main')) return { stdout: toFull, stderr: '' };
+        if (args.includes('npm run build') || (file === 'npm' && args.includes('build'))) versionMismatchBuilt = true;
+        return { stdout: '', stderr: '' };
+      },
+    });
+    await expect(
+      emptyCommitManager.applyUpstreamUpdate(async () => ({ mode: 'desktop-staged', message: 'Rebuilt 9.9.9.' })),
+    ).resolves.toMatchObject({ success: true, mode: 'desktop-staged', toCommit: '2222222' });
+    expect(versionMismatchBuilt).toBe(true);
+
+    // 4b. When installedCommit matches origin/main, checkUpstreamUpdate reports upToDate: true even with empty build-info commit
+    const lowercaseServer = await new Promise<http.Server>((resolve) => {
+      const s = http.createServer((_req, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            sha: toFull,
+            html_url: `https://github.com/Thanhh2615/custgrav/commit/${toFull}`,
+            commit: { message: 'chore(release): v2.0.3 [skip release]' },
+          }),
+        );
+      });
+      s.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const port = (lowercaseServer.address() as AddressInfo).port;
+      const trackedManager = createModelManager(directory, codec, async () => {}, {
+        upstreamBaseCommit: '',
+        upstreamCommitUrl: `http://127.0.0.1:${port}/commit`,
+        inspectAutoUpdate: () => ({
+          canAutoUpdate: true,
+          mode: 'desktop-staged',
+          repoRoot: fakeRepo,
+          resources: fakeRepo,
+          currentBranch: 'main',
+          installedCommit: toFull,
+          installedVersion: '2.0.3',
+          updateCommand: 'git pull --ff-only && npm run build && custgrav up',
+        }),
+      });
+      await expect(trackedManager.checkUpstreamUpdate()).resolves.toMatchObject({
+        success: true,
+        upToDate: true,
+        currentCommit: '2222222',
+        commitUrl: `https://github.com/Thanhh2615/custgrav/commit/${toFull}`,
+      });
+      await expect(trackedManager.openUpstreamUrl(`https://github.com/Thanhh2615/custgrav/releases/tag/v2.0.3`)).resolves.toEqual({
+        success: true,
+      });
+    } finally {
+      await new Promise<void>((resolve) => lowercaseServer.close(() => resolve()));
+    }
   });
 });
 

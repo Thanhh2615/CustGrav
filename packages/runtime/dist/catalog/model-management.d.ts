@@ -60,6 +60,8 @@ export interface AutoUpdateInspection {
     repoRoot?: string;
     resources?: string;
     currentBranch?: string;
+    installedCommit?: string;
+    installedVersion?: string;
     updateCommand: string;
 }
 export interface ApplyUpstreamUpdateContext {
