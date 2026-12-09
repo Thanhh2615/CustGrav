@@ -5,6 +5,8 @@ window.addEventListener('DOMContentLoaded', () => {
   const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
   const POWERTOOLS_RING_ATTR = 'data-agy-powertools-context-ring';
   const POWERTOOLS_RING_TRIGGER_SELECTOR = '[data-testid="agy-context-ring-trigger"]';
+  const NATIVE_CONTEXT_INDICATOR_SELECTOR = '[data-testid="context-usage-indicator"]';
+  const QUOTABLE_PANE_ID_ATTR = 'data-quotable-pane-cascade-id';
   const IGNORED_MUTATION_SELECTOR =
     '[data-agy-context-ring], [data-agy-powertools-root], .pt-tip-pop, [data-markdown-root], ' +
     '[data-testid="planner-response-text"], [contenteditable="true"], .agy-trigger-effort';
@@ -46,15 +48,12 @@ window.addEventListener('DOMContentLoaded', () => {
   const limits = new Map<string, { maxTokens: number; limitSource: Usage['limitSource']; expires: number }>();
   let stopped = false;
   let yielded = false;
-  let bodyObserving = false;
   let debounce: ReturnType<typeof setTimeout> | undefined;
+  let coexistenceDebounce: ReturnType<typeof setTimeout> | undefined;
   let poll: ReturnType<typeof setInterval> | undefined;
   let customNames: string[] = [];
   let namesAt = 0;
   let namesPending = false;
-  const isPowertoolsRingActive = (): boolean =>
-    document.documentElement?.getAttribute(POWERTOOLS_RING_ATTR) === 'active' ||
-    Boolean(document.querySelector(POWERTOOLS_RING_TRIGGER_SELECTOR));
   const visible = (element: HTMLElement) => {
     for (let current: HTMLElement | null = element; current; current = current.parentElement) {
       if (current.hidden || current.getAttribute('aria-hidden') === 'true') return false;
@@ -63,6 +62,10 @@ window.addEventListener('DOMContentLoaded', () => {
     }
     return true;
   };
+  const isExternalContextRingActive = (): boolean =>
+    document.documentElement.getAttribute(POWERTOOLS_RING_ATTR) === 'active' ||
+    Boolean(document.querySelector(POWERTOOLS_RING_TRIGGER_SELECTOR)) ||
+    Array.from(document.querySelectorAll<HTMLElement>(NATIVE_CONTEXT_INDICATOR_SELECTOR)).some(visible);
   const cleanText = (raw: string) =>
     raw
       .replace(/[▾▲▼◂▸◀▶]/g, '')
@@ -108,7 +111,7 @@ window.addEventListener('DOMContentLoaded', () => {
   };
 
   function conversationIdentity(element: HTMLElement): string | undefined {
-    for (const attr of ['data-conversation-id', 'data-cascade-id']) {
+    for (const attr of ['data-conversation-id', 'data-cascade-id', QUOTABLE_PANE_ID_ATTR]) {
       const id = idFrom(element.getAttribute(attr));
       if (id) return id;
     }
@@ -163,9 +166,14 @@ window.addEventListener('DOMContentLoaded', () => {
     if (!modelName) return undefined;
     let conversationId = conversationIdentity(composer) || conversationIdentity(trigger);
     const panel = composer.closest<HTMLElement>(
-      '[data-testid="conversation-view"], [data-testid="cascade-view"], [data-conversation-id], [data-cascade-id], [data-conversation-title], [data-cascade-title]',
+      '[data-testid="conversation-view"], [data-testid="cascade-view"], [data-conversation-id], ' +
+        `[data-cascade-id], [data-conversation-title], [data-cascade-title], [${QUOTABLE_PANE_ID_ATTR}]`,
     );
-    if (!conversationId && panel) conversationId = conversationIdentity(panel);
+    if (!conversationId && panel) {
+      // The quotable pane can wrap a conversation view that has no ID of its own.
+      const pane = panel.parentElement?.closest(`[${QUOTABLE_PANE_ID_ATTR}]`);
+      conversationId = conversationIdentity(panel) ?? idFrom(pane?.getAttribute(QUOTABLE_PANE_ID_ATTR));
+    }
     // A route identifies only the sole composer; multi-pane/subagent views need their own IDs.
     if (!conversationId && (composerCount ?? composers().length) === 1) {
       const route = `${window.location.pathname} ${window.location.hash}`;
@@ -434,57 +442,62 @@ window.addEventListener('DOMContentLoaded', () => {
     }, 100);
   }
 
+  const nodeTouchesExternalIndicator = (node: Node): boolean =>
+    node instanceof Element &&
+    (node.matches(`${NATIVE_CONTEXT_INDICATOR_SELECTOR}, ${POWERTOOLS_RING_TRIGGER_SELECTOR}`) ||
+      Boolean(node.querySelector(`${NATIVE_CONTEXT_INDICATOR_SELECTOR}, ${POWERTOOLS_RING_TRIGGER_SELECTOR}`)));
+
+  const isRelevantMutationRecord = (record: MutationRecord): boolean => {
+    if (record.target === document.documentElement && record.attributeName === POWERTOOLS_RING_ATTR) {
+      return true;
+    }
+    for (const node of Array.from(record.addedNodes)) {
+      if (nodeTouchesExternalIndicator(node)) return true;
+    }
+    for (const node of Array.from(record.removedNodes)) {
+      if (nodeTouchesExternalIndicator(node)) return true;
+    }
+    const target =
+      record.target instanceof Element
+        ? record.target
+        : record.target instanceof Node
+          ? record.target.parentElement
+          : null;
+    if (!target) return false;
+    if (nodeTouchesExternalIndicator(target)) return true;
+    return !target.closest(IGNORED_MUTATION_SELECTOR);
+  };
+
+  // Keep DOM observation alive while yielded so removing or hiding the external ring can resume ours.
   const observer = new MutationObserver((records) => {
-    if (stopped || yielded || document.hidden) return;
-    if (isPowertoolsRingActive()) {
-      yieldToPowertools();
+    if (stopped || !records.some(isRelevantMutationRecord)) return;
+    if (yielded) {
+      if (!coexistenceDebounce) {
+        coexistenceDebounce = setTimeout(() => {
+          coexistenceDebounce = undefined;
+          if (stopped) return;
+          const wasYielded = yielded;
+          syncCoexistenceState();
+          if (wasYielded && !yielded && !document.hidden) {
+            refresh(true);
+          }
+        }, 50);
+      }
       return;
     }
-    const relevant = records.some((record) => {
-      const target =
-        record.target instanceof Element
-          ? record.target
-          : record.target instanceof Node
-            ? record.target.parentElement
-            : null;
-      if (!target) return false;
-      return !target.closest(IGNORED_MUTATION_SELECTOR);
-    });
-    if (relevant) schedule();
+    syncCoexistenceState();
+    if (yielded || document.hidden) return;
+    schedule();
   });
-  function startBodyMonitoring(): void {
-    if (stopped || yielded) return;
-    if (!bodyObserving && document.body) {
-      observer.observe(document.body, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: [
-          'class',
-          'hidden',
-          'aria-hidden',
-          'data-conversation-id',
-          'data-cascade-id',
-          'data-conversation-title',
-          'data-cascade-title',
-          'data-model-label',
-        ],
-      });
-      bodyObserving = true;
-    }
-    if (!poll) {
-      // Polling also catches transcript appends with no renderer DOM change and missed SPA route events.
-      poll = setInterval(() => {
-        if (!document.hidden && !yielded) refresh();
-      }, 5000);
-    }
+  function startPolling(): void {
+    if (stopped || yielded || poll) return;
+    // Polling also catches transcript appends with no renderer DOM change and missed SPA route events.
+    poll = setInterval(() => {
+      if (!document.hidden && !yielded) refresh();
+    }, 5000);
   }
 
   function teardownActiveRing(): void {
-    if (bodyObserving) {
-      observer.disconnect();
-      bodyObserving = false;
-    }
     if (debounce) {
       clearTimeout(debounce);
       debounce = undefined;
@@ -503,70 +516,61 @@ window.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function yieldToPowertools(): void {
-    if (yielded) return;
-    yielded = true;
-    teardownActiveRing();
-  }
-
-  function resumeFromPowertools(): void {
-    if (!yielded || stopped) return;
-    yielded = false;
-    startBodyMonitoring();
-    if (!document.hidden) refresh(true);
-  }
-
   function syncCoexistenceState(): void {
-    if (stopped) return;
-    const active = isPowertoolsRingActive();
-    if (active && !yielded) yieldToPowertools();
-    else if (!active && yielded) resumeFromPowertools();
+    const active = isExternalContextRingActive();
+    if (yielded === active) return;
+    yielded = active;
+    if (yielded) teardownActiveRing();
+    else startPolling();
   }
 
-  const coexistenceObserver = new MutationObserver(() => syncCoexistenceState());
-  if (document.documentElement) {
-    coexistenceObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: [POWERTOOLS_RING_ATTR],
-    });
-  }
+  observer.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: [
+      POWERTOOLS_RING_ATTR,
+      'class',
+      'style',
+      'hidden',
+      'aria-hidden',
+      'data-testid',
+      'data-conversation-id',
+      'data-cascade-id',
+      QUOTABLE_PANE_ID_ATTR,
+      'data-conversation-title',
+      'data-cascade-title',
+      'data-model-label',
+    ],
+  });
 
-  const focus = () => {
-    syncCoexistenceState();
-    if (!yielded && !document.hidden) refresh(true);
-  };
-  const route = () => {
-    syncCoexistenceState();
-    if (!yielded && !document.hidden) refresh(true);
-  };
+  const refreshVisibleRing = () => refresh(true);
   const onVisibilityChange = () => {
-    if (document.hidden || stopped) return;
-    syncCoexistenceState();
-    if (!yielded) refresh(true);
+    if (!document.hidden) refreshVisibleRing();
   };
-  window.addEventListener('focus', focus);
-  window.addEventListener('popstate', route);
-  window.addEventListener('hashchange', route);
+  window.addEventListener('focus', refreshVisibleRing);
+  window.addEventListener('popstate', refreshVisibleRing);
+  window.addEventListener('hashchange', refreshVisibleRing);
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener(
     'pagehide',
     () => {
       stopped = true;
-      coexistenceObserver.disconnect();
+      if (coexistenceDebounce) {
+        clearTimeout(coexistenceDebounce);
+        coexistenceDebounce = undefined;
+      }
+      observer.disconnect();
       teardownActiveRing();
-      window.removeEventListener('focus', focus);
-      window.removeEventListener('popstate', route);
-      window.removeEventListener('hashchange', route);
+      window.removeEventListener('focus', refreshVisibleRing);
+      window.removeEventListener('popstate', refreshVisibleRing);
+      window.removeEventListener('hashchange', refreshVisibleRing);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       style.remove();
     },
     { once: true },
   );
 
-  if (isPowertoolsRingActive()) {
-    yielded = true;
-  } else {
-    startBodyMonitoring();
-    refresh();
-  }
+  refresh();
+  startPolling();
 });

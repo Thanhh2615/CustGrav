@@ -142,10 +142,13 @@ export function encodeProtoBuf(fields: { tag: number; value: Buffer }[]): Buffer
 
 export function findModelEntryFieldTag(fields: ProtoField[]): number | null {
   const tagCounts = new Map<number, number>();
-  for (const f of fields) {
-    if (f.wireType === 2) {
-      tagCounts.set(f.tag, (tagCounts.get(f.tag) || 0) + 1);
+  for (const field of fields) {
+    if (field.wireType !== 2 || !Array.isArray(field.value)) continue;
+    // Length-delimited metadata can outnumber model entries; count only entries with a model ID.
+    if (!field.value.some((child) => child.fieldNum === 1 && child.wireType === 2 && Buffer.isBuffer(child.value))) {
+      continue;
     }
+    tagCounts.set(field.tag, (tagCounts.get(field.tag) ?? 0) + 1);
   }
   let bestTag: number | null = null;
   let bestCount = 0;
@@ -154,11 +157,6 @@ export function findModelEntryFieldTag(fields: ProtoField[]): number | null {
       bestCount = count;
       bestTag = tag;
     }
-  }
-  if (bestTag !== null && bestCount >= 2) {
-    // Verify it has nested messages
-    const sample = fields.find((f) => f.tag === bestTag && Array.isArray(f.value));
-    if (sample) return bestTag;
   }
   return bestTag;
 }

@@ -43,6 +43,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.catalogThinkingConfig = exports.resolveModelProviderForCatalog = exports.encodeProtoBuf = exports.parseProto = exports.encodeVarint = exports.readVarint = exports.toProtoInt32 = void 0;
 exports.setLanguageServerPortResolver = setLanguageServerPortResolver;
+exports.hasPersonalGeminiApiKey = hasPersonalGeminiApiKey;
 exports.getUnreadableEncryptedModels = getUnreadableEncryptedModels;
 exports.loadCustomModels = loadCustomModels;
 exports.resolveFileData = resolveFileData;
@@ -210,6 +211,42 @@ function isReservedCustomSelector(dataDir, allConfiguredModels, ...selectors) {
         }
     }
     return false;
+}
+const SYNTHETIC_GEMINI_API_KEY = 'custgrav-zero-patch-local';
+function hasPersonalGeminiApiKey(req, requestUrl) {
+    const headerVal = req.headers['x-goog-api-key'];
+    const headerKeys = Array.isArray(headerVal) ? headerVal : typeof headerVal === 'string' ? [headerVal] : [];
+    for (const raw of headerKeys) {
+        const trimmed = raw.trim();
+        if (trimmed && trimmed !== SYNTHETIC_GEMINI_API_KEY)
+            return true;
+    }
+    for (const raw of requestUrl.searchParams.getAll('key')) {
+        const trimmed = raw.trim();
+        if (trimmed && trimmed !== SYNTHETIC_GEMINI_API_KEY)
+            return true;
+    }
+    return false;
+}
+function isExplicitCustomPlaceholder(selector) {
+    const stripped = selector.trim().replace(/^models\//, '');
+    return stripped.startsWith('custom-');
+}
+function sanitizeContentTypeHeader(value) {
+    const raw = Array.isArray(value) ? value[0] : value;
+    if (typeof raw !== 'string')
+        return 'application/json';
+    const trimmed = raw.trim();
+    return trimmed && !/[\x00-\x1f\x7f]/.test(trimmed) ? trimmed : 'application/json';
+}
+function sanitizeContentEncodingHeader(value) {
+    const raw = Array.isArray(value) ? value.join(', ') : value;
+    if (!raw || /[\x00-\x1f\x7f]/.test(raw))
+        return undefined;
+    const parts = raw.split(',').map((part) => part.trim());
+    if (parts.length === 0 || !parts.every((part) => /^[\w!#$%&'*+.^`|~-]+$/.test(part)))
+        return undefined;
+    return parts.join(', ');
 }
 function customCloudCodeCatalog(upstream = {}) {
     const models = loadCustomModels();
@@ -1115,10 +1152,11 @@ function handleRequest(req, res) {
         // 2. Intercept /v1beta/models or /v1/models list request
         if (req.method === 'GET' && /^\/(?:v1|v1beta)\/models\/?$/.test(requestPathname)) {
             electron_log_1.default.info('[Proxy] Intercepting models list request');
+            const personalGeminiKey = hasPersonalGeminiApiKey(req, requestUrl);
             const targetUrl = 'https://generativelanguage.googleapis.com';
-            const parsedUrl = new URL(req.url, targetUrl);
+            const parsedUrl = new URL(req.url || requestPathname, targetUrl);
             const mdlHeaders = (0, google_forwarder_1.forwardingHeaders)(req.headers);
-            mdlHeaders['host'] = 'generativelanguage.googleapis.com';
+            mdlHeaders.host = 'generativelanguage.googleapis.com';
             delete mdlHeaders['accept-encoding'];
             delete mdlHeaders['if-none-match'];
             delete mdlHeaders['if-modified-since'];
@@ -1135,6 +1173,10 @@ function handleRequest(req, res) {
                 responded = true;
                 if (detail !== undefined)
                     electron_log_1.default.error(logPrefix, detail);
+                if (personalGeminiKey) {
+                    writeJsonError(res, 502, 'Upstream Gemini models list request failed.');
+                    return;
+                }
                 const customModels = loadCustomModels();
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({
@@ -1164,9 +1206,19 @@ function handleRequest(req, res) {
                     if (responded || stoppingProxy || res.destroyed || res.writableEnded || res.headersSent)
                         return;
                     responded = true;
+                    const rawBuf = Buffer.concat(chunks);
+                    const upstreamStatus = googleRes.statusCode ?? 502;
+                    if (personalGeminiKey || upstreamStatus < 200 || upstreamStatus >= 300) {
+                        const contentEncoding = sanitizeContentEncodingHeader(googleRes.headers['content-encoding']);
+                        res.writeHead(upstreamStatus, {
+                            'Content-Type': sanitizeContentTypeHeader(googleRes.headers['content-type']),
+                            ...(contentEncoding ? { 'Content-Encoding': contentEncoding } : {}),
+                        });
+                        res.end(rawBuf);
+                        return;
+                    }
                     try {
-                        const rawBuf = Buffer.concat(chunks);
-                        const googleBody = (0, http_helpers_1.decodeMetadataBuffer)(rawBuf, googleRes.headers?.['content-encoding'], maxModelsBytes).toString('utf8');
+                        const googleBody = (0, http_helpers_1.decodeMetadataBuffer)(rawBuf, googleRes.headers['content-encoding'], maxModelsBytes).toString('utf8');
                         const parsedJson = JSON.parse(googleBody);
                         const googleJson = parsedJson && typeof parsedJson === 'object' && !Array.isArray(parsedJson)
                             ? parsedJson
@@ -1218,6 +1270,10 @@ function handleRequest(req, res) {
             }
             catch {
                 writeJsonError(res, 400, 'Invalid model URL encoding');
+                return;
+            }
+            if (hasPersonalGeminiApiKey(req, requestUrl) && !isExplicitCustomPlaceholder(decodedModelName)) {
+                proxyToGoogle(req, res, fullBody);
                 return;
             }
             const allConfiguredModels = loadCustomModels({ includeDisabled: true });
@@ -1353,6 +1409,10 @@ function handleRequest(req, res) {
             }
             catch {
                 writeJsonError(res, 400, 'Invalid model URL encoding');
+                return;
+            }
+            if (hasPersonalGeminiApiKey(req, requestUrl) && !isExplicitCustomPlaceholder(matchedModelName)) {
+                proxyToGoogle(req, res, fullBody);
                 return;
             }
             const allConfiguredModels = loadCustomModels({ includeDisabled: true });

@@ -41,7 +41,9 @@ exports.estimateCustomModelTokens = estimateCustomModelTokens;
 exports.sendJsonErrorResponse = sendJsonErrorResponse;
 exports.sanitizeUrlForLog = sanitizeUrlForLog;
 exports.scrubSensitiveLogText = scrubSensitiveLogText;
+exports.scrubConsoleValue = scrubConsoleValue;
 exports.installLogRedactionHook = installLogRedactionHook;
+const node_util_1 = require("node:util");
 const zlib = __importStar(require("zlib"));
 exports.MAX_DECOMPRESS_LAYERS = 4;
 class DecompressedResponseLimitError extends Error {
@@ -231,46 +233,168 @@ function scrubSensitiveLogText(text) {
     if (!text)
         return text;
     return text
-        .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi, '$1[REDACTED]')
-        .replace(/(\b(?:x-api-key|x-goog-api-key|x-custgrav-token|api[-_]?key|client[-_]?secret|refresh[-_]?token|access[-_]?token)\s*[:=]\s*["']?)[^\s"',;)}&\]]+/gi, '$1[REDACTED]')
+        .replace(/\b((?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{6,}/gi, '$1[REDACTED]')
+        .replace(/(https?:\/\/)([^:@\s/]+):([^@\s/]+)@/gi, '$1[REDACTED]:[REDACTED]@')
+        .replace(/(\b(?:x-api-key|x-goog-api-key|x-custgrav-token|api[-_]?key|client[-_]?secret|refresh[-_]?token|access[-_]?token)["']?\s*[:=]\s*["']?)[^\s"',;)}&\]]+/gi, '$1[REDACTED]')
         .replace(/([?&](?:key|api_key|apikey|x-goog-api-key|access_token|refresh_token|id_token|token|auth|authorization|secret|client_secret|code|password|passwd|sig|signature)=)[^&\s"'#)]+/gi, '$1[REDACTED]')
         .replace(/\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}/g, '[REDACTED]')
         .replace(/\bAIza[0-9A-Za-z_-]{16,}/g, '[REDACTED]')
         .replace(/\bya29\.[0-9A-Za-z._-]{16,}/g, '[REDACTED]')
         .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g, '[REDACTED]');
 }
+const SENSITIVE_LOG_KEY_RE = /^(?:authorization|proxy-authorization|x-api-key|x-goog-api-key|x-custgrav-token|apikey|api_key|gemini_api_key|token|access_token|accessToken|refresh_token|refreshToken|id_token|idToken|client_secret|clientSecret|cookie|set-cookie|password|secret)$/i;
+function readPropertySafe(target, key) {
+    try {
+        return { ok: true, value: Reflect.get(target, key) };
+    }
+    catch {
+        return { ok: false };
+    }
+}
+function ownKeysSafe(target) {
+    try {
+        return Object.keys(target);
+    }
+    catch {
+        return undefined;
+    }
+}
+function scrubErrorArgument(error, depth, seen) {
+    const nameProp = readPropertySafe(error, 'name');
+    const messageProp = readPropertySafe(error, 'message');
+    const stackProp = readPropertySafe(error, 'stack');
+    const scrubbedName = nameProp.ok
+        ? scrubSensitiveLogText(typeof nameProp.value === 'string' ? nameProp.value : 'Error')
+        : '[Unreadable]';
+    const scrubbedMessage = messageProp.ok
+        ? scrubSensitiveLogText(typeof messageProp.value === 'string' ? messageProp.value : '')
+        : '[Unreadable]';
+    const scrubbedStack = !stackProp.ok
+        ? '[Unreadable]'
+        : typeof stackProp.value === 'string'
+            ? scrubSensitiveLogText(stackProp.value)
+            : undefined;
+    const copy = new Error(scrubbedMessage);
+    copy.name = scrubbedName;
+    if (scrubbedStack !== undefined)
+        copy.stack = scrubbedStack;
+    if ('cause' in error) {
+        const causeProp = readPropertySafe(error, 'cause');
+        if (!causeProp.ok) {
+            Object.defineProperty(copy, 'cause', {
+                value: '[Unreadable]',
+                writable: true,
+                enumerable: false,
+                configurable: true,
+            });
+        }
+        else if (causeProp.value !== undefined) {
+            Object.defineProperty(copy, 'cause', {
+                value: scrubLogArgument(causeProp.value, depth + 1, seen),
+                writable: true,
+                enumerable: false,
+                configurable: true,
+            });
+        }
+    }
+    if ('errors' in error) {
+        const errorsProp = readPropertySafe(error, 'errors');
+        if (!errorsProp.ok) {
+            Object.defineProperty(copy, 'errors', {
+                value: '[Unreadable]',
+                writable: true,
+                enumerable: false,
+                configurable: true,
+            });
+        }
+        else if (Array.isArray(errorsProp.value)) {
+            Object.defineProperty(copy, 'errors', {
+                value: scrubLogArgument(errorsProp.value, depth + 1, seen),
+                writable: true,
+                enumerable: false,
+                configurable: true,
+            });
+        }
+    }
+    const ownKeys = ownKeysSafe(error);
+    if (ownKeys) {
+        for (const key of ownKeys) {
+            if (key === 'name' || key === 'message' || key === 'stack' || key === 'cause' || key === 'errors')
+                continue;
+            if (SENSITIVE_LOG_KEY_RE.test(key)) {
+                Object.defineProperty(copy, key, {
+                    value: '[REDACTED]',
+                    writable: true,
+                    enumerable: true,
+                    configurable: true,
+                });
+                continue;
+            }
+            const prop = readPropertySafe(error, key);
+            Object.defineProperty(copy, key, {
+                value: prop.ok ? scrubLogArgument(prop.value, depth + 1, seen) : '[Unreadable]',
+                writable: true,
+                enumerable: true,
+                configurable: true,
+            });
+        }
+    }
+    return copy;
+}
 function scrubLogArgument(value, depth = 0, seen = new WeakSet()) {
     if (typeof value === 'string')
         return scrubSensitiveLogText(value);
-    if (depth >= 4 || !value || typeof value !== 'object')
+    if (value === null ||
+        value === undefined ||
+        typeof value === 'number' ||
+        typeof value === 'boolean' ||
+        typeof value === 'bigint') {
         return value;
+    }
+    if (typeof value === 'symbol')
+        return scrubSensitiveLogText(String(value));
+    if (typeof value === 'function')
+        return '[Function]';
+    if (typeof value !== 'object')
+        return '[REDACTED]';
+    if (depth >= 4)
+        return '[Truncated]';
     if (seen.has(value))
         return '[Circular]';
     seen.add(value);
-    if (value instanceof Error) {
-        const scrubbedMessage = scrubSensitiveLogText(value.message || '');
-        const scrubbedStack = typeof value.stack === 'string' ? scrubSensitiveLogText(value.stack) : undefined;
-        if (scrubbedMessage === value.message && scrubbedStack === value.stack)
-            return value;
-        const copy = new Error(scrubbedMessage);
-        copy.name = value.name;
-        if (scrubbedStack !== undefined)
-            copy.stack = scrubbedStack;
-        return copy;
+    if (Buffer.isBuffer(value))
+        return '[Buffer]';
+    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
+        return '[Binary]';
+    if (node_util_1.types.isNativeError(value)) {
+        return scrubErrorArgument(value, depth, seen);
     }
     if (Array.isArray(value)) {
-        return value.map((item) => scrubLogArgument(item, depth + 1, seen));
+        const out = [];
+        for (let i = 0; i < value.length; i += 1) {
+            const item = readPropertySafe(value, i);
+            out.push(item.ok ? scrubLogArgument(item.value, depth + 1, seen) : '[Unreadable]');
+        }
+        return out;
     }
+    const keys = ownKeysSafe(value);
+    if (!keys)
+        return '[Unreadable]';
     const output = {};
-    for (const [key, entry] of Object.entries(value)) {
-        if (/^(?:authorization|x-api-key|x-goog-api-key|x-custgrav-token|apikey|api_key|token|access_token|refresh_token|client_secret|password|secret)$/i.test(key)) {
+    for (const key of keys) {
+        if (SENSITIVE_LOG_KEY_RE.test(key)) {
             output[key] = '[REDACTED]';
         }
         else {
-            output[key] = scrubLogArgument(entry, depth + 1, seen);
+            const prop = readPropertySafe(value, key);
+            output[key] = prop.ok ? scrubLogArgument(prop.value, depth + 1, seen) : '[Unreadable]';
         }
     }
     return output;
+}
+/** Scrub secrets from arbitrary values passed to console.* or non-electron-log error paths. */
+function scrubConsoleValue(value) {
+    return scrubLogArgument(value);
 }
 const REDACTED_LOGGERS = new WeakSet();
 /** Attach a single idempotent redaction hook to an electron-log instance. */

@@ -155,10 +155,7 @@ export function requestJson(
   return new Promise((resolve, reject) => {
     let completed = false;
     let timer: ReturnType<typeof setTimeout>;
-    const finish = (
-      error?: Error,
-      value?: { status: number; data: unknown; headers?: http.IncomingHttpHeaders },
-    ) => {
+    const finish = (error?: Error, value?: { status: number; data: unknown; headers?: http.IncomingHttpHeaders }) => {
       if (completed) return;
       completed = true;
       clearTimeout(timer);
@@ -504,7 +501,7 @@ function readBuildInfo(): BuildInfoMetadata {
       /* try next fallback */
     }
   }
-  cachedBuildInfo = { version: '2.1.1', commit: '', branch: UPSTREAM_BRANCH };
+  cachedBuildInfo = { version: '2.1.2', commit: '', branch: UPSTREAM_BRANCH };
   return cachedBuildInfo;
 }
 
@@ -587,9 +584,7 @@ function execFileAsync(
         windowsHide: true,
         encoding: 'utf8',
         maxBuffer: 4 * 1024 * 1024,
-        ...(process.platform === 'win32'
-          ? { env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' } }
-          : {}),
+        ...(process.platform === 'win32' ? { env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' } } : {}),
       },
       (error, stdout, stderr) => {
         if (error) {
@@ -1396,10 +1391,7 @@ export function createModelManager(
     };
     await Promise.all(Array.from({ length: Math.min(4, entries.length) }, () => worker()));
   }
-  async function gatewayModels(
-    input?: GatewayConnection,
-    options?: { ifNoneMatch?: string; timeoutMs?: number },
-  ) {
+  async function gatewayModels(input?: GatewayConnection, options?: { ifNoneMatch?: string; timeoutMs?: number }) {
     const connection = resolveGateway(input);
     const headers: Record<string, string> = { Authorization: `Bearer ${connection.token}` };
     if (options?.ifNoneMatch) headers['If-None-Match'] = options.ifNoneMatch;
@@ -2006,7 +1998,9 @@ export function createModelManager(
           };
         } catch (error) {
           const rawMessage = error instanceof Error ? error.message : String(error || 'Gateway sync failed');
-          const sanitizedError = (tokenForRedact ? rawMessage.split(tokenForRedact).join('[REDACTED]') : rawMessage).trim();
+          const sanitizedError = (
+            tokenForRedact ? rawMessage.split(tokenForRedact).join('[REDACTED]') : rawMessage
+          ).trim();
           return {
             success: true,
             status: 'offline',

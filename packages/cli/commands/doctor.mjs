@@ -44,24 +44,79 @@ export function languageServerEndpointCheck(mode) {
   }
   return null;
 }
-function defaultLanguageServerLogPath() {
+function defaultUserConfigDir() {
   if (process.platform === 'win32') {
-    return path.join(
-      process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
-      'Antigravity',
-      'logs',
-      'language_server.log',
-    );
+    return process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
   }
   if (process.platform === 'darwin') {
-    return path.join(os.homedir(), 'Library', 'Application Support', 'Antigravity', 'logs', 'language_server.log');
+    return path.join(os.homedir(), 'Library', 'Application Support');
   }
-  return path.join(
-    process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'),
-    'Antigravity',
-    'logs',
-    'language_server.log',
-  );
+  return process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+}
+
+function defaultLanguageServerLogPath() {
+  return path.join(defaultUserConfigDir(), 'Antigravity', 'logs', 'language_server.log');
+}
+
+function detectGeminiByokKey(userConfigDir) {
+  if (!userConfigDir || typeof userConfigDir !== 'string') return false;
+  const candidates = [
+    path.join(userConfigDir, 'antigravity', 'byok-secrets.json'),
+    path.join(userConfigDir, 'Antigravity', 'byok-secrets.json'),
+  ];
+  const seen = new Set();
+  for (const filePath of candidates) {
+    const key = process.platform === 'win32' ? path.resolve(filePath).toLowerCase() : path.resolve(filePath);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!fs.existsSync(filePath)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      if (typeof parsed?.gemini_api_key === 'string' && parsed.gemini_api_key.trim().length > 0) {
+        return true;
+      }
+    } catch {
+      // Ignore unreadable or malformed BYOK secrets file without exposing contents
+    }
+  }
+  return false;
+}
+
+function parseJsonConfig(raw) {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const stripped = raw.replace(/("(?:\\.|[^"\\])*")|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, (_m, quoted) => quoted || '');
+    return JSON.parse(stripped);
+  }
+}
+
+function hasCustomModelsMcpServer(configPaths) {
+  const seen = new Set();
+  for (const configPath of configPaths) {
+    if (!configPath || typeof configPath !== 'string') continue;
+    const key = process.platform === 'win32' ? path.resolve(configPath).toLowerCase() : path.resolve(configPath);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!fs.existsSync(configPath)) continue;
+    try {
+      const parsed = parseJsonConfig(fs.readFileSync(configPath, 'utf8'));
+      const entry =
+        parsed &&
+        typeof parsed === 'object' &&
+        parsed.mcpServers &&
+        typeof parsed.mcpServers === 'object' &&
+        Object.prototype.hasOwnProperty.call(parsed.mcpServers, 'custom-models')
+          ? parsed.mcpServers['custom-models']
+          : null;
+      if (entry && typeof entry === 'object') {
+        return true;
+      }
+    } catch {
+      // Ignore unreadable or malformed mcp_config.json
+    }
+  }
+  return false;
 }
 
 function detectAicodeMendelFromLog(logPath) {
@@ -205,6 +260,32 @@ export async function diagnose(options = {}) {
       'orchestrator roles seed drift',
       'warning',
       'Default native orchestrator/executor seed models did not match the observed upstream catalog (seedDrift). Update nativeSeeds in the Orchestrator roles config or via `custgrav models roles set`.',
+    );
+  }
+  const userConfigDir = options.userConfigDir !== undefined ? options.userConfigDir : defaultUserConfigDir();
+  if (detectGeminiByokKey(userConfigDir)) {
+    add(
+      'gemini-byok',
+      'warning',
+      "Desktop Personal Gemini API Key (BYOK) is configured in byok-secrets.json. Native Gemini traffic bypasses CustGrav's Cloud Code proxy and routes directly to generativelanguage.googleapis.com; custom models remain available via explicit models/custom-* selectors.",
+    );
+  }
+  const mcpConfigPaths =
+    options.mcpConfig !== undefined
+      ? options.mcpConfig
+        ? [options.mcpConfig]
+        : []
+      : options.models
+        ? [path.join(path.dirname(modelsFile), 'mcp_config.json')]
+        : [
+            path.join(path.dirname(modelsFile), 'mcp_config.json'),
+            path.join(os.homedir(), '.gemini', 'config', 'mcp_config.json'),
+          ];
+  if (hasCustomModelsMcpServer(mcpConfigPaths)) {
+    add(
+      'mcp-allowlist',
+      'info',
+      'MCP server "custom-models" is configured in mcp_config.json. If your organization enforces an enterprise MCP Store allowlist, verify that local stdio servers or "custom-models" are permitted.',
     );
   }
   if (options.resources) {

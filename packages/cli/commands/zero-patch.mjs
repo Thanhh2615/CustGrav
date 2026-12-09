@@ -41,6 +41,7 @@ export const ZERO_PATCH_HELP_TEXT = [
   '  --no-model-url      Disable gemini-api:// model URLs',
   '  --keep-proxy        Keep proxy running during uninstall',
   '  --show-token        Include raw management bearer token URL in output',
+  '  --synthetic-gemini-key Inject synthetic GEMINI_API_KEY fallback during launch',
   '  -h, --help          Show this help message',
 ].join('\n');
 
@@ -510,6 +511,7 @@ export function parseZeroPatchArgs(args) {
     advertiseModelUrl: true,
     keepProxy: false,
     showToken: false,
+    syntheticGeminiApiKey: false,
   };
   const valueFlags = {
     '--port': 'port',
@@ -525,6 +527,7 @@ export function parseZeroPatchArgs(args) {
     else if (arg === '--model-url') options.advertiseModelUrl = true;
     else if (arg === '--keep-proxy') options.keepProxy = true;
     else if (arg === '--show-token') options.showToken = true;
+    else if (arg === '--synthetic-gemini-key') options.syntheticGeminiApiKey = true;
     else if (valueFlags[arg]) {
       if (!args[i + 1] || args[i + 1].startsWith('--')) {
         fail('INVALID_ARGS', `Missing value for ${arg}`);
@@ -734,6 +737,7 @@ export async function zeroPatchCommand(rawOptions = {}, hooks = {}) {
     dryRun: false,
     advertiseModelUrl: true,
     keepProxy: false,
+    syntheticGeminiApiKey: false,
     ...rawOptions,
   };
   if (!options.command || !ZERO_PATCH_COMMANDS.includes(options.command)) {
@@ -869,24 +873,44 @@ export async function zeroPatchCommand(rawOptions = {}, hooks = {}) {
   if (!resolvedExecutable) {
     fail('EXECUTABLE_INVALID', `Executable is not a regular file: ${executable}`);
   }
+  const inheritedEnv = {};
+  let geminiApiKey;
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toLowerCase() === 'gemini_api_key') {
+      if (
+        typeof value === 'string' &&
+        value.trim().length > 0 &&
+        (key === 'GEMINI_API_KEY' || typeof geminiApiKey !== 'string' || geminiApiKey.trim().length === 0)
+      ) {
+        geminiApiKey = value;
+      }
+      continue;
+    }
+    inheritedEnv[key] = value;
+  }
+  const hasRealGeminiApiKey = typeof geminiApiKey === 'string' && geminiApiKey.trim().length > 0;
+  const useSyntheticGeminiKey = !hasRealGeminiApiKey && options.syntheticGeminiApiKey === true;
   const launchEnv = {
-    ...env,
+    ...inheritedEnv,
     CLOUD_CODE_URL: endpoint,
     GOOGLE_GEMINI_BASE_URL: endpoint,
     AICODE_ENDPOINT_URL: endpoint,
-    GEMINI_API_KEY:
-      typeof env.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim()
-        ? env.GEMINI_API_KEY
-        : 'custgrav-zero-patch-local',
   };
+  if (hasRealGeminiApiKey) launchEnv.GEMINI_API_KEY = geminiApiKey;
+  else if (useSyntheticGeminiKey) launchEnv.GEMINI_API_KEY = 'custgrav-zero-patch-local';
+  const envKeys = ['CLOUD_CODE_URL', 'GOOGLE_GEMINI_BASE_URL', 'AICODE_ENDPOINT_URL'];
+  if (hasRealGeminiApiKey || useSyntheticGeminiKey) {
+    envKeys.push('GEMINI_API_KEY');
+  }
   if (options.dryRun) {
     return {
       action: 'launch',
       dryRun: true,
       executable: resolvedExecutable,
       endpoint,
-      envKeys: ['CLOUD_CODE_URL', 'GOOGLE_GEMINI_BASE_URL', 'AICODE_ENDPOINT_URL', 'GEMINI_API_KEY'],
-      preservedGeminiApiKey: Boolean(typeof env.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim()),
+      envKeys,
+      preservedGeminiApiKey: hasRealGeminiApiKey,
+      syntheticGeminiApiKey: useSyntheticGeminiKey,
     };
   }
   const proxy = await serviceCmd({

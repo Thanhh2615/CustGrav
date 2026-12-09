@@ -1403,3 +1403,189 @@ describe('Google Gemini continuationToken and string thinkingLevel forwarding (R
     expect(events[1].candidates[0].continuationToken).toBe('wire-cont-2');
   });
 });
+
+describe('Personal Gemini API keys and /v1|v1beta/models proxy hygiene', () => {
+  it.each([
+    { route: '/v1beta/models', status: 401, encoding: undefined },
+    { route: '/v1/models?key=fixture-query-key', status: 403, encoding: 'gzip' },
+  ])('preserves upstream HTTP $status and wire bytes on GET $route', async ({ route, status, encoding }) => {
+    const contentType = 'application/json; charset=utf-8';
+    const payload = Buffer.from(JSON.stringify({ error: { code: status, message: 'Key rejected' } }));
+    const wireBody = encoding ? zlib.gzipSync(payload) : payload;
+    const upstream = await serve((_req, res) => {
+      res.writeHead(status, {
+        'Content-Type': contentType,
+        ...(encoding ? { 'Content-Encoding': encoding } : {}),
+      });
+      res.end(wireBody);
+    });
+    const proxy = await fixture(upstream);
+    const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      const request = http.get(`${proxy.url}${route}`, { headers: { 'x-goog-api-key': 'fixture-header-key' } }, resolve);
+      request.setTimeout(3000, () => request.destroy(new Error('Models fixture timed out')));
+      request.on('error', reject);
+    });
+    const chunks: Buffer[] = [];
+    for await (const chunk of response) chunks.push(Buffer.from(chunk));
+    expect(response.statusCode).toBe(status);
+    expect(response.headers['content-type']).toBe(contentType);
+    expect(response.headers['content-encoding']).toBe(encoding);
+    expect(Buffer.concat(chunks)).toEqual(wireBody);
+  });
+
+  it('bypasses custom-model hijacking and 404 reservation on /v1beta/models/<native> when x-goog-api-key or ?key= is present', async () => {
+    const customHits: string[] = [];
+    const customUpstream = await serve((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        customHits.push(`${req.url || ''}:${Buffer.concat(chunks).toString('utf8')}`);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'from-custom' }, finish_reason: 'stop' }] }));
+      });
+    });
+
+    const googleHits: string[] = [];
+    const googleUpstream = await serve((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        googleHits.push(`${req.method} ${req.url || ''}`);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (req.method === 'GET' && /^\/v1beta\/models(?:\?|$)/.test(req.url || '')) {
+          res.end(JSON.stringify({ models: [{ name: 'models/gemini-2.5-pro', displayName: 'Native Gemini 2.5 Pro' }] }));
+          return;
+        }
+        if (req.method === 'GET') {
+          res.end(JSON.stringify({ name: 'models/gemini-2.5-pro', displayName: 'Native Gemini Metadata' }));
+          return;
+        }
+        if ((req.url || '').includes(':countTokens')) {
+          res.end(JSON.stringify({ totalTokens: 99 }));
+          return;
+        }
+        res.end(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: 'from-google' }] } }] }));
+      });
+    });
+
+    const proxy = await fixture(googleUpstream, false, undefined, undefined, [
+      {
+        name: 'models/gemini-2.5-pro',
+        displayName: 'Colliding Enabled Custom',
+        description: '',
+        provider: 'openai',
+        apiKey: 'local-key',
+        encrypted: true,
+        apiUrl: customUpstream,
+        externalModelName: 'colliding-pro',
+        enabled: true,
+        maxRetries: 0,
+      },
+      {
+        name: 'models/gemini-2.5-flash',
+        displayName: 'Colliding Disabled Custom',
+        description: '',
+        provider: 'openai',
+        apiKey: 'local-key',
+        encrypted: true,
+        apiUrl: customUpstream,
+        externalModelName: 'colliding-flash',
+        enabled: false,
+        maxRetries: 0,
+      },
+      {
+        name: 'models/custom-abc123',
+        displayName: 'Explicit Custom Placeholder',
+        description: '',
+        provider: 'openai',
+        apiKey: 'local-key',
+        encrypted: true,
+        apiUrl: customUpstream,
+        externalModelName: 'explicit-custom',
+        enabled: true,
+        maxRetries: 0,
+      },
+    ]);
+
+    // 1. POST /v1beta/models/gemini-2.5-pro:generateContent with real x-goog-api-key -> forwards to Google
+    const genEnabled = await fetch(`${proxy.url}/v1beta/models/gemini-2.5-pro:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': 'AIzaSyRealKey123' },
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }),
+    });
+    expect(genEnabled.status).toBe(200);
+    expect(await genEnabled.text()).toContain('from-google');
+    expect(customHits).toHaveLength(0);
+
+    // 1b. Query param ?key= also bypasses custom-model hijacking
+    const genQueryKey = await fetch(`${proxy.url}/v1beta/models/gemini-2.5-pro:streamGenerateContent?key=AIzaSyRealKey123`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }),
+    });
+    expect(genQueryKey.status).toBe(200);
+    expect(await genQueryKey.text()).toContain('from-google');
+    expect(customHits).toHaveLength(0);
+
+    // 2. POST /v1beta/models/gemini-2.5-flash:generateContent (disabled) with x-goog-api-key -> forwards to Google, NOT 404
+    const genDisabled = await fetch(`${proxy.url}/v1beta/models/gemini-2.5-flash:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': 'AIzaSyRealKey123' },
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }),
+    });
+    expect(genDisabled.status).toBe(200);
+    expect(await genDisabled.text()).toContain('from-google');
+
+    // 2b. countTokens and single-model GET with x-goog-api-key -> forwards to Google, NOT 404 / custom metadata
+    const countDisabled = await fetch(`${proxy.url}/v1beta/models/gemini-2.5-flash:countTokens`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': 'AIzaSyRealKey123' },
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }),
+    });
+    expect(countDisabled.status).toBe(200);
+    expect(await countDisabled.json()).toEqual({ totalTokens: 99 });
+
+    const singleGet = await fetch(`${proxy.url}/v1beta/models/gemini-2.5-pro`, {
+      headers: { 'x-goog-api-key': 'AIzaSyRealKey123' },
+    });
+    expect(singleGet.status).toBe(200);
+    expect(await singleGet.json()).toEqual({ name: 'models/gemini-2.5-pro', displayName: 'Native Gemini Metadata' });
+
+    // 3. GET /v1beta/models with x-goog-api-key on upstream 200 -> does NOT prepend custom models
+    const listRes = await fetch(`${proxy.url}/v1beta/models`, {
+      headers: { 'x-goog-api-key': 'AIzaSyRealKey123' },
+    });
+    expect(listRes.status).toBe(200);
+    expect(await listRes.json()).toEqual({
+      models: [{ name: 'models/gemini-2.5-pro', displayName: 'Native Gemini 2.5 Pro' }],
+    });
+
+    // 4. POST /v1beta/models/custom-abc123:generateContent even with x-goog-api-key -> still routes to custom model
+    const explicitCustom = await fetch(`${proxy.url}/v1beta/models/custom-abc123:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': 'AIzaSyRealKey123' },
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }),
+    });
+    expect(explicitCustom.status).toBe(200);
+    expect(await explicitCustom.text()).toContain('from-custom');
+    expect(customHits).toHaveLength(1);
+
+    // 5. Legacy custgrav-zero-patch-local sentinel still routes to custom model and injects custom models into list
+    const sentinelGen = await fetch(`${proxy.url}/v1beta/models/gemini-2.5-pro:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': 'custgrav-zero-patch-local' },
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }),
+    });
+    expect(sentinelGen.status).toBe(200);
+    expect(await sentinelGen.text()).toContain('from-custom');
+    expect(customHits).toHaveLength(2);
+
+    const sentinelList = await fetch(`${proxy.url}/v1beta/models`, {
+      headers: { 'x-goog-api-key': 'custgrav-zero-patch-local' },
+    });
+    expect(sentinelList.status).toBe(200);
+    expect(await sentinelList.json()).toMatchObject({
+      models: expect.arrayContaining([expect.objectContaining({ displayName: 'Explicit Custom Placeholder' })]),
+    });
+    expect(googleHits.length).toBeGreaterThanOrEqual(7);
+  });
+});

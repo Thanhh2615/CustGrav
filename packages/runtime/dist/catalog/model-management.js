@@ -364,7 +364,7 @@ function readBuildInfo() {
             /* try next fallback */
         }
     }
-    cachedBuildInfo = { version: '2.1.1', commit: '', branch: UPSTREAM_BRANCH };
+    cachedBuildInfo = { version: '2.1.2', commit: '', branch: UPSTREAM_BRANCH };
     return cachedBuildInfo;
 }
 function isCustGravRemoteUrl(rawUrl) {
@@ -440,9 +440,7 @@ function execFileAsync(file, args, options) {
             windowsHide: true,
             encoding: 'utf8',
             maxBuffer: 4 * 1024 * 1024,
-            ...(process.platform === 'win32'
-                ? { env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' } }
-                : {}),
+            ...(process.platform === 'win32' ? { env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' } } : {}),
         }, (error, stdout, stderr) => {
             if (error) {
                 const rawDetail = (stderr || stdout || error.message || '')

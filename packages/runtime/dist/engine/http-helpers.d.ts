@@ -15,6 +15,8 @@ export declare function sendJsonErrorResponse(res: http.ServerResponse, status: 
 export declare function sanitizeUrlForLog(rawUrl: string | undefined): string;
 /** Scrub bearer tokens, API keys, and query secrets from emitted log strings. */
 export declare function scrubSensitiveLogText(text: string): string;
+/** Scrub secrets from arbitrary values passed to console.* or non-electron-log error paths. */
+export declare function scrubConsoleValue(value: unknown): unknown;
 /** Attach a single idempotent redaction hook to an electron-log instance. */
 export declare function installLogRedactionHook(logger: unknown): boolean;
 //# sourceMappingURL=http-helpers.d.ts.map

@@ -193,9 +193,7 @@ async function startStandaloneService(options) {
                 options.dataDirectory,
                 ...(options.advertiseModelUrl ? ['--model-url'] : []),
             ];
-            const childEnv = process.platform === 'win32'
-                ? { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' }
-                : { ...process.env };
+            const childEnv = process.platform === 'win32' ? { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' } : { ...process.env };
             await new Promise((resolve, reject) => {
                 const child = (0, node_child_process_1.spawn)(process.execPath, restartArgs, {
                     cwd: repoRoot,

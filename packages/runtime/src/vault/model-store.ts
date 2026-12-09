@@ -21,6 +21,7 @@ import {
   unlinkWithRetrySync,
 } from './file-lock';
 import { writeCustomModelCatalog, type CatalogSourceModel } from '../catalog/catalog-manifest';
+import { scrubSensitiveLogText } from '../engine/http-helpers';
 
 export { writeCustomModelCatalog };
 
@@ -993,7 +994,11 @@ export function loadOrchestratorRolesConfigState(
   }
 
   const warnFn = options?.onWarn ?? ((message: string) => console.warn(message));
-  warnFn(`[Vault] Invalid orchestrator_roles_config.json; falling back to defaults (${warnReason || 'invalid'})`);
+  warnFn(
+    scrubSensitiveLogText(
+      `[Vault] Invalid orchestrator_roles_config.json; falling back to defaults (${warnReason || 'invalid'})`,
+    ),
+  );
   const fallback = getDefaultOrchestratorRolesConfig();
   if (afterFp && sameRolesConfigFingerprint(beforeFp, afterFp)) {
     rolesConfigCache.set(filename, { fingerprint: afterFp, config: fallback, source: 'corrupt-fallback' });

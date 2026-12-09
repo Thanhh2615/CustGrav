@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.1.2] — 2026-12-09
+
+### Fixed
+- **Antigravity Desktop v2.39.0 `BaseWindow` / `WebContentsView` IPC Tracking:** Extended `desktop-hook.ts` to track pure `BaseWindow` Hub child `WebContentsView`s (with `WINDOW_ORIGIN` parity, safe destroyed-object property guards, initial-load `did-fail-load`/`preload-error` diagnostics, and `browser-window-focus` rescan for offscreen-attached views) while rejecting `<webview>` guests and auxiliary local-preview/remote `BrowserWindow`s.
+- **Conversation Forking Git Worktrees:** Updated `file-resolver.ts` to admit validated depth-1 and depth-2 linked git worktrees under `~/.gemini/antigravity/worktrees/` without requiring VS Code `storage.json` while enforcing `gitdir` backlink, `commondir`/worktree-nesting, `HEAD`, `O_NOFOLLOW`, `deniedDirs`, `.git`, and symlink guards.
+- **Personal Gemini API Keys & `zero-patch` Hygiene:** Passed native `/v1|v1beta/models*` requests carrying a real `x-goog-api-key`/`?key=` directly to Google (preserving `models/custom-*` and `custgrav-zero-patch-local` routing), gated synthetic `GEMINI_API_KEY` injection in `custgrav zero-patch launch` behind opt-in `--synthetic-gemini-key` (handling Windows case-insensitive env keys cleanly), and added BYOK / enterprise MCP Store allowlist notices in `doctor` and Settings overlay.
+- **Native Context Ring Coexistence & Protobuf v2.39 Hardening:** Yielded `context-usage-preload.ts` cleanly to visible native `[data-testid="context-usage-indicator"]` (with `data-quotable-pane-cascade-id` split-pane support and ignored-mutation / debounced coexistence filtering), and hardened `findModelEntryFieldTag()` in `protobuf-codec.ts` to require nested model entries with field `#1` string/bytes so v2.39 repeated string fields never win tag selection.
+
+### Security
+- **Fail-Closed IPC Empty Allowlist (`ipc-bridge.ts`):** Enforced `allowedWebContentsIds` membership even when an empty `Set` is passed (while keeping omitted-set behavior unchanged).
+- **Upstream Error Status Preservation (`CWE-636/755`):** Preserved upstream non-2xx HTTP status codes, raw bytes, and sanitized `Content-Type`/`Content-Encoding` headers on `GET /v1|v1beta/models` instead of masking errors as HTTP 200.
+- **Comprehensive Log Secret Redaction (`CWE-532`):** Exported `scrubConsoleValue()` in `http-helpers.ts` (cross-realm `Error` copies, JSON-quoted keys, URL credentials, `Basic` auth, `Buffer`/`TypedArray` masking, expanded secret key patterns, throwing-getter safety), scrubbed `desktop-hook.ts` `console.error` / `dialog.showErrorBox` fail-closed, and scrubbed `model-store.ts` warnings before invoking `options.onWarn` or `console.warn`.
+- **Hub Console HTML Escaping (`CWE-79`):** Escaped all interpolated row cells and guarded `Number.isFinite` cost formatting across `activity.js` (`renderHistoryTable`), `core.js` (`buildReqRows`), and `operations.js` (`toggleSessDetail`, `sessCompare`).
+
 ## [2.1.1] — 2026-12-08
 
 ### Changed

@@ -270,6 +270,52 @@ describe('read-only diagnostics', () => {
     );
     expect(JSON.stringify(report)).not.toContain('private-test-key');
   });
+
+  it('warns on Desktop BYOK gemini_api_key without leaking secret bytes and emits mcp-allowlist info', async () => {
+    const f = await fixture(JSON.stringify({ models: [] }));
+    const emptyConfigDir = path.join(f.directory, 'empty-config');
+    fs.mkdirSync(emptyConfigDir, { recursive: true });
+
+    const baseline = await diagnose({ ...f, userConfigDir: emptyConfigDir });
+    expect(baseline.healthy).toBe(true);
+    expect(baseline.checks.find((check: { name: string }) => check.name === 'gemini-byok')).toBeUndefined();
+    expect(baseline.checks.find((check: { name: string }) => check.name === 'mcp-allowlist')).toBeUndefined();
+
+    const userConfigDir = path.join(f.directory, 'user-config');
+    const agyDir = path.join(userConfigDir, 'antigravity');
+    fs.mkdirSync(agyDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(agyDir, 'byok-secrets.json'),
+      JSON.stringify({ gemini_api_key: 'AIzaSyDummy' }),
+    );
+    fs.writeFileSync(
+      path.join(path.dirname(f.models), 'mcp_config.json'),
+      JSON.stringify({ mcpServers: { 'custom-models': { command: 'node', args: ['server.js'] } } }),
+    );
+
+    const report = await diagnose({ ...f, userConfigDir });
+    expect(report.healthy).toBe(true);
+    const byokCheck = report.checks.find((check: { name: string }) => check.name === 'gemini-byok');
+    expect(byokCheck).toBeDefined();
+    expect(byokCheck.status).toBe('warning');
+    expect(byokCheck.message).toMatch(/generativelanguage\.googleapis\.com/i);
+    expect(byokCheck.message).not.toContain('AIzaSyDummy');
+    expect(JSON.stringify(report)).not.toContain('AIzaSyDummy');
+
+    const mcpCheck = report.checks.find((check: { name: string }) => check.name === 'mcp-allowlist');
+    expect(mcpCheck).toBeDefined();
+    expect(mcpCheck.status).toBe('info');
+    expect(mcpCheck.message).toContain('custom-models');
+    expect(mcpCheck.message).toMatch(/allowlist/i);
+
+    // Whitespace-only BYOK key does not trigger warning
+    fs.writeFileSync(
+      path.join(agyDir, 'byok-secrets.json'),
+      JSON.stringify({ gemini_api_key: '   ' }),
+    );
+    const blankReport = await diagnose({ ...f, userConfigDir });
+    expect(blankReport.checks.find((check: { name: string }) => check.name === 'gemini-byok')).toBeUndefined();
+  });
 });
 
 describe('doctor CLI json output', () => {

@@ -166,23 +166,25 @@ function buildReqRows(list, page) {
   let html = '', idx = start;
   for (const r of pageItems) {
     idx++;
-    const pt = r.prompt_tokens||0, ot = r.output_tokens||0, tc = pt+ot;
-    const costVal = r.cost||0;
-    const costStr = costVal ? '$' + (costVal < 0.0001 ? '0' : costVal.toFixed(6)) : '—';
+    const pt = r.prompt_tokens || 0, ot = r.output_tokens || 0, tc = pt + ot;
+    const costNum = Number(r.cost);
+    const hasCost = Number.isFinite(costNum) && costNum !== 0;
+    const costStr = hasCost ? '$' + (costNum < 0.0001 ? '0' : costNum.toFixed(6)) : '—';
     const ts = esc(new Date(r.timestamp).toLocaleTimeString());
     const safeType = esc(r.type);
     const safeDir = esc(r.direction);
     const typeTag = `<span class="tag tag-${safeType}"><span>${safeType}</span></span>`;
     const dirTag = `<span class="tag tag-${safeDir}" style="margin-left:4px;font-size:10px">${r.direction==='incoming'?'IN':'OUT'}</span>`;
     const toolStr = r.toolCalls ? (typeof r.toolCalls==='string'?r.toolCalls:JSON.stringify(r.toolCalls)).length+' chars' : '';
+    const durStr = r.duration_ms ? r.duration_ms + 'ms' : '—';
     const rid = esc(r.id);
     const open = openDetails.has(r.id) ? '' : ' style="display:none"';
     html += `<tr>
       <td style="font-size:11px;color:var(--text3);white-space:nowrap">${ts}</td>
       <td>${typeTag}${dirTag}</td>
       <td style="font-size:12px;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.resolved_model||r.model)}">${esc(r.model||'—')}</td>
-      <td style="font-size:12px;color:var(--text2)">${tc||'—'}</td>
-      <td><span class="td-wrap">${r.content ? esc(r.content.slice(0,90)) : (toolStr||'—')}</span></td>
+      <td style="font-size:12px;color:var(--text2)">${esc(tc||'—')}</td>
+      <td><span class="td-wrap">${r.content ? esc(r.content.slice(0,90)) : esc(toolStr||'—')}</span></td>
       <td><button class="btn btn-icon btn-ghost" type="button" data-action="toggle-detail" data-req-id="${rid}" data-tooltip="Details">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 16 12 12 12 8"/></svg>
       </button></td></tr>
@@ -190,7 +192,7 @@ function buildReqRows(list, page) {
         <h4>Full Content</h4><pre>${esc(r.content||'—')}</pre>
         ${r.toolCalls ? '<h4 style="margin-top:14px">Tool Calls</h4><pre>'+esc(typeof r.toolCalls==='string'?r.toolCalls:JSON.stringify(r.toolCalls,null,2))+'</pre>' : ''}
         ${r.error ? '<h4 style="margin-top:14px;color:var(--red)">Error</h4><pre style="color:var(--red)">'+esc(r.error)+'</pre>' : ''}
-        <p style="font-size:11px;color:var(--text3);margin-top:8px">Tokens: ${tc.toLocaleString()} (${pt} prompt + ${ot} output) · Cost: ${costStr} · Duration: ${r.duration_ms?r.duration_ms+'ms':'—'}</p>
+        <p style="font-size:11px;color:var(--text3);margin-top:8px">Tokens: ${esc(tc.toLocaleString())} (${esc(pt)} prompt + ${esc(ot)} output) · Cost: ${esc(costStr)} · Duration: ${esc(durStr)}</p>
         <p style="font-size:11px;color:var(--text3);margin-top:4px">ID: ${esc(r.id)} · Provider: ${esc(r.provider||'—')} · Model: ${esc(r.model||'—')} · Resolved: ${esc(r.resolved_model||r.model)}</p>
       </div></td></tr>`;
   }

@@ -145,6 +145,50 @@ describe('protobufCodec', () => {
       expect((parsedCustom[1].value as Buffer).toString('utf8')).toBe('Custom X');
       expect(parsedCustom[2].value).toBe(0);
     });
+
+    it('ignores repeated string fields that outnumber model entries (v2.39 experiment_ids / deprecated_model_ids)', () => {
+      const makeEntry = (name: string, display: string) =>
+        encodeProtoBuf([
+          { tag: (1 << 3) | 2, value: Buffer.from(name, 'utf8') },
+          { tag: (2 << 3) | 2, value: Buffer.from(display, 'utf8') },
+        ]);
+      const makeNonModelSubmessage = (flag: number) =>
+        encodeProtoBuf([
+          { tag: (1 << 3) | 0, value: encodeVarint(flag) },
+          { tag: (2 << 3) | 0, value: encodeVarint(1) },
+        ]);
+      const modelTag = (1 << 3) | 2;
+      const nonModelTag = (7 << 3) | 2;
+      const deprecatedTag = (9 << 3) | 2;
+      const experimentTag = (13 << 3) | 2;
+
+      const buf = encodeProtoBuf([
+        { tag: modelTag, value: makeEntry('models/a', 'Model A') },
+        { tag: modelTag, value: makeEntry('models/b', 'Model B') },
+        ...Array.from({ length: 4 }, (_, index) => ({ tag: nonModelTag, value: makeNonModelSubmessage(index) })),
+        ...Array.from({ length: 5 }, (_, index) => ({ tag: deprecatedTag, value: Buffer.from(`dep-${index}`) })),
+        ...Array.from({ length: 10 }, (_, index) => ({ tag: experimentTag, value: Buffer.from(`exp-${index}`) })),
+      ]);
+      const parsed = parseProto(buf, 0, buf.length);
+      expect(findModelEntryFieldTag(parsed)).toBe(modelTag);
+    });
+
+    it('returns null when response contains only repeated strings and no nested model entries', () => {
+      const experimentTag = (13 << 3) | 2;
+      const buf = encodeProtoBuf(
+        Array.from({ length: 5 }, (_, index) => ({ tag: experimentTag, value: Buffer.from(`exp-${index}`) })),
+      );
+      expect(findModelEntryFieldTag(parseProto(buf, 0, buf.length))).toBeNull();
+      expect(findModelEntryFieldTag([])).toBeNull();
+
+      const nonModelBuf = encodeProtoBuf([
+        {
+          tag: (7 << 3) | 2,
+          value: encodeProtoBuf([{ tag: (1 << 3) | 0, value: encodeVarint(123) }]),
+        },
+      ]);
+      expect(findModelEntryFieldTag(parseProto(nonModelBuf, 0, nonModelBuf.length))).toBeNull();
+    });
   });
 
   describe('catalogInjector resolveFormatForCatalog provider resolution', () => {

@@ -276,6 +276,8 @@ describe('Item 1 opt-in zero-patch CLI fallback and advertiseModelUrl', () => {
     const opts = parseZeroPatchArgs(['install', '--no-model-url', '--dry-run', '--port', '51111']);
     expect(opts.advertiseModelUrl).toBe(false);
     expect(opts.dryRun).toBe(true);
+    expect(opts.syntheticGeminiApiKey).toBe(false);
+    expect(parseZeroPatchArgs(['launch', '--synthetic-gemini-key']).syntheticGeminiApiKey).toBe(true);
 
     const dir = makeTempDir();
     const settingsPath = path.join(dir, 'User', 'settings.json');
@@ -300,7 +302,16 @@ describe('Item 1 opt-in zero-patch CLI fallback and advertiseModelUrl', () => {
       advertiseModelUrl: arg.advertiseModelUrl,
     }));
 
-    // Launch sets fallback GEMINI_API_KEY only when unset
+    // Default launch --dry-run does NOT inject synthetic GEMINI_API_KEY when unset
+    const defaultDryLaunch = await zeroPatchCommand(
+      { command: 'launch', settings: settingsPath, executable: exePath, port, dryRun: true },
+      { env: { PATH: process.env.PATH }, spawnFn, serviceCommandFn: serviceStub },
+    );
+    expect(defaultDryLaunch.envKeys).toEqual(['CLOUD_CODE_URL', 'GOOGLE_GEMINI_BASE_URL', 'AICODE_ENDPOINT_URL']);
+    expect(defaultDryLaunch.preservedGeminiApiKey).toBe(false);
+    expect(defaultDryLaunch.syntheticGeminiApiKey).toBe(false);
+
+    // Default launch omits GEMINI_API_KEY when unset
     await zeroPatchCommand(
       { command: 'launch', settings: settingsPath, executable: exePath, port },
       { env: { PATH: process.env.PATH }, spawnFn, serviceCommandFn: serviceStub },
@@ -310,17 +321,72 @@ describe('Item 1 opt-in zero-patch CLI fallback and advertiseModelUrl', () => {
     expect(spawnCalls[0].env.CLOUD_CODE_URL).toBe(`http://127.0.0.1:${port}`);
     expect(spawnCalls[0].env.GOOGLE_GEMINI_BASE_URL).toBe(`http://127.0.0.1:${port}`);
     expect(spawnCalls[0].env.AICODE_ENDPOINT_URL).toBe(`http://127.0.0.1:${port}`);
-    expect(spawnCalls[0].env.GEMINI_API_KEY).toBe('custgrav-zero-patch-local');
+    expect(spawnCalls[0].env.GEMINI_API_KEY).toBeUndefined();
     expect(serviceStub).toHaveBeenCalledWith(
       expect.objectContaining({ command: 'start', advertiseModelUrl: true }),
     );
 
-    // Real user GEMINI_API_KEY is preserved
+    // Opt-in --synthetic-gemini-key injects fallback sentinel when GEMINI_API_KEY is unset
+    const syntheticDryLaunch = await zeroPatchCommand(
+      { command: 'launch', settings: settingsPath, executable: exePath, port, dryRun: true, syntheticGeminiApiKey: true },
+      { env: { PATH: process.env.PATH }, spawnFn, serviceCommandFn: serviceStub },
+    );
+    expect(syntheticDryLaunch.envKeys).toEqual([
+      'CLOUD_CODE_URL',
+      'GOOGLE_GEMINI_BASE_URL',
+      'AICODE_ENDPOINT_URL',
+      'GEMINI_API_KEY',
+    ]);
+    expect(syntheticDryLaunch.preservedGeminiApiKey).toBe(false);
+    expect(syntheticDryLaunch.syntheticGeminiApiKey).toBe(true);
+
+    await zeroPatchCommand(
+      { command: 'launch', settings: settingsPath, executable: exePath, port, syntheticGeminiApiKey: true },
+      { env: { PATH: process.env.PATH }, spawnFn, serviceCommandFn: serviceStub },
+    );
+    expect(spawnCalls[1].env.GEMINI_API_KEY).toBe('custgrav-zero-patch-local');
+
+    // Real user GEMINI_API_KEY is preserved verbatim (even if --synthetic-gemini-key is passed)
+    const preservedDryLaunch = await zeroPatchCommand(
+      { command: 'launch', settings: settingsPath, executable: exePath, port, dryRun: true, syntheticGeminiApiKey: true },
+      { env: { GEMINI_API_KEY: 'AIza-user-real-key' }, spawnFn, serviceCommandFn: serviceStub },
+    );
+    expect(preservedDryLaunch.envKeys).toContain('GEMINI_API_KEY');
+    expect(preservedDryLaunch.preservedGeminiApiKey).toBe(true);
+    expect(preservedDryLaunch.syntheticGeminiApiKey).toBe(false);
+
     await zeroPatchCommand(
       { command: 'launch', settings: settingsPath, executable: exePath, port },
       { env: { GEMINI_API_KEY: 'AIza-user-real-key' }, spawnFn, serviceCommandFn: serviceStub },
     );
-    expect(spawnCalls[1].env.GEMINI_API_KEY).toBe('AIza-user-real-key');
+    expect(spawnCalls[2].env.GEMINI_API_KEY).toBe('AIza-user-real-key');
+
+    // Blank keys (including mixed-case variants on win32) are omitted in both preview and child environment.
+    for (const envVariant of [
+      { GEMINI_API_KEY: '' },
+      { GEMINI_API_KEY: '  ' },
+      { gemini_api_key: '  ' },
+    ] as const) {
+      const hooks = { env: envVariant, spawnFn, serviceCommandFn: serviceStub };
+      const launchOptions = { command: 'launch', settings: settingsPath, executable: exePath, port };
+      const preview = await zeroPatchCommand({ ...launchOptions, dryRun: true }, hooks);
+      expect(preview.envKeys).not.toContain('GEMINI_API_KEY');
+      expect(preview.preservedGeminiApiKey).toBe(false);
+      expect(preview.syntheticGeminiApiKey).toBe(false);
+      await zeroPatchCommand(launchOptions, hooks);
+      const childEnv = spawnCalls.at(-1)?.env ?? {};
+      expect(Object.keys(childEnv).some((key) => key.toLowerCase() === 'gemini_api_key')).toBe(false);
+    }
+
+    // Opt-in --synthetic-gemini-key strips blank mixed-case gemini_api_key without leaving duplicates
+    const mixedSynthHooks = { env: { gemini_api_key: '  ' }, spawnFn, serviceCommandFn: serviceStub };
+    await zeroPatchCommand(
+      { command: 'launch', settings: settingsPath, executable: exePath, port, syntheticGeminiApiKey: true },
+      mixedSynthHooks,
+    );
+    const mixedChildEnv = spawnCalls.at(-1)?.env ?? {};
+    expect(mixedChildEnv).not.toHaveProperty('gemini_api_key');
+    expect(mixedChildEnv.GEMINI_API_KEY).toBe('custgrav-zero-patch-local');
 
     // install starts service + writes settings; detect finds executable
     const detected = await zeroPatchCommand(

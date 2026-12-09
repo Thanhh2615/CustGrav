@@ -1680,4 +1680,21 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
     ) as { models: { name: string; notes?: string }[] };
     expect(onAiCodeFlag.models.map((m) => m.name)).toEqual(['gemini-4-neon', 'custom-alpha', 'custom-beta']);
   });
+
+  it('scrubs secrets before invoking custom options.onWarn in loadOrchestratorRolesConfigState', () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(
+      path.join(dir, 'orchestrator_roles_config.json'),
+      JSON.stringify({ 'AIzaSyOnWarnSecretKey1234567890 Bearer warn_secret_tok_999': true }),
+      'utf8',
+    );
+    const warnSpy = vi.fn<(message: string) => void>();
+    const state = modelStore.loadOrchestratorRolesConfigState(dir, { onWarn: warnSpy });
+    expect(state.source).toBe('corrupt-fallback');
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    const warned = warnSpy.mock.calls[0]?.[0] ?? '';
+    expect(warned).toContain('[REDACTED]');
+    expect(warned).not.toContain('AIzaSyOnWarnSecretKey1234567890');
+    expect(warned).not.toContain('warn_secret_tok_999');
+  });
 });

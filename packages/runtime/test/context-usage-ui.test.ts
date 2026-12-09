@@ -298,6 +298,78 @@ describe('reactive context ring', () => {
     expect(f.invoke.mock.calls.length).toBe(callsBefore);
   });
 
+  it('yields and removes CustGrav context ring when visible native [data-testid="context-usage-indicator"] is present, and resumes when removed or hidden', async () => {
+    const htmlWithNative =
+      '<div class="agy-floating-composer-pill">' +
+      composer +
+      '<button data-testid="context-usage-indicator">12%</button></div>';
+    const startup = await fixture(htmlWithNative);
+    expect(startup.ring()).toBeNull();
+    expect(startup.dom.window.document.querySelector('[data-agy-context-toolbar]')).toBeNull();
+    expect(startup.invoke).not.toHaveBeenCalled();
+
+    // Removing the native indicator must resume via DOM mutation without needing focus
+    const startupNative = startup.dom.window.document.querySelector('[data-testid="context-usage-indicator"]');
+    startupNative?.remove();
+    await vi.waitFor(() => {
+      expect(startup.ring()).toBeTruthy();
+      expect(startup.invoke).toHaveBeenCalledWith(
+        'storage:get-chat-context-usage',
+        expect.objectContaining({ conversationId: idA }),
+      );
+    });
+
+    // Mid-session insertion, hiding (display:none & hidden), re-showing, and removal
+    const f = await fixture();
+    expect(f.ring()).toBeTruthy();
+    expect(f.dom.window.document.querySelector('[data-agy-context-toolbar]')).toBeTruthy();
+
+    const nativeIndicator = f.dom.window.document.createElement('button');
+    nativeIndicator.setAttribute('data-testid', 'context-usage-indicator');
+    nativeIndicator.textContent = '25%';
+    f.dom.window.document.body.append(nativeIndicator);
+
+    await vi.waitFor(() => {
+      expect(f.ring()).toBeNull();
+      expect(f.dom.window.document.querySelector('[data-agy-context-toolbar]')).toBeNull();
+    });
+
+    const callsWhileYielded = f.invoke.mock.calls.length;
+    f.dom.window.dispatchEvent(new f.dom.window.Event('focus'));
+    await settle();
+    expect(f.invoke.mock.calls.length).toBe(callsWhileYielded);
+
+    // Hiding via display:none must restore CustGrav's ring via DOM mutation
+    nativeIndicator.style.display = 'none';
+    await vi.waitFor(() => {
+      expect(f.ring()).toBeTruthy();
+    });
+
+    // Re-showing must yield again
+    nativeIndicator.style.display = '';
+    await vi.waitFor(() => {
+      expect(f.ring()).toBeNull();
+    });
+
+    // Hiding via hidden attribute must restore CustGrav's ring again
+    nativeIndicator.hidden = true;
+    await vi.waitFor(() => {
+      expect(f.ring()).toBeTruthy();
+    });
+  });
+
+  it('does NOT yield when [data-testid="context-usage-indicator"] is hidden, and reads data-quotable-pane-cascade-id on split panes', async () => {
+    const splitPaneHtml =
+      '<button data-testid="context-usage-indicator" hidden>10%</button>' +
+      '<button data-testid="context-usage-indicator" style="display: none">20%</button>' +
+      `<div data-quotable-pane-cascade-id="${idB}">` +
+      `<div data-testid="conversation-view">${composer}</div></div>`;
+    const f = await fixture(splitPaneHtml, '/');
+    expect(f.dom.window.document.querySelectorAll('[data-agy-context-ring]')).toHaveLength(1);
+    expect(f.requests).toHaveLength(1);
+    expect(f.requests[0].payload.conversationId).toBe(idB);
+  });
+
   it('strips .agy-trigger-effort text from model-selector-trigger when requesting context usage', async () => {
     const html =
       '<div data-testid="agent-input-box"><textarea></textarea>' +
@@ -516,5 +588,36 @@ describe('reactive context ring', () => {
     dom.window.dispatchEvent(new dom.window.Event('focus'));
     await settle();
     expect(modelCalls).toBe(2);
+  });
+
+  it('skips getComputedStyle scans on ignored markdown mutations while yielded and still resumes when native indicator disappears', async () => {
+    const htmlWithNativeAndMarkdown =
+      '<div data-markdown-root><p>Streaming chunk</p></div>' +
+      '<div class="agy-floating-composer-pill">' +
+      composer +
+      '<button data-testid="context-usage-indicator">18%</button></div>';
+    const f = await fixture(htmlWithNativeAndMarkdown);
+    expect(f.ring()).toBeNull();
+
+    const computedSpy = vi.spyOn(f.dom.window, 'getComputedStyle');
+    computedSpy.mockClear();
+
+    const markdownRoot = f.dom.window.document.querySelector('[data-markdown-root]')!;
+    const paragraph = markdownRoot.querySelector('p')!;
+    paragraph.setAttribute('style', 'opacity: 0.9');
+    paragraph.setAttribute('class', 'token-chunk');
+    const span = f.dom.window.document.createElement('span');
+    span.textContent = ' more streamed tokens';
+    markdownRoot.append(span);
+    await new Promise((resolve) => setTimeout(resolve, 75));
+
+    expect(computedSpy).not.toHaveBeenCalled();
+
+    const nativeIndicator = f.dom.window.document.querySelector('[data-testid="context-usage-indicator"]')!;
+    nativeIndicator.remove();
+    await vi.waitFor(() => {
+      expect(f.ring()).toBeTruthy();
+      expect(f.requests).toHaveLength(1);
+    });
   });
 });

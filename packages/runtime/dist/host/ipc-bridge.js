@@ -146,7 +146,7 @@ function isAllowedIpcSender(event, options) {
         return false;
     if (options?.requireMainFrame && !event?.sender?.mainFrame)
         return false;
-    if (options?.allowedWebContentsIds && options.allowedWebContentsIds.size > 0) {
+    if (options?.allowedWebContentsIds) {
         const senderId = event?.sender?.id;
         if (typeof senderId !== 'number' || !options.allowedWebContentsIds.has(senderId))
             return false;

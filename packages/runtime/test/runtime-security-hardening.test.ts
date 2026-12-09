@@ -16,6 +16,7 @@ vi.mock('electron', () => ({
 }));
 import {
   LocalFileValidationError,
+  extractActiveWorkspaceDirsFromSystemInstruction,
   readSafeLocalAttachment,
   resolveRequestFileData,
 } from '../src/engine/file-resolver';
@@ -755,39 +756,51 @@ describe('MEDIUM #5: URL & electron-log redaction helpers', () => {
     const proxyPort = await mod.exports.startProxy({ dataDirectory: dir });
     activeStops.push(() => mod.exports.stopProxy());
 
-    const resp = await new Promise<{ status: number; text: string }>((resolve, reject) => {
-      const req = http.request(
-        {
-          hostname: '127.0.0.1',
-          port: proxyPort,
-          path: '/v1beta/models?key=AIzaSyModelsSecret1234567890',
-          method: 'GET',
-          headers: {
-            'If-None-Match': '"etag-123"',
-            'If-Modified-Since': 'Mon, 01 Jan 2024 00:00:00 GMT',
-            Connection: 'keep-alive, x-hop-secret',
-            'Keep-Alive': 'timeout=5',
-            'X-Hop-Secret': 'drop-me',
+    const sendModelsRequest = (requestPath: string) =>
+      new Promise<{ status: number; text: string }>((resolve, reject) => {
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: proxyPort,
+            path: requestPath,
+            method: 'GET',
+            headers: {
+              'If-None-Match': '"etag-123"',
+              'If-Modified-Since': 'Mon, 01 Jan 2024 00:00:00 GMT',
+              Connection: 'keep-alive, x-hop-secret',
+              'Keep-Alive': 'timeout=5',
+              'X-Hop-Secret': 'drop-me',
+            },
           },
-        },
-        (res) => {
-          const chunks: Buffer[] = [];
-          res.on('data', (c) => chunks.push(Buffer.from(c)));
-          res.on('end', () => resolve({ status: res.statusCode || 0, text: Buffer.concat(chunks).toString('utf8') }));
-        },
-      );
-      req.on('error', reject);
-      req.end();
-    });
-    expect(resp.status).toBe(200);
-    const json = JSON.parse(resp.text) as { models: unknown };
-    expect(Array.isArray(json.models)).toBe(true);
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c) => chunks.push(Buffer.from(c)));
+            res.on('end', () => resolve({ status: res.statusCode || 0, text: Buffer.concat(chunks).toString('utf8') }));
+          },
+        );
+        req.on('error', reject);
+        req.end();
+      });
+
+    // (a) Personal Gemini API key request strips conditional/hop-by-hop headers, redacts ?key=, and passes body through verbatim
+    const personalResp = await sendModelsRequest('/v1beta/models?key=AIzaSyModelsSecret1234567890');
+    expect(personalResp.status).toBe(200);
+    expect(JSON.parse(personalResp.text)).toEqual({ models: 'not-an-array' });
     expect(capturedHeaders['if-none-match']).toBeUndefined();
     expect(capturedHeaders['if-modified-since']).toBeUndefined();
     expect(capturedHeaders['keep-alive']).toBeUndefined();
     expect(capturedHeaders['x-hop-secret']).toBeUndefined();
     expect(logLines.join('\n')).not.toContain('AIzaSyModelsSecret');
     expect(logLines.join('\n')).toContain('key=[REDACTED]');
+
+    // (b) Request without a personal Gemini API key normalizes non-array models and atomically creates default custom_models.json
+    const normalizedResp = await sendModelsRequest('/v1beta/models');
+    expect(normalizedResp.status).toBe(200);
+    expect(JSON.parse(normalizedResp.text)).toMatchObject({ models: expect.any(Array) });
+    expect(capturedHeaders['if-none-match']).toBeUndefined();
+    expect(capturedHeaders['if-modified-since']).toBeUndefined();
+    expect(capturedHeaders['keep-alive']).toBeUndefined();
+    expect(capturedHeaders['x-hop-secret']).toBeUndefined();
 
     // Default custom_models.json created atomically without leftover .tmp files
     const entries = fs.readdirSync(dir);
@@ -1171,6 +1184,7 @@ describe('BUG-3a/b/c/d: built-in skill local attachments, workspace roots, neste
     const prevAppData = process.env.APPDATA;
     const prevXdg = process.env.XDG_CONFIG_HOME;
     const prevHome = process.env.HOME;
+    const prevUserProfile = process.env.USERPROFILE;
     const prevTrust = process.env.CUSTGRAV_TRUST_REQUEST_WORKSPACES;
     process.chdir(fakeHome);
     try {
@@ -1208,9 +1222,15 @@ describe('BUG-3a/b/c/d: built-in skill local attachments, workspace roots, neste
       // Translator rejects forged systemInstruction when host storage.json has no matching workspace
       delete process.env.CUSTGRAV_TRUST_REQUEST_WORKSPACES;
       const emptyAppData = path.join(base, 'empty-appdata');
-      if (process.platform === 'win32') process.env.APPDATA = emptyAppData;
-      else if (process.platform === 'darwin') process.env.HOME = emptyAppData;
-      else process.env.XDG_CONFIG_HOME = emptyAppData;
+      if (process.platform === 'win32') {
+        process.env.USERPROFILE = fakeHome;
+        process.env.APPDATA = emptyAppData;
+      } else if (process.platform === 'darwin') {
+        process.env.HOME = emptyAppData;
+      } else {
+        process.env.HOME = fakeHome;
+        process.env.XDG_CONFIG_HOME = emptyAppData;
+      }
       const oaiForged = mapGeminiToOpenAI(
         {
           systemInstruction: { parts: [{ text: sysPrompt }] },
@@ -1222,9 +1242,15 @@ describe('BUG-3a/b/c/d: built-in skill local attachments, workspace roots, neste
       expect(String(oaiForged.messages[1].content)).not.toContain('"name"');
 
       // Translator allows workspace attachment once host storage.json verifies repoRoot
-      if (process.platform === 'win32') process.env.APPDATA = fakeAppData;
-      else if (process.platform === 'darwin') process.env.HOME = fakeHome;
-      else process.env.XDG_CONFIG_HOME = path.join(fakeHome, '.config');
+      if (process.platform === 'win32') {
+        process.env.USERPROFILE = fakeHome;
+        process.env.APPDATA = fakeAppData;
+      } else if (process.platform === 'darwin') {
+        process.env.HOME = fakeHome;
+      } else {
+        process.env.HOME = fakeHome;
+        process.env.XDG_CONFIG_HOME = path.join(fakeHome, '.config');
+      }
       const oaiWs = mapGeminiToOpenAI(
         {
           systemInstruction: { parts: [{ text: sysPrompt }] },
@@ -1248,6 +1274,8 @@ describe('BUG-3a/b/c/d: built-in skill local attachments, workspace roots, neste
       else process.env.XDG_CONFIG_HOME = prevXdg;
       if (prevHome === undefined) delete process.env.HOME;
       else process.env.HOME = prevHome;
+      if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = prevUserProfile;
       if (prevTrust === undefined) delete process.env.CUSTGRAV_TRUST_REQUEST_WORKSPACES;
       else process.env.CUSTGRAV_TRUST_REQUEST_WORKSPACES = prevTrust;
     }
@@ -1419,5 +1447,366 @@ describe('BUG-3a/b/c/d: built-in skill local attachments, workspace roots, neste
     expect(respSerialized).toContain('hello nested tool text');
     expect(respSerialized).toContain('[File reference:');
     expect(respSerialized).not.toContain('%PDF-1.4');
+  });
+});
+
+describe('Antigravity v2.39.0 git worktrees attachment validation', () => {
+  const dirLinkType: 'junction' | 'dir' = process.platform === 'win32' ? 'junction' : 'dir';
+
+  const createRealGitRepoWithWorktrees = (repoDir: string, worktreeDirs: readonly string[]): void => {
+    fs.mkdirSync(repoDir, { recursive: true });
+    execFileSync('git', ['init'], { cwd: repoDir, stdio: 'ignore', windowsHide: true });
+    execFileSync(
+      'git',
+      ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'init'],
+      { cwd: repoDir, stdio: 'ignore', windowsHide: true },
+    );
+    for (const [idx, wtDir] of worktreeDirs.entries()) {
+      fs.mkdirSync(path.dirname(wtDir), { recursive: true });
+      execFileSync('git', ['worktree', 'add', '-b', `wt-branch-${idx}`, wtDir], {
+        cwd: repoDir,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+    }
+  };
+
+  it('admits valid git worktree workspace under ~/.gemini/antigravity/worktrees/<slot> without storage.json', () => {
+    const base = makeTempDir('custgrav-worktree-valid-');
+    const fakeHome = path.join(base, 'home');
+    const fakeAppData = path.join(fakeHome, 'AppData', 'Roaming');
+    const isolatedEnv: NodeJS.ProcessEnv =
+      process.platform === 'win32'
+        ? { APPDATA: fakeAppData, SystemDrive: 'C:' }
+        : { XDG_CONFIG_HOME: path.join(fakeHome, '.config') };
+
+    const repoDir = path.join(base, 'repo');
+    const wtDir = path.join(fakeHome, '.gemini', 'antigravity', 'worktrees', 'wt-1');
+    const nestedWtDir = path.join(fakeHome, '.gemini', 'antigravity', 'worktrees', 'conv-1234', 'wt-nested');
+    createRealGitRepoWithWorktrees(repoDir, [wtDir, nestedWtDir]);
+
+    const wtAppFile = path.join(wtDir, 'src', 'app.ts');
+    const nestedAppFile = path.join(nestedWtDir, 'src', 'index.ts');
+    fs.mkdirSync(path.dirname(wtAppFile), { recursive: true });
+    fs.mkdirSync(path.dirname(nestedAppFile), { recursive: true });
+    fs.writeFileSync(wtAppFile, 'export const worktreeOk = true;\n', 'utf8');
+    fs.writeFileSync(nestedAppFile, 'export const nestedOk = true;\n', 'utf8');
+
+    const sysPrompt = ['<user_information>', 'Active Workspaces:', `- ${wtDir}`, '</user_information>'].join('\n');
+
+    expect(
+      extractActiveWorkspaceDirsFromSystemInstruction(
+        { systemInstruction: { parts: [{ text: sysPrompt }] } },
+        { homeDir: fakeHome, env: isolatedEnv },
+      ),
+    ).toEqual([wtDir]);
+
+    expect(
+      readSafeLocalAttachment(wtAppFile, {
+        homeDir: fakeHome,
+        env: isolatedEnv,
+        extraAllowedDirs: [wtDir],
+        mimeType: 'text/typescript',
+      })?.toString('utf8'),
+    ).toBe('export const worktreeOk = true;\n');
+
+    expect(
+      readSafeLocalAttachment(wtAppFile, {
+        homeDir: fakeHome,
+        env: isolatedEnv,
+        allowedDirs: [wtDir],
+        mimeType: 'text/typescript',
+      })?.toString('utf8'),
+    ).toBe('export const worktreeOk = true;\n');
+
+    // Nested conversation-grouped worktree (~/.gemini/antigravity/worktrees/<group>/<slot>) also admitted
+    const nestedSysPrompt = ['<user_information>', 'Active Workspaces:', `- ${nestedWtDir}`, '</user_information>'].join('\n');
+    expect(
+      extractActiveWorkspaceDirsFromSystemInstruction(
+        { systemInstruction: { parts: [{ text: nestedSysPrompt }] } },
+        { homeDir: fakeHome, env: isolatedEnv },
+      ),
+    ).toEqual([nestedWtDir]);
+    expect(
+      readSafeLocalAttachment(nestedAppFile, {
+        homeDir: fakeHome,
+        env: isolatedEnv,
+        extraAllowedDirs: [nestedWtDir],
+        mimeType: 'text/typescript',
+      })?.toString('utf8'),
+    ).toBe('export const nestedOk = true;\n');
+  });
+
+  it('rejects non-worktree dirs, unlinked metadata, .git metadata files, and symlink escapes under ~/.gemini/antigravity/worktrees/', () => {
+    const base = makeTempDir('custgrav-worktree-reject-');
+    const fakeHome = path.join(base, 'home');
+    const fakeAppData = path.join(fakeHome, 'AppData', 'Roaming');
+    const isolatedEnv: NodeJS.ProcessEnv =
+      process.platform === 'win32'
+        ? { APPDATA: fakeAppData, SystemDrive: 'C:' }
+        : { XDG_CONFIG_HOME: path.join(fakeHome, '.config') };
+
+    const repoDir = path.join(base, 'repo');
+    const worktreesRoot = path.join(fakeHome, '.gemini', 'antigravity', 'worktrees');
+    const wtDir = path.join(worktreesRoot, 'wt-1');
+    const nestedGroupDir = path.join(worktreesRoot, 'conv-9999');
+    const nestedWtDir = path.join(nestedGroupDir, 'wt-nested');
+    createRealGitRepoWithWorktrees(repoDir, [wtDir, nestedWtDir]);
+
+    const wtDotGit = path.join(wtDir, '.git');
+    const wtLeak = path.join(wtDir, 'leak.txt');
+    const nestedWtDotGit = path.join(nestedWtDir, '.git');
+    const nestedWtFile = path.join(nestedWtDir, 'src', 'app.ts');
+    const looseGroupFile = path.join(nestedGroupDir, 'loose.txt');
+    const sshDir = path.join(fakeHome, '.ssh');
+    const sshKey = path.join(sshDir, 'id_rsa');
+    const fakeDir = path.join(worktreesRoot, 'fake-dir');
+    const fakeSecret = path.join(fakeDir, 'secret.txt');
+    const unlinkedMetaDir = path.join(base, 'plain-meta-dir');
+    const unlinkedWt = path.join(worktreesRoot, 'unlinked-wt');
+    const unlinkedWtFile = path.join(unlinkedWt, 'note.txt');
+    const borrowedWt = path.join(worktreesRoot, 'borrowed-wt');
+    const borrowedWtFile = path.join(borrowedWt, 'note.txt');
+    const badCommonMetaDir = path.join(base, 'bad-commondir-meta');
+    const badCommonWt = path.join(worktreesRoot, 'bad-commondir-wt');
+    const badCommonWtFile = path.join(badCommonWt, 'note.txt');
+    const badGitDirWt = path.join(worktreesRoot, 'bad-gitdir-wt');
+    const badGitDirFile = path.join(badGitDirWt, 'note.txt');
+    const dirDotGitWt = path.join(worktreesRoot, 'dir-dotgit-wt');
+    const dirDotGitFile = path.join(dirDotGitWt, 'note.txt');
+    const oversizedWt = path.join(worktreesRoot, 'oversized-wt');
+    const oversizedWtFile = path.join(oversizedWt, 'note.txt');
+    const normalRepoDotGit = path.join(base, 'normal-repo', '.git');
+
+    for (const dir of [
+      path.dirname(nestedWtFile),
+      sshDir,
+      fakeDir,
+      unlinkedMetaDir,
+      unlinkedWt,
+      borrowedWt,
+      badCommonMetaDir,
+      badCommonWt,
+      badGitDirWt,
+      path.join(dirDotGitWt, '.git'),
+      oversizedWt,
+      path.dirname(normalRepoDotGit),
+    ]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
+    const wtRealGitDirLine = fs.readFileSync(wtDotGit, 'utf8').trim();
+    fs.writeFileSync(wtLeak, 'placeholder', 'utf8');
+    fs.writeFileSync(nestedWtFile, 'export const ok = 1;\n', 'utf8');
+    fs.writeFileSync(looseGroupFile, 'outside-worktree', 'utf8');
+    fs.writeFileSync(sshKey, 'PRIVATE-SSH-KEY', 'utf8');
+    fs.writeFileSync(fakeSecret, 'not-a-worktree', 'utf8');
+    // Unlinked metadata: points to existing dir without gitdir backlink / commondir
+    fs.writeFileSync(path.join(unlinkedWt, '.git'), `gitdir: ${unlinkedMetaDir}\n`, 'utf8');
+    fs.writeFileSync(unlinkedWtFile, 'unlinked-meta', 'utf8');
+    // Borrowed metadata: points to wt-1's real gitdir whose backlink points to wt-1, NOT borrowed-wt
+    fs.writeFileSync(path.join(borrowedWt, '.git'), `${wtRealGitDirLine}\n`, 'utf8');
+    fs.writeFileSync(borrowedWtFile, 'borrowed-meta', 'utf8');
+    // Invalid commondir: valid gitdir backlink, but commondir points to ~/.ssh
+    fs.writeFileSync(path.join(badCommonMetaDir, 'gitdir'), `${path.join(badCommonWt, '.git')}\n`, 'utf8');
+    fs.writeFileSync(path.join(badCommonMetaDir, 'commondir'), `${sshDir}\n`, 'utf8');
+    fs.writeFileSync(path.join(badCommonWt, '.git'), `gitdir: ${badCommonMetaDir}\n`, 'utf8');
+    fs.writeFileSync(badCommonWtFile, 'bad-commondir', 'utf8');
+    // Sensitive gitdir target (~/.ssh)
+    fs.writeFileSync(path.join(badGitDirWt, '.git'), `gitdir: ${sshDir}\n`, 'utf8');
+    fs.writeFileSync(badGitDirFile, 'bad-gitdir', 'utf8');
+    // Directory .git instead of file
+    fs.writeFileSync(dirDotGitFile, 'dir-dotgit', 'utf8');
+    // Oversized .git marker (> 4096 bytes)
+    fs.writeFileSync(path.join(oversizedWt, '.git'), `${wtRealGitDirLine}\n${'x'.repeat(5000)}`, 'utf8');
+    fs.writeFileSync(oversizedWtFile, 'oversized-marker', 'utf8');
+    // Normal repo .git file
+    fs.writeFileSync(normalRepoDotGit, `${wtRealGitDirLine}\n`, 'utf8');
+
+    const sysPromptFor = (dir: string) =>
+      ['<user_information>', 'Active Workspaces:', `- ${dir}`, '</user_information>'].join('\n');
+
+    // 1) Non-worktree dirs, unlinked/borrowed/invalid metadata, directory .git, and oversized marker rejected
+    for (const [badDir, badFile] of [
+      [fakeDir, fakeSecret],
+      [unlinkedWt, unlinkedWtFile],
+      [borrowedWt, borrowedWtFile],
+      [badCommonWt, badCommonWtFile],
+      [badGitDirWt, badGitDirFile],
+      [dirDotGitWt, dirDotGitFile],
+      [oversizedWt, oversizedWtFile],
+      [nestedGroupDir, looseGroupFile],
+    ] as const) {
+      expect(
+        extractActiveWorkspaceDirsFromSystemInstruction(
+          { systemInstruction: { parts: [{ text: sysPromptFor(badDir) }] } },
+          { homeDir: fakeHome, env: isolatedEnv },
+        ),
+      ).toEqual([]);
+      expect(() =>
+        readSafeLocalAttachment(badFile, {
+          homeDir: fakeHome,
+          env: isolatedEnv,
+          allowedDirs: [badDir],
+          mimeType: 'text/plain',
+        }),
+      ).toThrow(LocalFileValidationError);
+    }
+
+    // 2) .git metadata file rejected inside valid depth-1/depth-2 worktrees and normal repos
+    for (const [dotGitFile, allowDir] of [
+      [wtDotGit, wtDir],
+      [nestedWtDotGit, nestedWtDir],
+      [normalRepoDotGit, path.dirname(normalRepoDotGit)],
+    ] as const) {
+      expect(() =>
+        readSafeLocalAttachment(dotGitFile, {
+          homeDir: fakeHome,
+          env: isolatedEnv,
+          allowedDirs: [allowDir],
+          mimeType: 'text/plain',
+        }),
+      ).toThrow(LocalFileValidationError);
+    }
+
+    // 3) Real OS symlink/junction escapes inside valid worktree & symlinked worktree slots/groups rejected
+    const escapeSshLink = path.join(wtDir, 'escape-ssh');
+    fs.symlinkSync(sshDir, escapeSshLink, dirLinkType);
+    expect(() =>
+      readSafeLocalAttachment(path.join(escapeSshLink, 'id_rsa'), {
+        homeDir: fakeHome,
+        env: isolatedEnv,
+        allowedDirs: [wtDir],
+        mimeType: 'text/plain',
+      }),
+    ).toThrow(LocalFileValidationError);
+
+    const symSlotDir = path.join(worktreesRoot, 'sym-wt');
+    fs.symlinkSync(wtDir, symSlotDir, dirLinkType);
+    expect(
+      extractActiveWorkspaceDirsFromSystemInstruction(
+        { systemInstruction: { parts: [{ text: sysPromptFor(symSlotDir) }] } },
+        { homeDir: fakeHome, env: isolatedEnv },
+      ),
+    ).toEqual([]);
+    expect(() =>
+      readSafeLocalAttachment(path.join(symSlotDir, 'leak.txt'), {
+        homeDir: fakeHome,
+        env: isolatedEnv,
+        allowedDirs: [symSlotDir],
+        mimeType: 'text/plain',
+      }),
+    ).toThrow(LocalFileValidationError);
+
+    const symGroupDir = path.join(worktreesRoot, 'sym-group');
+    fs.symlinkSync(nestedGroupDir, symGroupDir, dirLinkType);
+    const symGroupedWt = path.join(symGroupDir, 'wt-nested');
+    expect(
+      extractActiveWorkspaceDirsFromSystemInstruction(
+        { systemInstruction: { parts: [{ text: sysPromptFor(symGroupedWt) }] } },
+        { homeDir: fakeHome, env: isolatedEnv },
+      ),
+    ).toEqual([]);
+    expect(() =>
+      readSafeLocalAttachment(path.join(symGroupedWt, 'src', 'app.ts'), {
+        homeDir: fakeHome,
+        env: isolatedEnv,
+        allowedDirs: [symGroupedWt],
+        mimeType: 'text/typescript',
+      }),
+    ).toThrow(LocalFileValidationError);
+
+    // Real OS file symlink check when permitted without elevation
+    const realLink = path.join(wtDir, 'real-leak.txt');
+    const createdLink = (() => {
+      try {
+        fs.symlinkSync(sshKey, realLink);
+        return true;
+      } catch (error: unknown) {
+        const code = error instanceof Error && 'code' in error ? String(error.code) : '';
+        if (code !== 'EPERM' && code !== 'EACCES') throw error;
+        return false;
+      }
+    })();
+    if (createdLink) {
+      expect(() =>
+        readSafeLocalAttachment(realLink, {
+          homeDir: fakeHome,
+          env: isolatedEnv,
+          allowedDirs: [wtDir],
+          mimeType: 'text/plain',
+        }),
+      ).toThrow(LocalFileValidationError);
+    }
+  });
+
+  it('rejects worktrees backed by caller deniedDirs repositories and self-referential commondir metadata', () => {
+    const base = makeTempDir('custgrav-worktree-denied-');
+    const fakeHome = path.join(base, 'home');
+    const fakeAppData = path.join(fakeHome, 'AppData', 'Roaming');
+    const isolatedEnv: NodeJS.ProcessEnv =
+      process.platform === 'win32'
+        ? { APPDATA: fakeAppData, SystemDrive: 'C:' }
+        : { XDG_CONFIG_HOME: path.join(fakeHome, '.config') };
+
+    const deniedRepoDir = path.join(base, 'denied-repo');
+    const worktreesRoot = path.join(fakeHome, '.gemini', 'antigravity', 'worktrees');
+    const wtDir = path.join(worktreesRoot, 'wt-from-denied');
+    createRealGitRepoWithWorktrees(deniedRepoDir, [wtDir]);
+
+    const wtFile = path.join(wtDir, 'secret.ts');
+    fs.writeFileSync(wtFile, 'export const deniedSecret = true;\n', 'utf8');
+
+    const sysPrompt = ['<user_information>', 'Active Workspaces:', `- ${wtDir}`, '</user_information>'].join('\n');
+    expect(
+      extractActiveWorkspaceDirsFromSystemInstruction(
+        { systemInstruction: { parts: [{ text: sysPrompt }] } },
+        { homeDir: fakeHome, env: isolatedEnv, deniedDirs: [deniedRepoDir] },
+      ),
+    ).toEqual([]);
+
+    expect(() =>
+      readSafeLocalAttachment(wtFile, {
+        homeDir: fakeHome,
+        env: isolatedEnv,
+        allowedDirs: [wtDir],
+        deniedDirs: [deniedRepoDir],
+        mimeType: 'text/typescript',
+      }),
+    ).toThrow(LocalFileValidationError);
+
+    // Crafted worktree metadata where commondir is '.' (realCommonDir === realGitDir with a HEAD file)
+    const selfCommonMeta = path.join(base, 'self-common-meta');
+    const selfCommonWt = path.join(worktreesRoot, 'self-common-wt');
+    const selfCommonFile = path.join(selfCommonWt, 'note.txt');
+    fs.mkdirSync(selfCommonMeta, { recursive: true });
+    fs.mkdirSync(selfCommonWt, { recursive: true });
+    fs.writeFileSync(path.join(selfCommonWt, '.git'), `gitdir: ${selfCommonMeta}\n`, 'utf8');
+    fs.writeFileSync(path.join(selfCommonMeta, 'gitdir'), `${path.join(selfCommonWt, '.git')}\n`, 'utf8');
+    fs.writeFileSync(path.join(selfCommonMeta, 'commondir'), '.\n', 'utf8');
+    fs.writeFileSync(path.join(selfCommonMeta, 'HEAD'), 'ref: refs/heads/main\n', 'utf8');
+    fs.writeFileSync(selfCommonFile, 'crafted-self-commondir', 'utf8');
+
+    expect(
+      extractActiveWorkspaceDirsFromSystemInstruction(
+        {
+          systemInstruction: {
+            parts: [
+              { text: ['<user_information>', 'Active Workspaces:', `- ${selfCommonWt}`, '</user_information>'].join('\n') },
+            ],
+          },
+        },
+        { homeDir: fakeHome, env: isolatedEnv },
+      ),
+    ).toEqual([]);
+
+    expect(() =>
+      readSafeLocalAttachment(selfCommonFile, {
+        homeDir: fakeHome,
+        env: isolatedEnv,
+        allowedDirs: [selfCommonWt],
+        mimeType: 'text/plain',
+      }),
+    ).toThrow(LocalFileValidationError);
   });
 });

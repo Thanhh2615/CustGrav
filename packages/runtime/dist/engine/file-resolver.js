@@ -292,6 +292,8 @@ const BINARY_MEDIA_MIME_BY_EXT = {
     '.m4v': 'video/x-m4v',
 };
 const ANTIGRAVITY_SAFE_SUBDIRS = ['brain', 'artifacts', 'attachments', 'scratch'];
+const MAX_WORKTREE_GITFILE_BYTES = 4096;
+const MAX_WORKTREE_NESTING_DEPTH = 2;
 const MAX_SYSTEM_INSTRUCTION_CHARS = 2 * 1024 * 1024;
 const MAX_HOST_STORAGE_BYTES = 4 * 1024 * 1024;
 const HOST_WORKSPACES_CACHE_TTL_MS = 5000;
@@ -313,7 +315,7 @@ function isBinaryAttachment(filePath, mimeType) {
     const ext = path.extname(path.basename(filePath).toLowerCase());
     return ext === '.pdf' || AUDIO_EXTENSIONS.has(ext) || VIDEO_EXTENSIONS.has(ext) || IMAGE_EXTENSIONS.has(ext);
 }
-function isSafeWorkspaceRoot(dirPath, homeDir, env, deniedDirs, realpathFn) {
+function isSafeWorkspaceRoot(dirPath, homeDir, env, deniedDirs, realpathFn, fsOps) {
     const trimmed = dirPath.trim();
     if (!trimmed || trimmed.includes('\0') || /^[\\/]{2}/.test(trimmed) || !path.isAbsolute(trimmed))
         return false;
@@ -329,7 +331,7 @@ function isSafeWorkspaceRoot(dirPath, homeDir, env, deniedDirs, realpathFn) {
         return false;
     if (normalizeForCompare(resolved) === normalizeForCompare(homeDir))
         return false;
-    return !isRestrictedDirectoryPath(path.join(resolved, 'probe.txt'), homeDir, env, deniedDirs, realpathFn);
+    return !isRestrictedDirectoryPath(path.join(resolved, 'probe.txt'), homeDir, env, deniedDirs, realpathFn, undefined, fsOps);
 }
 function parseLocalWorkspaceCandidate(raw, allowFileUri) {
     const trimmed = raw.trim();
@@ -494,10 +496,10 @@ function getHostVerifiedWorkspaceRoots(homeDir, env, deniedDirs, fsOps, realpath
     const verified = [];
     const seen = new Set();
     for (const candidate of candidates) {
-        if (!isSafeWorkspaceRoot(candidate, homeDir, env, deniedDirs, realpathFn))
+        if (!isSafeWorkspaceRoot(candidate, homeDir, env, deniedDirs, realpathFn, fsOps))
             continue;
         const realRoot = tryRealpath(candidate, realpathFn);
-        if (!realRoot || !isSafeWorkspaceRoot(realRoot, homeDir, env, deniedDirs, realpathFn))
+        if (!realRoot || !isSafeWorkspaceRoot(realRoot, homeDir, env, deniedDirs, realpathFn, fsOps))
             continue;
         const key = `${normalizeForCompare(candidate)}\0${normalizeForCompare(realRoot)}`;
         if (seen.has(key))
@@ -579,22 +581,24 @@ function extractActiveWorkspaceDirsFromSystemInstruction(body, options) {
     const verifiedRoots = trustRequestWorkspaces
         ? undefined
         : getHostVerifiedWorkspaceRoots(homeDir, env, deniedDirs, options?.fsOps, realpathFn);
-    if (verifiedRoots && verifiedRoots.length === 0)
-        return [];
     const result = [];
     const seen = new Set();
     for (const candidate of rawCandidates) {
-        if (!isSafeWorkspaceRoot(candidate, homeDir, env, deniedDirs, realpathFn))
+        if (!isSafeWorkspaceRoot(candidate, homeDir, env, deniedDirs, realpathFn, options?.fsOps))
             continue;
         const real = tryRealpath(candidate, realpathFn);
-        if (real && !isSafeWorkspaceRoot(real, homeDir, env, deniedDirs, realpathFn))
+        if (real && !isSafeWorkspaceRoot(real, homeDir, env, deniedDirs, realpathFn, options?.fsOps))
             continue;
         if (verifiedRoots) {
             if (!real)
                 continue;
             const hostVerified = verifiedRoots.some((vr) => (isWithinDirectory(vr.declaredRoot, candidate) || isWithinDirectory(vr.realRoot, candidate)) &&
                 isWithinDirectory(vr.realRoot, real));
-            if (!hostVerified)
+            const validWorktreeRoot = hostVerified
+                ? undefined
+                : resolveValidAntigravityWorktreeRoot(candidate, homeDir, realpathFn, options?.fsOps, env, deniedDirs);
+            const worktreeVerified = validWorktreeRoot !== undefined && normalizeForCompare(validWorktreeRoot) === normalizeForCompare(real);
+            if (!hostVerified && !worktreeVerified)
                 continue;
         }
         const key = normalizeForCompare(candidate);
@@ -681,7 +685,274 @@ function isInsideRestrictedAppData(target, homeDir, realpathFn) {
     }
     return true;
 }
-function isInsideRestrictedAntigravityState(target, homeDir, realpathFn) {
+function tryLstat(target, lstatFn) {
+    try {
+        return lstatFn(target);
+    }
+    catch {
+        return undefined;
+    }
+}
+function tryStat(target, statFn) {
+    try {
+        return statFn(target);
+    }
+    catch {
+        return undefined;
+    }
+}
+function tryOpen(target, flags, openFn) {
+    try {
+        return openFn(target, flags);
+    }
+    catch {
+        return undefined;
+    }
+}
+function tryFstat(fd, fstatFn) {
+    try {
+        return fstatFn(fd);
+    }
+    catch {
+        return undefined;
+    }
+}
+function tryClose(fd, closeFn) {
+    try {
+        closeFn(fd);
+    }
+    catch {
+        /* ignore close failure */
+    }
+}
+function readBoundedRegularUtf8File(filePath, maxBytes, fsOps) {
+    const lstatFn = fsOps?.lstatSync ?? nodeFs.lstatSync;
+    const openFn = fsOps?.openSync ?? nodeFs.openSync;
+    const fstatFn = fsOps?.fstatSync ?? nodeFs.fstatSync;
+    const readFn = fsOps?.readSync ?? nodeFs.readSync;
+    const closeFn = fsOps?.closeSync ?? nodeFs.closeSync;
+    const fsConstants = fsOps?.constants ?? nodeFs.constants;
+    const preStat = tryLstat(filePath, lstatFn);
+    if (!preStat || preStat.isSymbolicLink() || !preStat.isFile() || preStat.size <= 0 || preStat.size > maxBytes) {
+        return undefined;
+    }
+    const openFlags = (fsConstants.O_RDONLY ?? 0) | (fsConstants.O_NOFOLLOW ?? 0);
+    const fd = tryOpen(filePath, openFlags, openFn);
+    if (fd === undefined)
+        return undefined;
+    const readResult = (() => {
+        try {
+            const fdStat = tryFstat(fd, fstatFn);
+            if (!fdStat || !fdStat.isFile() || fdStat.size <= 0 || fdStat.size > maxBytes || !statsMatch(preStat, fdStat)) {
+                return undefined;
+            }
+            const scratch = Buffer.allocUnsafe(Math.min(maxBytes + 1, READ_CHUNK_BYTES));
+            const chunks = [];
+            const readLoop = (accumulated) => {
+                const remaining = maxBytes + 1 - accumulated;
+                const bytesRead = readFn(fd, scratch, 0, Math.min(scratch.length, remaining), null);
+                if (bytesRead === 0) {
+                    return accumulated === fdStat.size ? Buffer.concat(chunks, accumulated) : undefined;
+                }
+                const nextTotal = accumulated + bytesRead;
+                if (nextTotal > maxBytes)
+                    return undefined;
+                chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
+                return readLoop(nextTotal);
+            };
+            return readLoop(0);
+        }
+        catch {
+            return undefined;
+        }
+        finally {
+            tryClose(fd, closeFn);
+        }
+    })();
+    if (!readResult)
+        return undefined;
+    const postStat = tryLstat(filePath, lstatFn);
+    if (!postStat || postStat.isSymbolicLink() || !postStat.isFile() || !statsMatch(preStat, postStat)) {
+        return undefined;
+    }
+    const text = readResult.toString('utf8');
+    if (!text || text.includes('\0'))
+        return undefined;
+    return text;
+}
+function parseSinglePathLine(rawContent, prefixRegex) {
+    const firstLine = rawContent.split(/\r?\n/, 1)[0] ?? '';
+    const extracted = prefixRegex ? prefixRegex.exec(firstLine)?.[1] : firstLine;
+    if (!extracted)
+        return undefined;
+    const trimmed = extracted.trim();
+    if (!trimmed || trimmed.includes('\0') || /[\x00-\x1f\x7f]/.test(trimmed) || /^[\\/]{2}/.test(trimmed)) {
+        return undefined;
+    }
+    return trimmed;
+}
+function extractRelativeSegments(bases, resolvedTarget) {
+    for (const base of bases) {
+        if (!isWithinDirectory(base, resolvedTarget))
+            continue;
+        const rel = path.relative(base, resolvedTarget);
+        if (!rel || rel.startsWith('..') || path.isAbsolute(rel))
+            continue;
+        const segments = rel.split(/[\\/]+/).filter(Boolean);
+        if (segments.length > 0)
+            return segments;
+    }
+    return undefined;
+}
+function isSafeWorktreeGitDir(resolvedGitDir, realGitDir, homeDir, env, realpathFn, extraDeniedDirs = []) {
+    const stateDir = path.join(path.resolve(homeDir), '.gemini', 'antigravity');
+    const realStateDir = tryRealpath(stateDir, realpathFn);
+    const denied = [
+        ...sensitiveHomeDirectories(homeDir, env),
+        ...restrictedOsSystemDirectories(env),
+        ...extraDeniedDirs.map((dir) => path.resolve(dir)),
+    ];
+    for (const candidate of [resolvedGitDir, realGitDir]) {
+        if (POSIX_SYSTEM_PATH_RE.test(candidate) || WINDOWS_SYSTEM_PATH_RE.test(candidate))
+            return false;
+        const fsRoot = path.parse(candidate).root;
+        if (normalizeForCompare(candidate) === normalizeForCompare(fsRoot))
+            return false;
+        if (normalizeForCompare(candidate) === normalizeForCompare(homeDir))
+            return false;
+        if (isInsideRestrictedAppData(candidate, homeDir, realpathFn))
+            return false;
+        if (isWithinDirectory(stateDir, candidate))
+            return false;
+        if (realStateDir && isWithinDirectory(realStateDir, candidate))
+            return false;
+        for (const dir of denied) {
+            if (isWithinDirectory(dir, candidate))
+                return false;
+            const realDir = tryRealpath(dir, realpathFn);
+            if (realDir && isWithinDirectory(realDir, candidate))
+                return false;
+        }
+    }
+    return true;
+}
+function hasValidWorktreeGitFile(slotDir, homeDir, env, realpathFn, fsOps, extraDeniedDirs = []) {
+    const lstatFn = fsOps?.lstatSync ?? nodeFs.lstatSync;
+    const statFn = fsOps?.statSync ?? nodeFs.statSync;
+    const dotGitPath = path.join(slotDir, '.git');
+    const dotGitContent = readBoundedRegularUtf8File(dotGitPath, MAX_WORKTREE_GITFILE_BYTES, fsOps);
+    if (!dotGitContent)
+        return false;
+    const rawGitDir = parseSinglePathLine(dotGitContent, /^gitdir:\s*(.+)$/);
+    if (!rawGitDir)
+        return false;
+    const resolvedGitDir = path.isAbsolute(rawGitDir) ? path.resolve(rawGitDir) : path.resolve(slotDir, rawGitDir);
+    const gitDirLstat = tryLstat(resolvedGitDir, lstatFn);
+    const gitDirStat = tryStat(resolvedGitDir, statFn);
+    if (!gitDirLstat || gitDirLstat.isSymbolicLink() || !gitDirStat || !gitDirStat.isDirectory())
+        return false;
+    const realGitDir = tryRealpath(resolvedGitDir, realpathFn);
+    if (!realGitDir || !isSafeWorktreeGitDir(resolvedGitDir, realGitDir, homeDir, env, realpathFn, extraDeniedDirs)) {
+        return false;
+    }
+    // Verify the linked worktree's `gitdir` backlink points to this exact slot's `.git` marker.
+    const backlinkContent = readBoundedRegularUtf8File(path.join(realGitDir, 'gitdir'), MAX_WORKTREE_GITFILE_BYTES, fsOps);
+    if (!backlinkContent)
+        return false;
+    const rawBacklink = parseSinglePathLine(backlinkContent);
+    if (!rawBacklink)
+        return false;
+    const resolvedBacklink = path.isAbsolute(rawBacklink)
+        ? path.resolve(rawBacklink)
+        : path.resolve(realGitDir, rawBacklink);
+    const backlinkLstat = tryLstat(resolvedBacklink, lstatFn);
+    const dotGitLstat = tryLstat(dotGitPath, lstatFn);
+    if (!backlinkLstat ||
+        backlinkLstat.isSymbolicLink() ||
+        !backlinkLstat.isFile() ||
+        !dotGitLstat ||
+        dotGitLstat.isSymbolicLink() ||
+        !dotGitLstat.isFile()) {
+        return false;
+    }
+    if (!statsMatch(dotGitLstat, backlinkLstat))
+        return false;
+    const realBacklink = tryRealpath(resolvedBacklink, realpathFn);
+    const realDotGit = tryRealpath(dotGitPath, realpathFn);
+    if (!realBacklink || !realDotGit || normalizeForCompare(realBacklink) !== normalizeForCompare(realDotGit)) {
+        return false;
+    }
+    // Verify `commondir` points to a safe, real Git common directory containing this worktree metadata and a regular HEAD.
+    const commonDirContent = readBoundedRegularUtf8File(path.join(realGitDir, 'commondir'), MAX_WORKTREE_GITFILE_BYTES, fsOps);
+    if (!commonDirContent)
+        return false;
+    const rawCommonDir = parseSinglePathLine(commonDirContent);
+    if (!rawCommonDir)
+        return false;
+    const resolvedCommonDir = path.isAbsolute(rawCommonDir)
+        ? path.resolve(rawCommonDir)
+        : path.resolve(realGitDir, rawCommonDir);
+    const commonDirLstat = tryLstat(resolvedCommonDir, lstatFn);
+    const commonDirStat = tryStat(resolvedCommonDir, statFn);
+    if (!commonDirLstat || commonDirLstat.isSymbolicLink() || !commonDirStat || !commonDirStat.isDirectory()) {
+        return false;
+    }
+    const realCommonDir = tryRealpath(resolvedCommonDir, realpathFn);
+    if (!realCommonDir ||
+        !isSafeWorktreeGitDir(resolvedCommonDir, realCommonDir, homeDir, env, realpathFn, extraDeniedDirs)) {
+        return false;
+    }
+    const relGitToCommon = path.relative(realCommonDir, realGitDir);
+    if (!relGitToCommon || relGitToCommon.startsWith('..') || path.isAbsolute(relGitToCommon))
+        return false;
+    const gitDirParent = path.dirname(realGitDir);
+    if (path.basename(gitDirParent).toLowerCase() !== 'worktrees' ||
+        normalizeForCompare(path.dirname(gitDirParent)) !== normalizeForCompare(realCommonDir)) {
+        return false;
+    }
+    return Boolean(readBoundedRegularUtf8File(path.join(realCommonDir, 'HEAD'), MAX_WORKTREE_GITFILE_BYTES, fsOps));
+}
+function resolveValidAntigravityWorktreeRoot(target, homeDir, realpathFn, fsOps, env = process.env, extraDeniedDirs = []) {
+    const lstatFn = fsOps?.lstatSync ?? nodeFs.lstatSync;
+    const worktreesDir = path.join(path.resolve(homeDir), '.gemini', 'antigravity', 'worktrees');
+    const worktreesStat = tryLstat(worktreesDir, lstatFn);
+    if (!worktreesStat || worktreesStat.isSymbolicLink() || !worktreesStat.isDirectory())
+        return undefined;
+    const realWorktreesDir = tryRealpath(worktreesDir, realpathFn);
+    if (!realWorktreesDir)
+        return undefined;
+    const relSegments = extractRelativeSegments([worktreesDir, realWorktreesDir], path.resolve(target));
+    if (!relSegments)
+        return undefined;
+    const maxDepth = Math.min(relSegments.length, MAX_WORKTREE_NESTING_DEPTH);
+    for (const depth of Array.from({ length: maxDepth }, (_, idx) => idx + 1)) {
+        const segment = relSegments[depth - 1];
+        if (!segment ||
+            segment === '.' ||
+            segment === '..' ||
+            segment.includes('\0') ||
+            BLOCKED_DIR_SEGMENTS.has(segment.toLowerCase())) {
+            return undefined;
+        }
+        const prefix = relSegments.slice(0, depth);
+        const slotDir = path.join(worktreesDir, ...prefix);
+        const slotStat = tryLstat(slotDir, lstatFn);
+        if (!slotStat || slotStat.isSymbolicLink() || !slotStat.isDirectory())
+            return undefined;
+        const realSlotDir = tryRealpath(slotDir, realpathFn);
+        if (!realSlotDir)
+            return undefined;
+        const expectedRel = normalizeRelative(path.join(...prefix));
+        const actualRel = normalizeRelative(path.relative(realWorktreesDir, realSlotDir));
+        if (expectedRel !== actualRel)
+            return undefined;
+        if (hasValidWorktreeGitFile(slotDir, homeDir, env, realpathFn, fsOps, extraDeniedDirs)) {
+            return realSlotDir;
+        }
+    }
+    return undefined;
+}
+function isInsideRestrictedAntigravityState(target, homeDir, realpathFn, fsOps, env, extraDeniedDirs = []) {
     const stateDir = path.join(path.resolve(homeDir), '.gemini', 'antigravity');
     const stateRoots = [stateDir, tryRealpath(stateDir, realpathFn)].filter((v) => Boolean(v));
     const insideState = stateRoots.some((root) => isWithinDirectory(root, target));
@@ -695,15 +966,19 @@ function isInsideRestrictedAntigravityState(target, homeDir, realpathFn) {
         if (realSub && isWithinDirectory(realSub, target))
             return false;
     }
+    if (path.basename(path.resolve(target)).toLowerCase() !== '.git' &&
+        resolveValidAntigravityWorktreeRoot(target, homeDir, realpathFn, fsOps, env, extraDeniedDirs)) {
+        return false;
+    }
     return true;
 }
-function isRestrictedDirectoryPath(target, homeDir, env, extraDeniedDirs, realpathFn, rawTarget) {
+function isRestrictedDirectoryPath(target, homeDir, env, extraDeniedDirs, realpathFn, rawTarget, fsOps) {
     if (rawTarget && (POSIX_SYSTEM_PATH_RE.test(rawTarget.trim()) || WINDOWS_SYSTEM_PATH_RE.test(rawTarget.trim()))) {
         return true;
     }
     if (POSIX_SYSTEM_PATH_RE.test(target) || WINDOWS_SYSTEM_PATH_RE.test(target))
         return true;
-    if (isInsideRestrictedAntigravityState(target, homeDir, realpathFn))
+    if (isInsideRestrictedAntigravityState(target, homeDir, realpathFn, fsOps, env, extraDeniedDirs))
         return true;
     if (isInsideRestrictedAppData(target, homeDir, realpathFn))
         return true;
@@ -711,7 +986,7 @@ function isRestrictedDirectoryPath(target, homeDir, env, extraDeniedDirs, realpa
         .resolve(target)
         .split(/[\\/]+/)
         .filter(Boolean);
-    for (const segment of segments.slice(0, -1)) {
+    for (const segment of segments) {
         if (BLOCKED_DIR_SEGMENTS.has(segment.toLowerCase()))
             return true;
     }
@@ -799,7 +1074,7 @@ function buildAllowedRoots(options, homeDir, env, realpathFn) {
         }
         try {
             const cwd = path.resolve(process.cwd());
-            if (isSafeWorkspaceRoot(cwd, homeDir, env, options.deniedDirs || [], realpathFn)) {
+            if (isSafeWorkspaceRoot(cwd, homeDir, env, options.deniedDirs || [], realpathFn, options.fsOps)) {
                 candidates.push(cwd);
             }
         }
@@ -809,11 +1084,12 @@ function buildAllowedRoots(options, homeDir, env, realpathFn) {
         if (Array.isArray(options.extraAllowedDirs)) {
             const denied = options.deniedDirs || [];
             for (const extra of options.extraAllowedDirs) {
-                if (typeof extra !== 'string' || !isSafeWorkspaceRoot(extra, homeDir, env, denied, realpathFn))
+                if (typeof extra !== 'string' || !isSafeWorkspaceRoot(extra, homeDir, env, denied, realpathFn, options.fsOps)) {
                     continue;
+                }
                 const resolvedExtra = path.resolve(extra.trim());
                 const realExtra = tryRealpath(resolvedExtra, realpathFn);
-                if (!realExtra || !isSafeWorkspaceRoot(realExtra, homeDir, env, denied, realpathFn))
+                if (!realExtra || !isSafeWorkspaceRoot(realExtra, homeDir, env, denied, realpathFn, options.fsOps))
                     continue;
                 candidates.push(resolvedExtra);
             }
@@ -888,7 +1164,7 @@ function readSafeLocalAttachment(localPath, options = {}) {
     const homeDir = path.resolve(options.homeDir ?? os.homedir());
     const deniedDirs = options.deniedDirs ?? [];
     const resolvedPath = path.resolve(localPath);
-    if (isRestrictedDirectoryPath(resolvedPath, homeDir, env, deniedDirs, realpathFn, localPath)) {
+    if (isRestrictedDirectoryPath(resolvedPath, homeDir, env, deniedDirs, realpathFn, localPath, fsOps)) {
         throw new LocalFileValidationError('Local file URI targets a restricted directory');
     }
     const roots = buildAllowedRoots(options, homeDir, env, realpathFn);
@@ -955,7 +1231,7 @@ function readSafeLocalAttachment(localPath, options = {}) {
     if (expectedRel !== actualRel) {
         throw new LocalFileValidationError('Local file URI must not traverse symbolic links');
     }
-    if (isRestrictedDirectoryPath(realPath, homeDir, env, deniedDirs, realpathFn)) {
+    if (isRestrictedDirectoryPath(realPath, homeDir, env, deniedDirs, realpathFn, undefined, fsOps)) {
         throw new LocalFileValidationError('Local file URI targets a restricted directory');
     }
     assertAllowedAttachmentType(resolvedPath, options.mimeType);

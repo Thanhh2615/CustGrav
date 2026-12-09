@@ -154,24 +154,25 @@ function renderHistoryTable() {
   let html = '<div class="table-wrap"><table><thead><tr>'+cols+'<th style="width:60px">Provider</th><th>Model</th><th style="width:50px">Type</th><th style="width:70px">Tokens</th><th style="width:80px">Cost</th><th style="width:70px">Duration</th><th style="width:44px"></th></tr></thead><tbody>';
   for (const r of list) {
     const ts = new Date(r.timestamp).toLocaleTimeString();
-    const ds = showDate ? r.timestamp.slice(0,10) : '';
+    const ds = showDate ? String(r.timestamp || '').slice(0,10) : '';
     const meta = PROVIDER_META[r.provider] || {};
     const provHtml = meta.logo ? logoHtml(meta,14) : esc(r.provider||'—');
     const typeTag = `<span class="tag tag-${r.type==='error'?'error':r.type==='tool-call'?'tool':r.direction==='incoming'?'incoming':'outgoing'}"><span>${esc(r.type||r.direction||'text')}</span></span>`;
     const tok = (r.prompt_tokens||0)+(r.output_tokens||0);
-    const costStr = r.cost ? '$' + (r.cost < 0.0001 ? '0' : r.cost.toFixed(6)) : '—';
+    const costNum = Number(r.cost);
+    const costStr = r.cost ? (Number.isFinite(costNum) ? '$' + (costNum < 0.0001 ? '0' : costNum.toFixed(6)) : String(r.cost)) : '—';
     const durStr = r.duration_ms ? r.duration_ms + 'ms' : '—';
     const rid = esc(r.id);
     const open = openDetails.has(r.id) ? '' : ' style="display:none"';
     html += `<tr>
-      ${showDate ? '<td style="font-size:11px;color:var(--text3);white-space:nowrap">'+ds+'</td>' : ''}
-      <td style="font-size:11px;color:var(--text3);white-space:nowrap">${ts}</td>
+      ${showDate ? '<td style="font-size:11px;color:var(--text3);white-space:nowrap">'+esc(ds)+'</td>' : ''}
+      <td style="font-size:11px;color:var(--text3);white-space:nowrap">${esc(ts)}</td>
       <td style="font-size:12px;white-space:nowrap">${provHtml}</td>
       <td style="font-size:12px;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.resolved_model||r.model)}">${esc(r.resolved_model||r.model||'—')}</td>
       <td>${typeTag}</td>
-      <td style="font-size:12px;color:var(--text2)">${tok||'—'}</td>
-      <td style="font-size:12px;color:${r.cost?'var(--text)':'var(--text3)'}">${costStr}</td>
-      <td style="font-size:12px;color:var(--text2)">${durStr}</td>
+      <td style="font-size:12px;color:var(--text2)">${esc(tok||'—')}</td>
+      <td style="font-size:12px;color:${r.cost?'var(--text)':'var(--text3)'}">${esc(costStr)}</td>
+      <td style="font-size:12px;color:var(--text2)">${esc(durStr)}</td>
       <td><button class="btn btn-icon btn-ghost" type="button" data-action="toggle-history-detail" data-req-id="${rid}" data-tooltip="Details">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 16 12 12 12 8"/></svg>
       </button></td></tr>
@@ -180,7 +181,7 @@ function renderHistoryTable() {
         ${r.tool_calls ? '<h4 style="margin-top:14px">Tool Calls</h4><pre>'+esc(typeof r.tool_calls==='string'?r.tool_calls:JSON.stringify(r.tool_calls,null,2))+'</pre>' : ''}
         ${r.error ? '<h4 style="margin-top:14px;color:var(--red)">Error</h4><pre style="color:var(--red)">'+esc(r.error)+'</pre>' : ''}
         <p style="font-size:11px;color:var(--text3);margin-top:8px">ID: ${esc(r.id)} · Provider: ${esc(r.provider||'—')} · Model: ${esc(r.model||'—')} · Resolved: ${esc(r.resolved_model||r.model)}</p>
-        <p style="font-size:11px;color:var(--text3)">Tokens: ${((r.prompt_tokens||0)+(r.output_tokens||0)).toLocaleString()} (${r.prompt_tokens||0} prompt + ${r.output_tokens||0} output) · Cost: ${costStr} · Duration: ${durStr}</p>
+        <p style="font-size:11px;color:var(--text3)">Tokens: ${esc(tok.toLocaleString())} (${esc(r.prompt_tokens||0)} prompt + ${esc(r.output_tokens||0)} output) · Cost: ${esc(costStr)} · Duration: ${esc(durStr)}</p>
         ${r.attempts && Number(r.attempts) > 1 ? '<p style="font-size:11px;color:var(--yellow)">Attempts: '+(Number(r.attempts)||0)+'</p>' : ''}
         ${renderFailoverTimeline(r.failover_events ? (typeof r.failover_events==='string' ? safeJsonParse(r.failover_events) : r.failover_events) : null)}
         <div style="margin-top:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">

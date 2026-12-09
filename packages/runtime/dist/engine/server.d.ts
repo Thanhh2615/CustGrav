@@ -111,6 +111,7 @@ import { catalogThinkingConfig, resolveModelProviderForCatalog } from './catalog
 export { toProtoInt32, readVarint, encodeVarint, parseProto, encodeProtoBuf, resolveModelProviderForCatalog, catalogThinkingConfig, };
 /** Registered by the desktop with its own live language-server port getter. */
 export declare function setLanguageServerPortResolver(resolve: () => number | undefined): void;
+export declare function hasPersonalGeminiApiKey(req: http.IncomingMessage, requestUrl: URL): boolean;
 export interface UnreadableEncryptedModel {
     name: string;
     reason: string;

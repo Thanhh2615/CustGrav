@@ -771,7 +771,11 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       restoreScroll();
     } catch (error) {
       if (version !== renderVersion || !target.isConnected) return;
-      const errNode = element('div', 'agy-status agy-error', formatErrorMessage(error, 'Could not load custom models.'));
+      const errNode = element(
+        'div',
+        'agy-status agy-error',
+        formatErrorMessage(error, 'Could not load custom models.'),
+      );
       errNode.setAttribute('role', 'status');
       target.replaceChildren(errNode);
     }
@@ -1932,7 +1936,10 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           enabled.value !== 'false' &&
           !readAccounts().some((account) => account.enabled !== false)
         )
-          failField(googleConfig.querySelector('button') || googleProject, 'Add and enable at least one Google account.');
+          failField(
+            googleConfig.querySelector('button') || googleProject,
+            'Add and enable at least one Google account.',
+          );
         const maxRetries = readNumberField(retries, 'Maximum retries');
         if (maxRetries != null && maxRetries > 5) failField(retries, 'Maximum retries cannot exceed 5.');
         const compactionThresholdPercent = readNumberField(compactionThreshold, 'IDE compaction threshold', 10);
@@ -2243,8 +2250,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
             apiFormat: apiFormat.value,
             codexActive: isCodexAuthSelected(),
             conn: connSnapshot,
-            formTemplate:
-              mode === 'discover' ? modelConfig('placeholder', 'placeholder', 'placeholder') : undefined,
+            formTemplate: mode === 'discover' ? modelConfig('placeholder', 'placeholder', 'placeholder') : undefined,
           };
           const toSave = choices.filter((model) => selected.has(model.id));
           let savedCount = 0;
@@ -3032,10 +3038,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       autoSyncInput.addEventListener('change', () => {
         autoSyncTouched = true;
       });
-      autoSyncRow.append(
-        autoSyncInput,
-        element('span', '', 'Auto-sync aliases when switching back to Antigravity'),
-      );
+      autoSyncRow.append(autoSyncInput, element('span', '', 'Auto-sync aliases when switching back to Antigravity'));
       attachTooltip(
         autoSyncRow,
         'Pulls Hub alias updates on focus/picker open using ETag; removes stale gateway aliases while keeping manual models and local overrides intact.',

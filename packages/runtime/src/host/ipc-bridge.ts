@@ -119,7 +119,7 @@ export function isAllowedIpcSender(
   if (frame.top !== undefined && frame.top !== null && frame.top !== frame) return false;
   if (typeof event?.sender?.getType === 'function' && event.sender.getType() === 'webview') return false;
   if (options?.requireMainFrame && !event?.sender?.mainFrame) return false;
-  if (options?.allowedWebContentsIds && options.allowedWebContentsIds.size > 0) {
+  if (options?.allowedWebContentsIds) {
     const senderId = event?.sender?.id;
     if (typeof senderId !== 'number' || !options.allowedWebContentsIds.has(senderId)) return false;
   }

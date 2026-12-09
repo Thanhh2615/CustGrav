@@ -175,9 +175,10 @@ async function toggleSessDetail(file) {
       detail.innerHTML = '<span style="color:var(--text3)">No requests found in DB for this session.</span>';
     } else {
       const fmtDur = ms => ms ? (ms >= 60000 ? Math.floor(ms/60000)+'m '+Math.floor((ms%60000)/1000)+'s' : Math.floor(ms/1000)+'.'+(ms%1000)+'s') : '—';
+      const fmtCost = c => { const n = Number(c); return Number.isFinite(n) && n !== 0 ? '$'+n.toFixed(6) : '—'; };
       let tbl = '<table style="width:100%;border-collapse:collapse;font-size:10px"><tr style="color:var(--text3)"><th style="text-align:left;padding:4px 6px;border-bottom:1px solid var(--border2)">Time</th><th style="text-align:left;padding:4px 6px;border-bottom:1px solid var(--border2)">Model</th><th style="text-align:left;padding:4px 6px;border-bottom:1px solid var(--border2)">Provider</th><th style="text-align:right;padding:4px 6px;border-bottom:1px solid var(--border2)">Tokens</th><th style="text-align:right;padding:4px 6px;border-bottom:1px solid var(--border2)">Cost</th><th style="text-align:right;padding:4px 6px;border-bottom:1px solid var(--border2)">Duration</th></tr>';
       for (const r of reqs) {
-        tbl += `<tr><td style="padding:3px 6px;border-bottom:1px solid var(--border2)">${new Date(r.timestamp).toLocaleTimeString()}</td><td style="padding:3px 6px;border-bottom:1px solid var(--border2)">${esc(r.model||'—')}</td><td style="padding:3px 6px;border-bottom:1px solid var(--border2)">${esc(r.provider||'—')}</td><td style="padding:3px 6px;border-bottom:1px solid var(--border2);text-align:right">${((r.prompt_tokens||0)+(r.output_tokens||0)).toLocaleString()}</td><td style="padding:3px 6px;border-bottom:1px solid var(--border2);text-align:right">${r.cost ? '$'+Number(r.cost).toFixed(6) : '—'}</td><td style="padding:3px 6px;border-bottom:1px solid var(--border2);text-align:right">${fmtDur(r.duration_ms)}</td></tr>`;
+        tbl += `<tr><td style="padding:3px 6px;border-bottom:1px solid var(--border2)">${esc(new Date(r.timestamp).toLocaleTimeString())}</td><td style="padding:3px 6px;border-bottom:1px solid var(--border2)">${esc(r.model||'—')}</td><td style="padding:3px 6px;border-bottom:1px solid var(--border2)">${esc(r.provider||'—')}</td><td style="padding:3px 6px;border-bottom:1px solid var(--border2);text-align:right">${esc(((r.prompt_tokens||0)+(r.output_tokens||0)).toLocaleString())}</td><td style="padding:3px 6px;border-bottom:1px solid var(--border2);text-align:right">${esc(fmtCost(r.cost))}</td><td style="padding:3px 6px;border-bottom:1px solid var(--border2);text-align:right">${esc(fmtDur(r.duration_ms))}</td></tr>`;
       }
       tbl += '</table>';
       detail.innerHTML = tbl;
@@ -220,6 +221,7 @@ async function sessCompare() {
     const bReqs = Array.isArray(rb) ? rb : [];
     const maxLen = Math.max(aReqs.length, bReqs.length);
     const fmtDur = ms => ms ? (ms >= 60000 ? Math.floor(ms/60000)+'m '+Math.floor((ms%60000)/1000)+'s' : Math.floor(ms/1000)+'.'+(ms%1000)+'s') : '—';
+    const fmtCost = c => { const n = Number(c); return Number.isFinite(n) && n !== 0 ? '$'+n.toFixed(6) : '—'; };
     const fmtDate = ts => ts ? new Date(ts).toLocaleString() : '—';
     const colD = '<td style="padding:3px 8px;border-bottom:1px solid var(--border2);font-size:11px">';
     const rows = [];
@@ -229,7 +231,7 @@ async function sessCompare() {
       if (i === 0) {
         rows.push(`<tr style="background:var(--surface2)"><td colspan="4" style="padding:6px 8px;font-size:11px;font-weight:600;border-bottom:2px solid var(--accent);text-align:center">${esc(ids[0])}</td><td style="padding:6px 8px;border-bottom:2px solid var(--border2)"></td><td colspan="4" style="padding:6px 8px;font-size:11px;font-weight:600;border-bottom:2px solid var(--accent2);text-align:center">${esc(ids[1])}</td></tr>`);
       }
-      rows.push(`<tr>${colD}${fmtDate(ar.timestamp)}</td>${colD}${esc(ar.model||'—')}</td>${colD}${((ar.prompt_tokens||0)+(ar.output_tokens||0)).toLocaleString()}</td>${colD}${ar.cost ? '$'+Number(ar.cost).toFixed(6) : '—'}</td><td style="padding:3px 8px;border-bottom:1px solid var(--border2);text-align:center;color:var(--text3);font-size:16px">⇄</td>${colD}${fmtDate(br.timestamp)}</td>${colD}${esc(br.model||'—')}</td>${colD}${((br.prompt_tokens||0)+(br.output_tokens||0)).toLocaleString()}</td>${colD}${br.cost ? '$'+Number(br.cost).toFixed(6) : '—'}</td></tr>`);
+      rows.push(`<tr>${colD}${esc(fmtDate(ar.timestamp))}</td>${colD}${esc(ar.model||'—')}</td>${colD}${esc(((ar.prompt_tokens||0)+(ar.output_tokens||0)).toLocaleString())}</td>${colD}${esc(fmtCost(ar.cost))}</td><td style="padding:3px 8px;border-bottom:1px solid var(--border2);text-align:center;color:var(--text3);font-size:16px">⇄</td>${colD}${esc(fmtDate(br.timestamp))}</td>${colD}${esc(br.model||'—')}</td>${colD}${esc(((br.prompt_tokens||0)+(br.output_tokens||0)).toLocaleString())}</td>${colD}${esc(fmtCost(br.cost))}</td></tr>`);
     }
     if (maxLen === 0) {
       document.getElementById('toast').textContent = 'No requests found for either session'; document.getElementById('toast').style.display = 'block'; setTimeout(() => document.getElementById('toast').style.display = 'none', 3000);

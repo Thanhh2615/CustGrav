@@ -63,6 +63,7 @@ const model_identity_1 = require("../catalog/model-identity");
 const file_lock_1 = require("./file-lock");
 const catalog_manifest_1 = require("../catalog/catalog-manifest");
 Object.defineProperty(exports, "writeCustomModelCatalog", { enumerable: true, get: function () { return catalog_manifest_1.writeCustomModelCatalog; } });
+const http_helpers_1 = require("../engine/http-helpers");
 /**
  * Startup sync helper: writes custom_model_catalog.json if custom_models.json exists,
  * using a read-only identity snapshot so custom_model_identities.json is never created prematurely.
@@ -915,7 +916,7 @@ function loadOrchestratorRolesConfigState(dataDirectory, options) {
         return { config: cloneOrchestratorRolesConfig(parsedConfig), source: 'file' };
     }
     const warnFn = options?.onWarn ?? ((message) => console.warn(message));
-    warnFn(`[Vault] Invalid orchestrator_roles_config.json; falling back to defaults (${warnReason || 'invalid'})`);
+    warnFn((0, http_helpers_1.scrubSensitiveLogText)(`[Vault] Invalid orchestrator_roles_config.json; falling back to defaults (${warnReason || 'invalid'})`));
     const fallback = getDefaultOrchestratorRolesConfig();
     if (afterFp && sameRolesConfigFingerprint(beforeFp, afterFp)) {
         rolesConfigCache.set(filename, { fingerprint: afterFp, config: fallback, source: 'corrupt-fallback' });

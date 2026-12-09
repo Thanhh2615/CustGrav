@@ -591,4 +591,57 @@ describe('standalone custom model addon', () => {
       reason: 'unconfigured',
     });
   });
+
+  it('fails closed when allowedWebContentsIds is supplied as an empty Set, while preserving behavior when omitted', async () => {
+    const homePath = mkdtempSync(path.join(tmpdir(), 'custgrav-ipc-closed-'));
+    fixtureHomes.push(homePath);
+    const handlers = new Map<string, Handler>();
+    const allowedWebContentsIds = new Set<number>();
+    const customIpc = loadModule('customIpc', {
+      electron: {
+        app: { isPackaged: false, getPath: () => homePath },
+        ipcMain: { handle: (channel: string, handler: Handler) => handlers.set(channel, handler) },
+        shell: { openExternal: vi.fn() },
+      },
+      path,
+      'node:path': path,
+      'node:fs': fs,
+      'node:child_process': {},
+      '../catalog/model-management': { createModelManager },
+      '../catalog/model-actions': { createModelActions },
+      '../vault/crypto-store': {
+        encryptString: (value: string) => value,
+        decryptString: (value: string) => value,
+      },
+    });
+    customIpc.registerCustomModelHandlers({ allowedWebContentsIds, requireMainFrame: true });
+    const getModels = handlers.get('storage:get-custom-models');
+    expect(getModels).toBeTypeOf('function');
+
+    const mainFrame: { url: string; detached: boolean; parent: null; top: unknown } = {
+      url: 'https://127.0.0.1:50999/',
+      detached: false,
+      parent: null,
+      top: null,
+    };
+    mainFrame.top = mainFrame;
+    const senderEvent = {
+      senderFrame: mainFrame,
+      sender: { id: 101, mainFrame, isDestroyed: () => false, getType: () => 'window' },
+    };
+
+    // Empty supplied Set must fail closed before Hub loads
+    await expect(getModels?.(senderEvent)).rejects.toThrow('IPC_ORIGIN_DENIED');
+
+    // Admitting sender ID allows IPC
+    allowedWebContentsIds.add(101);
+    await expect(getModels?.(senderEvent)).resolves.toEqual([]);
+
+    // Removing last sender ID (Set becomes empty again) fails closed again
+    allowedWebContentsIds.delete(101);
+    await expect(getModels?.(senderEvent)).rejects.toThrow('IPC_ORIGIN_DENIED');
+
+    // Omitting allowedWebContentsIds still permits valid local main-frame senders
+    expect(customIpc.isAllowedIpcSender(senderEvent, { requireMainFrame: true })).toBe(true);
+  });
 });

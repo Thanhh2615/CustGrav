@@ -6373,4 +6373,44 @@ describe('gateway auto-sync UI and event hooks', () => {
     f.document.body.append(stackedOverlay);
     expect(f.dom.window.getComputedStyle(stackedCard).width).toBe('480px');
   });
+
+  it('shows #agy-byok-notice inside #agy-custom-models-section only when native api-keys status badge is Active', async () => {
+    const activeDialog = await fixture(
+      '<div role="dialog" aria-label="Settings">' +
+        '<section id="settings"><h2>Models &amp; Usage</h2></section>' +
+        '<section data-testid="api-keys-section"><span data-testid="api-keys-status-badge">Active</span></section>' +
+        '</div>',
+      [model],
+      'http://127.0.0.1:54321/c/chat',
+    );
+    const activeNotice = activeDialog.document.querySelector<HTMLElement>('#agy-custom-models-section #agy-byok-notice');
+    expect(activeNotice).toBeTruthy();
+    expect(activeNotice?.hidden).toBe(false);
+    expect(activeNotice?.textContent).toMatch(/generativelanguage\.googleapis\.com/i);
+
+    // Toggling the native badge to Inactive hides #agy-byok-notice dynamically
+    const badge = activeDialog.document.querySelector<HTMLElement>(
+      '[data-testid="api-keys-section"] [data-testid="api-keys-status-badge"]',
+    );
+    expect(badge).toBeTruthy();
+    if (!badge) throw new Error('Expected api-keys-status-badge');
+    badge.textContent = 'Inactive — Relaunch to apply';
+    await vi.waitFor(() => {
+      expect(activeNotice?.hidden).toBe(true);
+    });
+
+    const inactiveDialog = await fixture(
+      '<div role="dialog" aria-label="Settings">' +
+        '<section id="settings"><h2>Models &amp; Usage</h2></section>' +
+        '<section data-testid="api-keys-section"><span data-testid="api-keys-status-badge">Inactive — Relaunch to apply</span></section>' +
+        '</div>',
+      [model],
+      'http://127.0.0.1:54321/c/chat',
+    );
+    const inactiveNotice = inactiveDialog.document.querySelector<HTMLElement>(
+      '#agy-custom-models-section #agy-byok-notice',
+    );
+    expect(inactiveNotice).toBeTruthy();
+    expect(inactiveNotice?.hidden).toBe(true);
+  });
 });

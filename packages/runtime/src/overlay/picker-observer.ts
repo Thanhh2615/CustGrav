@@ -51,15 +51,7 @@ import {
   writeUiPrefs,
 } from './theme-and-dom';
 
-type UpdatePhase =
-  | 'idle'
-  | 'checking'
-  | 'applying'
-  | 'staged'
-  | 'restarting'
-  | 'built'
-  | 'up-to-date'
-  | 'error';
+type UpdatePhase = 'idle' | 'checking' | 'applying' | 'staged' | 'restarting' | 'built' | 'up-to-date' | 'error';
 
 interface SharedUpdateState {
   phase: UpdatePhase;
@@ -239,10 +231,7 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
       toastPreviousFocus = null;
     }
   }
-  function setButtonLockState(
-    btn: HTMLButtonElement,
-    options: { text: string; locked: boolean; busy: boolean },
-  ): void {
+  function setButtonLockState(btn: HTMLButtonElement, options: { text: string; locked: boolean; busy: boolean }): void {
     btn.textContent = options.text;
     btn.disabled = options.locked;
     if (options.locked) btn.dataset.agyLocked = 'true';
@@ -414,9 +403,7 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     body?.querySelector<HTMLElement>('[data-agy-restart-note="true"]')?.remove();
 
     const getToastStatus = () =>
-      document.getElementById('agy-main-status') ||
-      toast.querySelector<HTMLElement>('.agy-toast-status') ||
-      undefined;
+      document.getElementById('agy-main-status') || toast.querySelector<HTMLElement>('.agy-toast-status') || undefined;
 
     if (mode === 'standalone-restart' && body) {
       const note = element(
@@ -444,14 +431,9 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     if (!foot) return;
     const dismissCommit = updateState.appliedCommit || result.latestCommit;
     if (mode === 'up-to-date') {
-      const closeBtn = button(
-        'Close',
-        () => dismissUpdateToast(dismissCommit),
-        undefined,
-        false,
-        'xs',
-        { bypassBusyGuard: true },
-      );
+      const closeBtn = button('Close', () => dismissUpdateToast(dismissCommit), undefined, false, 'xs', {
+        bypassBusyGuard: true,
+      });
       foot.replaceChildren(element('span'), closeBtn);
       return;
     }
@@ -459,27 +441,17 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     const leftSlot =
       mode === 'built'
         ? (() => {
-            const closeLink = button(
-              'Close',
-              () => dismissUpdateToast(dismissCommit),
-              undefined,
-              false,
-              'xs',
-              { bypassBusyGuard: true },
-            );
+            const closeLink = button('Close', () => dismissUpdateToast(dismissCommit), undefined, false, 'xs', {
+              bypassBusyGuard: true,
+            });
             closeLink.classList.add('agy-btn-link');
             return closeLink;
           })()
         : element('span');
 
-    const statusBtn = button(
-      mode === 'built' ? 'Built' : 'Restarting…',
-      () => {},
-      undefined,
-      false,
-      'xs',
-      { keepDisabled: () => isApplyActionLocked() },
-    );
+    const statusBtn = button(mode === 'built' ? 'Built' : 'Restarting…', () => {}, undefined, false, 'xs', {
+      keepDisabled: () => isApplyActionLocked(),
+    });
     statusBtn.classList.add('agy-btn-contrast');
     statusBtn.dataset.agyUpdateAction = 'apply';
     foot.replaceChildren(leftSlot, statusBtn);
@@ -726,14 +698,9 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
       false,
       'xs',
     );
-    const updateNowBtn = button(
-      'Update now',
-      () => runApplyUpdateAction(result),
-      toastStatus,
-      false,
-      'xs',
-      { keepDisabled: () => isApplyActionLocked() },
-    );
+    const updateNowBtn = button('Update now', () => runApplyUpdateAction(result), toastStatus, false, 'xs', {
+      keepDisabled: () => isApplyActionLocked(),
+    });
     updateNowBtn.classList.add('agy-btn-contrast');
     updateNowBtn.dataset.agyUpdateAction = 'apply';
     if (result.canAutoUpdate === false && result.autoUpdateReason) {
@@ -853,14 +820,9 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
           : terminalPhase === 'restarting'
             ? 'Proxy restart in progress.'
             : 'Restart required to load the new build.';
-      const stateBtn = button(
-        terminalPhase === 'built' ? 'Built' : 'Restarting…',
-        () => {},
-        undefined,
-        false,
-        'xs',
-        { keepDisabled: () => isApplyActionLocked() },
-      );
+      const stateBtn = button(terminalPhase === 'built' ? 'Built' : 'Restarting…', () => {}, undefined, false, 'xs', {
+        keepDisabled: () => isApplyActionLocked(),
+      });
       stateBtn.classList.add('agy-btn-contrast');
       stateBtn.dataset.agyUpdateAction = 'apply';
       foot.append(element('span', 'agy-muted', leftHint), stateBtn);
@@ -974,14 +936,9 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
           ),
         );
       }
-      const updateBtn = button(
-        'Update now',
-        () => runApplyUpdateAction(result),
-        getMainStatus(),
-        false,
-        'xs',
-        { keepDisabled: () => isApplyActionLocked() },
-      );
+      const updateBtn = button('Update now', () => runApplyUpdateAction(result), getMainStatus(), false, 'xs', {
+        keepDisabled: () => isApplyActionLocked(),
+      });
       updateBtn.classList.add('agy-btn-contrast');
       updateBtn.dataset.agyUpdateAction = 'apply';
       if (result.canAutoUpdate === false && result.autoUpdateReason) {
@@ -1222,10 +1179,52 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
       },
     });
   }
+  function isByokGeminiKeyActive(): boolean {
+    const settingsRoot = findSettingsRoot();
+    if (!settingsRoot) return false;
+    const badges = settingsRoot.querySelectorAll<HTMLElement>(
+      '[data-testid="api-keys-section"] [data-testid="api-keys-status-badge"]',
+    );
+    for (const badge of Array.from(badges)) {
+      const text = badge.textContent?.trim() || '';
+      if (/\bactive\b/i.test(text) && !/\binactive\b/i.test(text)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  function syncByokNotice(): void {
+    const notice = document.getElementById('agy-byok-notice');
+    if (!notice) return;
+    if (!isByokGeminiKeyActive()) {
+      if (notice.hidden && notice.childElementCount === 0 && !notice.dataset.state) return;
+      notice.hidden = true;
+      delete notice.dataset.state;
+      notice.replaceChildren();
+      return;
+    }
+    notice.dataset.state = 'active';
+    notice.hidden = false;
+    if (notice.childElementCount > 0) return;
+    const copy = element('div', 'agy-apply-notice-copy');
+    const dot = element('span', 'agy-apply-notice-dot');
+    dot.setAttribute('aria-hidden', 'true');
+    const title = element('span', 'agy-apply-notice-title', 'Personal Gemini API key active (BYOK)');
+    const detail = element(
+      'span',
+      'agy-muted',
+      'Native Gemini requests route directly to generativelanguage.googleapis.com and bypass CustGrav Cloud Code proxy overrides.',
+    );
+    copy.append(dot, title, detail);
+    notice.replaceChildren(copy);
+  }
   function injectCustomModelsSection(): void {
     const mount = findSettingsMount();
     const existing = document.getElementById('agy-custom-models-section');
-    if (existing && mount && existing.parentElement === mount) return;
+    if (existing && mount && existing.parentElement === mount) {
+      syncByokNotice();
+      return;
+    }
     existing?.remove();
     if (!mount) return;
     installStyles();
@@ -1234,6 +1233,11 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     section.id = 'agy-custom-models-section';
     section.setAttribute('aria-label', 'Custom Models');
     section.dataset.configOpen = String(uiPrefs.showConfig);
+    const byokNotice = element('div', 'agy-apply-notice agy-byok-notice');
+    byokNotice.id = 'agy-byok-notice';
+    byokNotice.setAttribute('role', 'status');
+    byokNotice.setAttribute('aria-live', 'polite');
+    byokNotice.hidden = true;
     const applyNotice = element('div', 'agy-apply-notice');
     applyNotice.id = 'agy-apply-notice';
     applyNotice.setAttribute('role', 'status');
@@ -1374,8 +1378,9 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
     fleet.setAttribute('aria-label', 'Google account fleet and quotas');
     fleet.hidden = true;
     section.prepend(sectionHeader, controlsCard, configPanel);
-    section.append(applyNotice, status, fleet, content);
+    section.append(byokNotice, applyNotice, status, fleet, content);
     mount.append(section);
+    syncByokNotice();
     renderApplyNotice();
     syncRestartButton();
     if (isApplyActionLocked() || updateState.phase === 'applying') {
@@ -3317,7 +3322,7 @@ export function createPickerObserver(state: PreloadState): PickerObserver {
   }
   const IGNORED_MUTATION_SELECTOR =
     '[data-agy-powertools-root], .pt-tip-pop, [data-markdown-root], [data-testid="planner-response-text"], ' +
-    '[contenteditable="true"], #agy-update-toast, #agy-ui-tooltip, .agy-ui-tooltip, .agy-clipboard-proxy, .agy-custom-model-icon, .agy-trigger-effort, .agy-reasoning-control, .agy-reasoning-panel, .agy-model-search-box, .agy-model-no-results';
+    '[contenteditable="true"], #agy-byok-notice, #agy-update-toast, #agy-ui-tooltip, .agy-ui-tooltip, .agy-clipboard-proxy, .agy-custom-model-icon, .agy-trigger-effort, .agy-reasoning-control, .agy-reasoning-panel, .agy-model-search-box, .agy-model-no-results';
   function mutationTargetElement(record: MutationRecord): HTMLElement | null {
     return record.target instanceof HTMLElement
       ? record.target

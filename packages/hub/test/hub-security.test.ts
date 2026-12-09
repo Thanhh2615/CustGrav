@@ -758,3 +758,146 @@ test('remote HTTP warning, secureOrigin hardening, parseBoundedInt, scrubSecrets
   assert.ok(cliSrc.includes('CustGrav Hub'));
   assert.ok(cliSrc.includes('custgrav hub setup --non-interactive'));
 });
+
+test('renderHistoryTable HTML-escapes malformed DB fields (CWE-79)', async () => {
+  const scripts = ['core', 'activity', 'config', 'models', 'providers', 'analytics', 'operations'];
+  const fullJs = scripts
+    .map((name) => fs.readFileSync(new URL(`../console/js/${name}.js`, import.meta.url), 'utf8'))
+    .join('\n');
+  const html = fs.readFileSync(new URL('../console/index.html', import.meta.url), 'utf8');
+  const dom = new JSDOM(html, { url: 'http://localhost/', runScripts: 'outside-only' });
+  const origToLocaleTimeString = dom.window.Date.prototype.toLocaleTimeString;
+  try {
+    dom.window.eval(fullJs);
+    dom.window.Date.prototype.toLocaleTimeString = () => '<svg onload=alert(1)>';
+
+    const payload = '<img src=x onerror=alert(1)>';
+    const malformedRows = [
+      {
+        id: 'req-xss-1',
+        timestamp: payload,
+        provider: 'openai',
+        model: 'gpt-4o',
+        resolved_model: 'gpt-4o',
+        type: 'text',
+        direction: 'outgoing',
+        prompt_tokens: payload,
+        output_tokens: payload,
+        duration_ms: payload,
+        cost: payload,
+        content: 'test content',
+      },
+      {
+        id: 'req-xss-2',
+        timestamp: '<img/src=x>',
+        provider: 'openai',
+        model: 'gpt-4o',
+        resolved_model: 'gpt-4o',
+        type: 'text',
+        direction: 'outgoing',
+        prompt_tokens: 10,
+        output_tokens: 5,
+        duration_ms: 25,
+        cost: 0,
+        content: 'ok',
+      },
+    ];
+
+    Reflect.set(dom.window, 'api', async () => ({ rows: malformedRows, total: malformedRows.length }));
+    const searchInput = dom.window.document.getElementById('historySearch');
+    assert.ok(searchInput instanceof dom.window.HTMLInputElement, 'Expected #historySearch input');
+    searchInput.value = 'xss';
+
+    const loadSearchResults = Reflect.get(dom.window, 'loadSearchResults');
+    assert.equal(typeof loadSearchResults, 'function', 'Expected loadSearchResults global function');
+    await loadSearchResults('xss', 1);
+
+    const tbody = dom.window.document.querySelector('#historyContent tbody');
+    assert.ok(tbody, 'renderHistoryTable must render a tbody');
+    assert.equal(tbody.querySelector('img'), null, 'Injected <img> elements must not render in history table');
+    assert.equal(tbody.querySelector('svg[onload]'), null, 'Injected <svg> from timestamp formatting must not render');
+    assert.match(tbody.innerHTML, /&lt;img src=x onerror=alert\(1\)&gt;/);
+    assert.match(tbody.innerHTML, /&lt;img\/src=x/);
+    assert.match(tbody.innerHTML, /&lt;svg onload=alert\(1\)&gt;/);
+    assert.ok(tbody.textContent?.includes(payload), 'Escaped payload text must remain visible as literal text');
+  } finally {
+    dom.window.Date.prototype.toLocaleTimeString = origToLocaleTimeString;
+    dom.window.close();
+  }
+});
+
+test('buildReqRows, toggleSessDetail, and sessCompare HTML-escape malformed DB fields (CWE-79)', async () => {
+  const scripts = ['core', 'activity', 'config', 'models', 'providers', 'analytics', 'operations'];
+  const fullJs = scripts
+    .map((name) => fs.readFileSync(new URL(`../console/js/${name}.js`, import.meta.url), 'utf8'))
+    .join('\n');
+  const html = fs.readFileSync(new URL('../console/index.html', import.meta.url), 'utf8');
+  const dom = new JSDOM(html, { url: 'http://localhost/', runScripts: 'outside-only' });
+  const origToLocaleTimeString = dom.window.Date.prototype.toLocaleTimeString;
+  const origToLocaleString = dom.window.Date.prototype.toLocaleString;
+  try {
+    dom.window.eval(fullJs);
+    dom.window.Date.prototype.toLocaleTimeString = () => '<svg onload=alert(1)>';
+    dom.window.Date.prototype.toLocaleString = () => '<svg onload=alert(2)>';
+
+    const payload = '<img src=x onerror=alert(1)>';
+    const malformedReqs = [
+      {
+        id: 'req-xss-sibling-1',
+        timestamp: payload,
+        provider: 'openai',
+        model: 'gpt-4o',
+        resolved_model: 'gpt-4o',
+        type: 'text',
+        direction: 'outgoing',
+        prompt_tokens: payload,
+        output_tokens: payload,
+        duration_ms: payload,
+        cost: payload,
+        toolCalls: 'tc',
+        content: '',
+      },
+    ];
+
+    // 1) core.js buildReqRows (via renderRequests)
+    const buildReqRows = Reflect.get(dom.window, 'buildReqRows');
+    assert.equal(typeof buildReqRows, 'function');
+    const reqContainer = dom.window.document.getElementById('requestsContent');
+    assert.ok(reqContainer);
+    reqContainer.innerHTML = '<table><tbody>' + buildReqRows(malformedReqs, 1) + '</tbody></table>';
+    assert.equal(reqContainer.querySelector('img'), null, 'buildReqRows must not inject <img>');
+    assert.equal(reqContainer.querySelector('svg[onload]'), null, 'buildReqRows must not inject <svg>');
+    assert.match(reqContainer.innerHTML, /&lt;img src=x onerror=alert\(1\)&gt;/);
+
+    // 2) operations.js toggleSessDetail
+    Reflect.set(dom.window, 'api', async () => malformedReqs);
+    const detail = dom.window.document.createElement('div');
+    detail.id = 'sessDetail-sess-a';
+    detail.style.display = 'none';
+    dom.window.document.body.append(detail);
+    const toggleSessDetail = Reflect.get(dom.window, 'toggleSessDetail');
+    assert.equal(typeof toggleSessDetail, 'function');
+    await toggleSessDetail('sess-a');
+    assert.equal(detail.querySelector('img'), null, 'toggleSessDetail must not inject <img>');
+    assert.equal(detail.querySelector('svg[onload]'), null, 'toggleSessDetail must not inject <svg>');
+    assert.match(detail.innerHTML, /&lt;svg onload=alert\(1\)&gt;/);
+
+    // 3) operations.js sessCompare
+    const toggleSessCompare = Reflect.get(dom.window, 'toggleSessCompare');
+    const sessCompare = Reflect.get(dom.window, 'sessCompare');
+    assert.equal(typeof toggleSessCompare, 'function');
+    assert.equal(typeof sessCompare, 'function');
+    toggleSessCompare('sess-a');
+    toggleSessCompare('sess-b');
+    await sessCompare();
+    const comparePanel = dom.window.document.getElementById('comparePanel');
+    assert.ok(comparePanel, 'comparePanel must mount');
+    assert.equal(comparePanel.querySelector('img'), null, 'sessCompare must not inject <img>');
+    assert.equal(comparePanel.querySelector('svg[onload]'), null, 'sessCompare must not inject <svg>');
+    assert.match(comparePanel.innerHTML, /&lt;svg onload=alert\(2\)&gt;/);
+  } finally {
+    dom.window.Date.prototype.toLocaleTimeString = origToLocaleTimeString;
+    dom.window.Date.prototype.toLocaleString = origToLocaleString;
+    dom.window.close();
+  }
+});
