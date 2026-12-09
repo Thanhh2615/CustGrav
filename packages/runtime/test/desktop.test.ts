@@ -31,6 +31,7 @@ afterEach(() => {
 interface MockWebContents {
   id: number;
   events: Map<string, (...args: unknown[]) => void>;
+  session?: unknown;
   getType: () => string;
   getURL: () => string;
   setURL: (nextUrl: string) => void;
@@ -39,12 +40,18 @@ interface MockWebContents {
   once: (name: string, fn: (...args: unknown[]) => void) => void;
 }
 
-function createMockWebContents(id: number, initialUrl: string, type = 'window'): MockWebContents {
+function createMockWebContents(
+  id: number,
+  initialUrl: string,
+  type = 'window',
+  wcSession?: unknown,
+): MockWebContents {
   const state = { url: initialUrl };
   const events = new Map<string, (...args: unknown[]) => void>();
   return {
     id,
     events,
+    ...(wcSession !== undefined ? { session: wcSession } : {}),
     getType: () => type,
     getURL: () => state.url,
     setURL: (nextUrl: string) => {
@@ -63,6 +70,9 @@ function createMockWebContents(id: number, initialUrl: string, type = 'window'):
 interface FixtureOptions {
   baseWindows?: unknown[] | (() => unknown[]);
   browserWindows?: unknown[] | (() => unknown[]);
+  BaseWindowCtor?: unknown;
+  BrowserWindowCtor?: unknown;
+  defaultSession?: Record<string, unknown>;
   consoleError?: (...args: unknown[]) => void;
   omitHttpHelpers?: boolean;
 }
@@ -81,19 +91,24 @@ async function fixture(proxyPort = 50999, lsPort = 54321, options: FixtureOption
     typeof options.baseWindows === 'function' ? options.baseWindows() : (options.baseWindows ?? []);
   const getBrowserWindows = (): unknown[] =>
     typeof options.browserWindows === 'function' ? options.browserWindows() : (options.browserWindows ?? []);
+  const defaultSession = options.defaultSession ?? {
+    webRequest: {
+      onBeforeRequest: (fn: (details: { url: string }, callback: ReturnType<typeof vi.fn>) => void) =>
+        (intercept = fn),
+    },
+  };
+  if (!('webRequest' in defaultSession)) {
+    defaultSession.webRequest = {
+      onBeforeRequest: (fn: (details: { url: string }, callback: ReturnType<typeof vi.fn>) => void) =>
+        (intercept = fn),
+    };
+  }
   const dependencies: Record<string, unknown> = {
     electron: {
       app: { whenReady: () => Promise.resolve(), on: (name: string, fn: (...args: unknown[]) => void) => events.set(name, fn) },
-      BaseWindow: { getAllWindows: getBaseWindows },
-      BrowserWindow: { getAllWindows: getBrowserWindows },
-      session: {
-        defaultSession: {
-          webRequest: {
-            onBeforeRequest: (fn: (details: { url: string }, callback: ReturnType<typeof vi.fn>) => void) =>
-              (intercept = fn),
-          },
-        },
-      },
+      BaseWindow: options.BaseWindowCtor ?? { getAllWindows: getBaseWindows },
+      BrowserWindow: options.BrowserWindowCtor ?? { getAllWindows: getBrowserWindows },
+      session: { defaultSession },
       dialog: { showErrorBox },
     },
     './ipc-bridge': { registerCustomModelHandlers: register },
@@ -666,5 +681,228 @@ describe('additive desktop integration', () => {
     const previewWin = { isDestroyed: () => false, webContents: previewWc };
     browserWindowFocus?.({}, previewWin);
     expect(f.registerOptions?.allowedWebContentsIds?.has(405)).toBe(false);
+  });
+
+  it('tracks Antigravity 2.39.0 shimmed BaseWindow (defineProperty webContents -> hubWcv.webContents) while rejecting built-in browser tabs and BrowserWindows', async () => {
+    const allBaseWindows: unknown[] = [];
+    const allBrowserWindows: unknown[] = [];
+    class MockBaseWindow {
+      contentView: { children: unknown[]; webContents?: MockWebContents };
+      constructor() {
+        this.contentView = { children: [] };
+        allBaseWindows.push(this);
+      }
+      isDestroyed(): boolean {
+        return false;
+      }
+      static getAllWindows(): unknown[] {
+        return [...allBaseWindows];
+      }
+    }
+    class MockBrowserWindow extends MockBaseWindow {
+      webContents: MockWebContents;
+      constructor(wc: MockWebContents) {
+        super();
+        this.webContents = wc;
+        // Real Electron BrowserWindow has a contentView referencing its own webContents (not a child view)
+        this.contentView.webContents = wc;
+        allBrowserWindows.push(this);
+      }
+      static override getAllWindows(): unknown[] {
+        return [...allBrowserWindows];
+      }
+    }
+
+    const defaultSession: Record<string, unknown> = { tag: 'default-session' };
+    const browserTabSession = { tag: 'persist:hub-browser-tab1' };
+    const sshSession = { tag: 'persist:ssh-host1' };
+
+    const f = await fixture(50999, 54321, {
+      BaseWindowCtor: MockBaseWindow,
+      BrowserWindowCtor: MockBrowserWindow,
+      defaultSession,
+    });
+    const webContentsCreated = f.events.get('web-contents-created');
+    const browserWindowCreated = f.events.get('browser-window-created');
+    expect(webContentsCreated).toBeTypeOf('function');
+
+    // Exact Antigravity v2.39.0 dist/utils.js:903-997 lifecycle:
+    // 1. BaseWindow created (no browser-window-created event)
+    const baseWin = new MockBaseWindow();
+    const clipView: { children: unknown[] } = { children: [] };
+    const curtainWc = createMockWebContents(500, 'data:text/html;charset=utf-8,curtain', 'window', defaultSession);
+    const hubWc = createMockWebContents(501, '', 'window', defaultSession);
+    const catcherWc = createMockWebContents(502, 'data:text/html;charset=utf-8,catcher', 'window', defaultSession);
+    const siblingDefaultWc = createMockWebContents(506, 'https://127.0.0.1:54321/aux-view', 'window', defaultSession);
+
+    // 2. WebContentsViews emit web-contents-created BEFORE addChildView and BEFORE defineProperty
+    webContentsCreated?.({}, curtainWc);
+    webContentsCreated?.({}, hubWc);
+    webContentsCreated?.({}, catcherWc);
+    webContentsCreated?.({}, siblingDefaultWc);
+
+    // 3. Views are attached to baseWin.contentView
+    baseWin.contentView.children.push(
+      clipView,
+      { webContents: curtainWc },
+      { webContents: hubWc },
+      { webContents: catcherWc },
+      { webContents: siblingDefaultWc },
+    );
+
+    // 4. Antigravity shims baseWin.webContents to point to hubWcv.webContents
+    Object.defineProperty(baseWin, 'webContents', {
+      get: () => hubWc,
+      configurable: true,
+    });
+
+    // Pre-navigation race: while hubWc is still blank, an auxiliary localhost BrowserWindow MUST already be rejected
+    const earlyAuxWc = createMockWebContents(507, 'http://localhost:3000/early-aux', 'window', defaultSession);
+    const earlyAuxWin = new MockBrowserWindow(earlyAuxWc);
+    browserWindowCreated?.({}, earlyAuxWin);
+    webContentsCreated?.({}, earlyAuxWc);
+    earlyAuxWc.events.get('did-navigate')?.({}, 'http://localhost:3000/early-aux');
+    expect(f.registerOptions?.allowedWebContentsIds?.has(507)).toBe(false);
+
+    // 5. Hub navigates to https://127.0.0.1:54321/#t=...
+    hubWc.setURL('https://127.0.0.1:54321/#t=bootstrap-token');
+    hubWc.events.get('did-navigate')?.({}, 'https://127.0.0.1:54321/#t=bootstrap-token');
+    hubWc.events.get('did-finish-load')?.({});
+
+    const allowedIds = f.registerOptions?.allowedWebContentsIds;
+    expect(allowedIds?.has(501)).toBe(true);
+    expect(allowedIds?.has(500)).toBe(false);
+    expect(allowedIds?.has(502)).toBe(false);
+    expect(allowedIds?.has(506)).toBe(false);
+
+    const makeMainFrameEvent = (wc: MockWebContents, url: string) => {
+      const frame: { url: string; detached: boolean; parent: null; top: unknown } = {
+        url,
+        detached: false,
+        parent: null,
+        top: null,
+      };
+      frame.top = frame;
+      return { senderFrame: frame, sender: Object.assign({}, wc, { mainFrame: frame }) };
+    };
+
+    expect(isAllowedIpcSender(makeMainFrameEvent(hubWc, 'https://127.0.0.1:54321/#t=bootstrap-token'), f.registerOptions)).toBe(
+      true,
+    );
+    // Non-hub sibling default-session child view inside a shimmed BaseWindow MUST be rejected even on IPC
+    expect(isAllowedIpcSender(makeMainFrameEvent(siblingDefaultWc, 'https://127.0.0.1:54321/aux-view'), f.registerOptions)).toBe(
+      false,
+    );
+    expect(isAllowedIpcSender(makeMainFrameEvent(curtainWc, 'data:text/html;charset=utf-8,curtain'), f.registerOptions)).toBe(
+      false,
+    );
+    expect(isAllowedIpcSender(makeMainFrameEvent(catcherWc, 'data:text/html;charset=utf-8,catcher'), f.registerOptions)).toBe(
+      false,
+    );
+
+    // 6. Built-in browser tab WebContentsView attached inside clipView on localhost MUST be rejected
+    const browserTabWc = createMockWebContents(503, 'http://localhost:3000/app', 'window', browserTabSession);
+    webContentsCreated?.({}, browserTabWc);
+    clipView.children.push({ webContents: browserTabWc });
+    browserTabWc.events.get('did-navigate')?.({}, 'http://localhost:3000/app');
+    browserTabWc.events.get('did-finish-load')?.({});
+    expect(allowedIds?.has(503)).toBe(false);
+    expect(isAllowedIpcSender(makeMainFrameEvent(browserTabWc, 'http://localhost:3000/app'), f.registerOptions)).toBe(false);
+
+    // 7. Real BrowserWindow (capture/preview on localhost or SSH on custom partition) extending BaseWindow MUST be rejected
+    const previewWc = createMockWebContents(504, 'http://localhost:3000/preview', 'window', defaultSession);
+    const previewWin = new MockBrowserWindow(previewWc);
+    browserWindowCreated?.({}, previewWin);
+    webContentsCreated?.({}, previewWc);
+    previewWc.events.get('did-navigate')?.({}, 'http://localhost:3000/preview');
+    expect(allowedIds?.has(504)).toBe(false);
+    expect(isAllowedIpcSender(makeMainFrameEvent(previewWc, 'http://localhost:3000/preview'), f.registerOptions)).toBe(false);
+
+    const sshWc = createMockWebContents(505, 'https://127.0.0.1:54321/', 'window', sshSession);
+    const sshWin = new MockBrowserWindow(sshWc);
+    browserWindowCreated?.({}, sshWin);
+    webContentsCreated?.({}, sshWc);
+    sshWc.events.get('did-navigate')?.({}, 'https://127.0.0.1:54321/');
+    expect(allowedIds?.has(505)).toBe(false);
+    expect(isAllowedIpcSender(makeMainFrameEvent(sshWc, 'https://127.0.0.1:54321/'), f.registerOptions)).toBe(false);
+
+    // 8. If shimmed baseWin.webContents getter throws (e.g. closing hubWcv), NEVER downgrade to pure BaseWindow and admit sibling views
+    Object.defineProperty(baseWin, 'webContents', {
+      get: () => {
+        throw new Error('Object has been destroyed');
+      },
+      configurable: true,
+    });
+    expect(isAllowedIpcSender(makeMainFrameEvent(siblingDefaultWc, 'https://127.0.0.1:54321/aux-view'), f.registerOptions)).toBe(
+      false,
+    );
+    expect(allowedIds?.has(506)).toBe(false);
+  });
+
+  it('admits an inactive shimmed BaseWindow Hub WebContentsView on IPC even when attached after load without focus, and stays fail-closed after destroy', async () => {
+    const allBaseWindows: unknown[] = [];
+    class MockBaseWindow {
+      contentView: { children: unknown[] };
+      constructor() {
+        this.contentView = { children: [] };
+        allBaseWindows.push(this);
+      }
+      isDestroyed(): boolean {
+        return false;
+      }
+      static getAllWindows(): unknown[] {
+        return [...allBaseWindows];
+      }
+    }
+    const defaultSession: Record<string, unknown> = { tag: 'default-session' };
+    const f = await fixture(50999, 54321, {
+      BaseWindowCtor: MockBaseWindow,
+      defaultSession,
+    });
+
+    const inactiveHubWc = createMockWebContents(601, 'https://127.0.0.1:54321/', 'window', defaultSession);
+    f.events.get('web-contents-created')?.({}, inactiveHubWc);
+    // Loaded BEFORE addChildView, and window opens inactive (no browser-window-focus)
+    inactiveHubWc.events.get('did-navigate')?.({}, 'https://127.0.0.1:54321/');
+    inactiveHubWc.events.get('did-finish-load')?.({});
+    expect(f.registerOptions?.allowedWebContentsIds?.has(601)).toBe(false);
+
+    const inactiveWin = new MockBaseWindow();
+    inactiveWin.contentView.children.push({ webContents: inactiveHubWc });
+    Object.defineProperty(inactiveWin, 'webContents', {
+      get: () => inactiveHubWc,
+      configurable: true,
+    });
+
+    const frame: { url: string; detached: boolean; parent: null; top: unknown } = {
+      url: 'https://127.0.0.1:54321/',
+      detached: false,
+      parent: null,
+      top: null,
+    };
+    frame.top = frame;
+    const senderEvent = {
+      senderFrame: frame,
+      sender: Object.assign(inactiveHubWc, { mainFrame: frame }),
+    };
+
+    expect(isAllowedIpcSender(senderEvent, f.registerOptions)).toBe(true);
+    expect(f.registerOptions?.allowedWebContentsIds?.has(601)).toBe(true);
+
+    // Once destroyed, ID 601 must never be re-admitted
+    inactiveHubWc.events.get('destroyed')?.();
+    expect(f.registerOptions?.allowedWebContentsIds?.has(601)).toBe(false);
+    expect(isAllowedIpcSender(senderEvent, f.registerOptions)).toBe(false);
+  });
+
+  it('rejects non-default-session SSH BrowserWindows even before any BaseWindow Hub opens', async () => {
+    const defaultSession: Record<string, unknown> = { tag: 'default-session' };
+    const sshSession = { tag: 'persist:ssh-host1' };
+    const sshWc = createMockWebContents(701, 'https://127.0.0.1:54321/', 'window', sshSession);
+    const f = await fixture(50999, 54321, {
+      browserWindows: [{ isDestroyed: () => false, webContents: sshWc }],
+      defaultSession,
+    });
+    expect(f.registerOptions?.allowedWebContentsIds?.has(701)).toBe(false);
   });
 });

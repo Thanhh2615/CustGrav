@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.1.3] — 2026-12-09
+
+### Fixed
+- **Antigravity Desktop v2.39.0 Shimmed `BaseWindow` IPC Regression (`IPC_ORIGIN_DENIED`):** Updated `desktop-hook.ts` to classify both pure `BaseWindow`s and Antigravity v2.39.0 shimmed `BaseWindow`s (where `Object.defineProperty(baseWin, 'webContents', { get: () => hubWcv.webContents })` is defined on the `BaseWindow` instance) via `instanceof BrowserWindow`, `BrowserWindow.getAllWindows()`, and `contentView.children` ownership — resolving `Error: IPC_ORIGIN_DENIED` across `storage:*` IPC channels.
+- **Inactive / Post-Load `BaseWindow` Attachment Timing:** Added `dom-ready` lifecycle tracking, destroyed-ID tombstones (`destroyedWebContentsIds`), and a fail-closed on-demand `onUnrecognizedSender` resync path for inactive `BaseWindow` Hub views without weakening empty-allowlist enforcement.
+
+### Security
+- **Default-Session & Shimmed-Getter Isolation (`desktop-hook.ts` / `ipc-bridge.ts`):** Enforced `session.defaultSession` matching to reject built-in browser tab `WebContentsView`s (`persist:hub-browser-*`) and SSH `BrowserWindow`s (`persist:ssh-*`), activated BaseWindow hub mode immediately upon detecting a Hub `BaseWindow` (closing pre-navigation races), failed closed when a shimmed `webContents` getter throws or returns falsy, and validated `senderFrame.url`/origin in `ipc-bridge.ts` before invoking `onUnrecognizedSender` (zero side effects on denied origins).
+
 ## [2.1.2] — 2026-12-09
 
 ### Fixed

@@ -18,6 +18,7 @@ export interface IpcSenderValidationOptions {
     allowedOrigin?: string;
     allowedWebContentsIds?: ReadonlySet<number>;
     requireMainFrame?: boolean;
+    onUnrecognizedSender?: (sender: NonNullable<IpcSenderEventLike['sender']>) => boolean;
 }
 export declare function isAllowedIpcSender(event: IpcSenderEventLike | null | undefined, options?: IpcSenderValidationOptions): boolean;
 export declare function resolveNodeExecutable(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string;

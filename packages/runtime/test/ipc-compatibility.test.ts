@@ -643,5 +643,62 @@ describe('standalone custom model addon', () => {
 
     // Omitting allowedWebContentsIds still permits valid local main-frame senders
     expect(customIpc.isAllowedIpcSender(senderEvent, { requireMainFrame: true })).toBe(true);
+
+    // onUnrecognizedSender must remain fail-closed on throw, false return, or missing Set admission,
+    // and must NOT be invoked when frame.url fails origin validation (zero side effects on denied origins)
+    const deniedCallback = vi.fn(() => true);
+    const foreignFrame: { url: string; detached: boolean; parent: null; top: unknown } = {
+      url: 'https://evil.example/',
+      detached: false,
+      parent: null,
+      top: null,
+    };
+    foreignFrame.top = foreignFrame;
+    expect(
+      customIpc.isAllowedIpcSender(
+        { senderFrame: foreignFrame, sender: { id: 101, mainFrame: foreignFrame, isDestroyed: () => false, getType: () => 'window' } },
+        {
+          allowedWebContentsIds,
+          requireMainFrame: true,
+          onUnrecognizedSender: deniedCallback,
+        },
+      ),
+    ).toBe(false);
+    expect(deniedCallback).not.toHaveBeenCalled();
+
+    expect(
+      customIpc.isAllowedIpcSender(senderEvent, {
+        allowedWebContentsIds,
+        requireMainFrame: true,
+        onUnrecognizedSender: () => false,
+      }),
+    ).toBe(false);
+    expect(
+      customIpc.isAllowedIpcSender(senderEvent, {
+        allowedWebContentsIds,
+        requireMainFrame: true,
+        onUnrecognizedSender: () => {
+          throw new Error('sync exploded');
+        },
+      }),
+    ).toBe(false);
+    expect(
+      customIpc.isAllowedIpcSender(senderEvent, {
+        allowedWebContentsIds,
+        requireMainFrame: true,
+        onUnrecognizedSender: () => true,
+      }),
+    ).toBe(false);
+    expect(
+      customIpc.isAllowedIpcSender(senderEvent, {
+        allowedWebContentsIds,
+        requireMainFrame: true,
+        onUnrecognizedSender: (sender: { id?: number }) => {
+          if (typeof sender.id === 'number') allowedWebContentsIds.add(sender.id);
+          return true;
+        },
+      }),
+    ).toBe(true);
+    expect(allowedWebContentsIds.has(101)).toBe(true);
   });
 });

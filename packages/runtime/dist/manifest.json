@@ -3,7 +3,7 @@
   "files": [
     {
       "path": "build-info.js",
-      "sha256": "562321930f176d844e6c5d98daee5f1df8c8f8933f456390ef4a1fd4f732e5b1"
+      "sha256": "3f64cc5b7b259477410a363203699f1ccf1b6af6dcef6b7a3e518fae4e476f27"
     },
     {
       "path": "catalog/catalog-manifest.js",
@@ -23,7 +23,7 @@
     },
     {
       "path": "catalog/model-management.js",
-      "sha256": "0da01dab5785c4ba892f453152c0c4ea1f2716aa884b7a9d250c20ca6bb7c4f8"
+      "sha256": "4e1d1b3e8dab1d6403abe8885d1f65c0d09eb388565866feb124665e828eeb40"
     },
     {
       "path": "catalog/providers.js",
@@ -207,11 +207,11 @@
     },
     {
       "path": "host/desktop-hook.js",
-      "sha256": "9ac6644e9250300546ef443b3d043cd961559eb252e61f76ef2c23c68dcfe5d7"
+      "sha256": "2e7e12845566ecce45da0b0e73a10ddef166c4262465ec368c7c74a957a06323"
     },
     {
       "path": "host/ipc-bridge.js",
-      "sha256": "e80276f5c7ac1656a8e0f20d531680f97f776435d190e3e3e39b144f7314dc75"
+      "sha256": "8b79dfbe90fd658505031daabaab8a9917a3179233eea7c103c5e989b35ac3d6"
     },
     {
       "path": "host/loopback-service.js",

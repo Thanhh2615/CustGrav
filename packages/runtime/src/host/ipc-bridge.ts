@@ -29,6 +29,7 @@ export interface IpcSenderValidationOptions {
   allowedOrigin?: string;
   allowedWebContentsIds?: ReadonlySet<number>;
   requireMainFrame?: boolean;
+  onUnrecognizedSender?: (sender: NonNullable<IpcSenderEventLike['sender']>) => boolean;
 }
 
 function isSafeFileUrl(parsed: URL, rawUrl?: string): { ok: boolean; decodedPathname: string } {
@@ -101,30 +102,10 @@ function matchesPinnedOrigin(parsed: URL, pinnedRaw: string, rawUrl?: string): b
   return false;
 }
 
-export function isAllowedIpcSender(
-  event: IpcSenderEventLike | null | undefined,
-  options?: IpcSenderValidationOptions,
+function isAllowedSenderFrameUrl(
+  rawUrl: unknown,
+  options?: Pick<IpcSenderValidationOptions, 'allowedOrigin'>,
 ): boolean {
-  const frame = event?.senderFrame;
-  if (!frame || frame.detached === true) return false;
-  try {
-    if (typeof frame.isDestroyed === 'function' && frame.isDestroyed()) return false;
-    if (typeof event?.sender?.isDestroyed === 'function' && event.sender.isDestroyed()) return false;
-  } catch {
-    return false;
-  }
-  // Reject subframes/iframes and Electron <webview> guest renderers.
-  if (event?.sender?.mainFrame !== undefined && frame !== event.sender.mainFrame) return false;
-  if (frame.parent !== undefined && frame.parent !== null) return false;
-  if (frame.top !== undefined && frame.top !== null && frame.top !== frame) return false;
-  if (typeof event?.sender?.getType === 'function' && event.sender.getType() === 'webview') return false;
-  if (options?.requireMainFrame && !event?.sender?.mainFrame) return false;
-  if (options?.allowedWebContentsIds) {
-    const senderId = event?.sender?.id;
-    if (typeof senderId !== 'number' || !options.allowedWebContentsIds.has(senderId)) return false;
-  }
-
-  const rawUrl = frame.url;
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
   let parsed: URL;
   try {
@@ -150,6 +131,52 @@ export function isAllowedIpcSender(
     return Boolean(parsed.hostname);
   }
   return false;
+}
+
+function admitUnrecognizedSender(
+  sender: NonNullable<IpcSenderEventLike['sender']>,
+  options: IpcSenderValidationOptions,
+): boolean {
+  if (typeof options.onUnrecognizedSender !== 'function') return false;
+  try {
+    return options.onUnrecognizedSender(sender) === true;
+  } catch {
+    return false;
+  }
+}
+
+export function isAllowedIpcSender(
+  event: IpcSenderEventLike | null | undefined,
+  options?: IpcSenderValidationOptions,
+): boolean {
+  const frame = event?.senderFrame;
+  if (!frame || frame.detached === true) return false;
+  try {
+    if (typeof frame.isDestroyed === 'function' && frame.isDestroyed()) return false;
+    if (typeof event?.sender?.isDestroyed === 'function' && event.sender.isDestroyed()) return false;
+  } catch {
+    return false;
+  }
+  // Reject subframes/iframes and Electron <webview> guest renderers.
+  if (event?.sender?.mainFrame !== undefined && frame !== event.sender.mainFrame) return false;
+  if (frame.parent !== undefined && frame.parent !== null) return false;
+  if (frame.top !== undefined && frame.top !== null && frame.top !== frame) return false;
+  if (typeof event?.sender?.getType === 'function' && event.sender.getType() === 'webview') return false;
+  if (options?.requireMainFrame && !event?.sender?.mainFrame) return false;
+  // Validate frame URL/origin before any sender-admission callback so denied origins have zero side effects.
+  if (!isAllowedSenderFrameUrl(frame.url, options)) return false;
+
+  if (options?.allowedWebContentsIds) {
+    const sender = event?.sender;
+    const senderId = sender?.id;
+    if (typeof senderId !== 'number') return false;
+    if (!options.allowedWebContentsIds.has(senderId)) {
+      if (!sender || !admitUnrecognizedSender(sender, options) || !options.allowedWebContentsIds.has(senderId)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 export function resolveNodeExecutable(

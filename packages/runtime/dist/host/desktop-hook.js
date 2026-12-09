@@ -61,13 +61,52 @@ function readWebContentsIdSafe(wc) {
     const id = readPropSafe(wc, 'id');
     return typeof id === 'number' ? id : undefined;
 }
-function isPureBaseWindow(win) {
+function webContentsMatches(candidate, target) {
+    if (!isTrackableWebContentsLike(candidate))
+        return false;
+    if (candidate === target)
+        return true;
+    const candidateId = readWebContentsIdSafe(candidate);
+    const targetId = readWebContentsIdSafe(target);
+    return targetId !== undefined && candidateId !== undefined && candidateId === targetId;
+}
+function isNonDefaultSession(wc) {
+    let wcSession;
     try {
-        return !Reflect.get(win, 'webContents') && isObjectRecord(Reflect.get(win, 'contentView'));
+        wcSession = Reflect.get(wc, 'session');
     }
     catch {
-        return false;
+        return true;
     }
+    if (wcSession === undefined || wcSession === null)
+        return false;
+    const sessionHost = isObjectRecord(session) || typeof session === 'function' ? session : undefined;
+    const defaultSession = sessionHost ? readPropSafe(sessionHost, 'defaultSession') : undefined;
+    if (!defaultSession)
+        return true;
+    return wcSession !== defaultSession;
+}
+function getAllBrowserWindows() {
+    try {
+        if (typeof BrowserWindow?.getAllWindows !== 'function')
+            return [];
+        const listed = BrowserWindow.getAllWindows();
+        return Array.isArray(listed) ? listed.filter(isTrackableWindowLike) : [];
+    }
+    catch {
+        return [];
+    }
+}
+function isBrowserWindowInstance(win, browserWindowSet) {
+    try {
+        if (typeof BrowserWindow === 'function' && win instanceof BrowserWindow)
+            return true;
+    }
+    catch {
+        return true;
+    }
+    const activeBrowserWindows = browserWindowSet ?? new Set(getAllBrowserWindows());
+    return activeBrowserWindows.has(win);
 }
 function scrubLogValue(value) {
     if (typeof httpHelpers?.scrubConsoleValue === 'function') {
@@ -229,7 +268,7 @@ function isTrackableHubWebContents(wc, options) {
     }
     if (readWebContentsIdSafe(wc) === undefined)
         return false;
-    if (isWebviewGuest(wc))
+    if (isWebviewGuest(wc) || isNonDefaultSession(wc))
         return false;
     const rawUrl = readWebContentsUrl(wc, options?.urlOverride);
     if (typeof rawUrl === 'string' && rawUrl.trim().length > 0) {
@@ -258,36 +297,90 @@ function getAllBaseWindows() {
         return [];
     }
 }
-function viewContainsWebContents(view, target, visitedViews, depth = 0) {
+function findWebContentsInView(view, target, visitedViews, depth = 0) {
     if (!isObjectRecord(view) || depth > 8 || visitedViews.has(view))
-        return false;
+        return undefined;
     visitedViews.add(view);
     const viewWebContents = readPropSafe(view, 'webContents');
-    if (isTrackableWebContentsLike(viewWebContents)) {
-        if (viewWebContents === target)
-            return true;
-        const viewId = readWebContentsIdSafe(viewWebContents);
-        const targetId = readWebContentsIdSafe(target);
-        if (targetId !== undefined && viewId !== undefined && viewId === targetId) {
-            return true;
-        }
+    if (webContentsMatches(viewWebContents, target) && isTrackableWebContentsLike(viewWebContents)) {
+        return viewWebContents;
     }
     const children = readPropSafe(view, 'children');
     if (Array.isArray(children)) {
         for (const child of children) {
-            if (viewContainsWebContents(child, target, visitedViews, depth + 1))
-                return true;
+            const matched = findWebContentsInView(child, target, visitedViews, depth + 1);
+            if (matched)
+                return matched;
         }
+    }
+    return undefined;
+}
+function findWebContentsInChildViews(contentView, target) {
+    const children = readPropSafe(contentView, 'children');
+    if (!Array.isArray(children))
+        return undefined;
+    const visitedViews = new WeakSet([contentView]);
+    for (const child of children) {
+        const matched = findWebContentsInView(child, target, visitedViews, 1);
+        if (matched)
+            return matched;
+    }
+    return undefined;
+}
+function classifyHubBaseWindow(win, browserWindowSet) {
+    if (isWindowDestroyedSafe(win) || isBrowserWindowInstance(win, browserWindowSet)) {
+        return { kind: 'none' };
+    }
+    const contentView = readPropSafe(win, 'contentView');
+    if (!isObjectRecord(contentView))
+        return { kind: 'none' };
+    let hasWebContentsProp = false;
+    try {
+        hasWebContentsProp = 'webContents' in win;
+    }
+    catch {
+        return { kind: 'none' };
+    }
+    if (!hasWebContentsProp) {
+        return { kind: 'pure', contentView };
+    }
+    let winWc;
+    try {
+        winWc = Reflect.get(win, 'webContents');
+    }
+    catch {
+        return { kind: 'none' };
+    }
+    // Antigravity v2.39+ constructs a BaseWindow with child WebContentsView `hubWcv`
+    // and defines an own `webContents` getter on `baseWin` pointing to `hubWcv.webContents`.
+    if (isTrackableWebContentsLike(winWc) && findWebContentsInChildViews(contentView, winWc)) {
+        return { kind: 'shimmed', contentView, hubWebContents: winWc };
+    }
+    return { kind: 'none' };
+}
+function hasAnyHubBaseWindow(browserWindowSet) {
+    const activeBrowserWindows = browserWindowSet ?? new Set(getAllBrowserWindows());
+    for (const win of getAllBaseWindows()) {
+        if (classifyHubBaseWindow(win, activeBrowserWindows).kind !== 'none')
+            return true;
     }
     return false;
 }
-function findOwningPureBaseWindow(target) {
+function findOwningHubBaseWindow(target) {
+    const browserWindowSet = new Set(getAllBrowserWindows());
     for (const win of getAllBaseWindows()) {
-        if (isWindowDestroyedSafe(win) || !isPureBaseWindow(win))
+        const classified = classifyHubBaseWindow(win, browserWindowSet);
+        if (classified.kind === 'shimmed') {
+            if (webContentsMatches(classified.hubWebContents, target)) {
+                return { window: win, ownedWebContents: classified.hubWebContents };
+            }
             continue;
-        const contentView = readPropSafe(win, 'contentView');
-        if (viewContainsWebContents(contentView, target, new WeakSet())) {
-            return win;
+        }
+        if (classified.kind === 'pure') {
+            const matched = findWebContentsInView(classified.contentView, target, new WeakSet());
+            if (matched) {
+                return { window: win, ownedWebContents: matched };
+            }
         }
     }
     return undefined;
@@ -301,6 +394,7 @@ function install(getLanguageServerPort) {
     const allowedWebContentsIds = new Set();
     const baseWindowHubIds = new Set();
     const legacyBrowserWindowIds = new Set();
+    const destroyedWebContentsIds = new Set();
     const knownLegacyBrowserWebContents = new WeakSet();
     const observedWebContents = new WeakSet();
     const boundDiagnosticWebContents = new WeakSet();
@@ -332,7 +426,7 @@ function install(getLanguageServerPort) {
         boundDiagnosticWebContents.add(wc);
         const isOwnerDestroyed = () => {
             try {
-                const resolvedOwner = ownerWindow ?? findOwningPureBaseWindow(wc);
+                const resolvedOwner = ownerWindow ?? findOwningHubBaseWindow(wc)?.window;
                 if (resolvedOwner && isWindowDestroyedSafe(resolvedOwner))
                     return true;
                 if (typeof wc.isDestroyed === 'function' && wc.isDestroyed())
@@ -345,7 +439,7 @@ function install(getLanguageServerPort) {
         };
         const isKnownOrTrackedOwner = () => {
             const wcId = readWebContentsIdSafe(wc);
-            return (Boolean(findOwningPureBaseWindow(wc)) ||
+            return (Boolean(findOwningHubBaseWindow(wc)) ||
                 knownLegacyBrowserWebContents.has(wc) ||
                 (wcId !== undefined && allowedWebContentsIds.has(wcId)));
         };
@@ -385,6 +479,7 @@ function install(getLanguageServerPort) {
         const id = readWebContentsIdSafe(wc);
         if (id !== undefined) {
             const remove = () => {
+                destroyedWebContentsIds.add(id);
                 removeIdFromAllSets(id);
             };
             if (typeof readPropSafe(wc, 'once') === 'function')
@@ -394,9 +489,9 @@ function install(getLanguageServerPort) {
         }
         if (typeof readPropSafe(wc, 'on') === 'function') {
             const handleNavigation = (navigatedUrl) => {
-                const owningBase = findOwningPureBaseWindow(wc);
+                const owningBase = findOwningHubBaseWindow(wc);
                 if (owningBase) {
-                    syncWebContentsTracking(wc, owningBase, 'base-window', {
+                    syncWebContentsTracking(wc, owningBase.window, 'base-window', {
                         requireExplicitOrigin: true,
                         urlOverride: typeof navigatedUrl === 'string' ? navigatedUrl : undefined,
                     });
@@ -417,23 +512,30 @@ function install(getLanguageServerPort) {
             wc.on?.('did-finish-load', () => {
                 handleNavigation();
             });
+            wc.on?.('dom-ready', () => {
+                handleNavigation();
+            });
         }
     };
     const syncWebContentsTracking = (wc, ownerWindow, ownership, options) => {
         if (!wc)
             return;
         const id = readWebContentsIdSafe(wc);
-        if (isWebviewGuest(wc)) {
+        if ((id !== undefined && destroyedWebContentsIds.has(id)) || isWebviewGuest(wc) || isNonDefaultSession(wc)) {
             removeIdFromAllSets(id);
             return;
         }
         try {
             if (typeof wc.isDestroyed === 'function' && wc.isDestroyed()) {
+                if (id !== undefined)
+                    destroyedWebContentsIds.add(id);
                 removeIdFromAllSets(id);
                 return;
             }
         }
         catch {
+            if (id !== undefined)
+                destroyedWebContentsIds.add(id);
             removeIdFromAllSets(id);
             return;
         }
@@ -447,8 +549,8 @@ function install(getLanguageServerPort) {
         }
         const trackable = isTrackableHubWebContents(wc, options);
         if (ownership === 'base-window') {
+            activateBaseWindowHubMode();
             if (trackable && id !== undefined) {
-                activateBaseWindowHubMode();
                 baseWindowHubIds.add(id);
                 allowedWebContentsIds.add(id);
             }
@@ -491,17 +593,25 @@ function install(getLanguageServerPort) {
             }
         }
     };
-    const trackPureBaseWindow = (win) => {
-        if (isWindowDestroyedSafe(win) || !isPureBaseWindow(win))
-            return;
-        collectBaseWindowViews(readPropSafe(win, 'contentView'), win, new WeakSet());
+    const trackHubBaseWindow = (win, browserWindowSet) => {
+        const classified = classifyHubBaseWindow(win, browserWindowSet);
+        if (classified.kind === 'none')
+            return false;
+        activateBaseWindowHubMode();
+        if (classified.kind === 'shimmed') {
+            syncWebContentsTracking(classified.hubWebContents, win, 'base-window');
+            return true;
+        }
+        collectBaseWindowViews(classified.contentView, win, new WeakSet());
+        return true;
     };
     const trackLegacyBrowserWindow = (win, options) => {
         if (!win || isWindowDestroyedSafe(win))
             return;
-        if (isPureBaseWindow(win)) {
-            trackPureBaseWindow(win);
+        if (trackHubBaseWindow(win, options?.browserWindowSet))
             return;
+        if (!hubMode.baseWindowActive && hasAnyHubBaseWindow(options?.browserWindowSet)) {
+            activateBaseWindowHubMode();
         }
         if (hubMode.baseWindowActive)
             return;
@@ -513,28 +623,37 @@ function install(getLanguageServerPort) {
             bindDiagnosticsOnBlank: options?.bindDiagnosticsOnBlank,
         });
     };
+    const existingBrowserWindows = getAllBrowserWindows();
+    const initialBrowserWindowSet = new Set(existingBrowserWindows);
     for (const existingBase of getAllBaseWindows()) {
-        if (isPureBaseWindow(existingBase)) {
-            trackPureBaseWindow(existingBase);
-        }
+        trackHubBaseWindow(existingBase, initialBrowserWindowSet);
     }
-    if (!hubMode.baseWindowActive && typeof BrowserWindow?.getAllWindows === 'function') {
-        let existingBrowserWindows = [];
-        try {
-            const listed = BrowserWindow.getAllWindows();
-            if (Array.isArray(listed))
-                existingBrowserWindows = listed;
-        }
-        catch {
-            existingBrowserWindows = [];
-        }
+    if (!hubMode.baseWindowActive) {
         for (const existing of existingBrowserWindows) {
-            if (isTrackableWindowLike(existing)) {
-                trackLegacyBrowserWindow(existing);
-            }
+            trackLegacyBrowserWindow(existing, { browserWindowSet: initialBrowserWindowSet });
         }
     }
-    (0, ipc_bridge_1.registerCustomModelHandlers)({ allowedWebContentsIds, requireMainFrame: true });
+    const tryAdmitBaseWindowSender = (sender) => {
+        if (!isTrackableWebContentsLike(sender))
+            return false;
+        const id = readWebContentsIdSafe(sender);
+        if (id === undefined || destroyedWebContentsIds.has(id))
+            return false;
+        if (isWebviewGuest(sender) || isNonDefaultSession(sender))
+            return false;
+        const owningBase = findOwningHubBaseWindow(sender);
+        if (!owningBase)
+            return false;
+        syncWebContentsTracking(owningBase.ownedWebContents, owningBase.window, 'base-window', {
+            requireExplicitOrigin: true,
+        });
+        return allowedWebContentsIds.has(id);
+    };
+    (0, ipc_bridge_1.registerCustomModelHandlers)({
+        allowedWebContentsIds,
+        requireMainFrame: true,
+        onUnrecognizedSender: tryAdmitBaseWindowSender,
+    });
     // Registered before the vendor's ready callback, without replacing its startup,
     // updater, WSL integration, certificate policy, or window configuration.
     void app.whenReady().then(() => {
@@ -567,16 +686,16 @@ function install(getLanguageServerPort) {
         }
     });
     app.on('browser-window-focus', (_event, win) => {
-        if (isTrackableWindowLike(win) && isPureBaseWindow(win)) {
-            trackPureBaseWindow(win);
+        if (isTrackableWindowLike(win)) {
+            trackHubBaseWindow(win);
         }
     });
     app.on('web-contents-created', (_event, wc) => {
-        if (!isTrackableWebContentsLike(wc) || isWebviewGuest(wc))
+        if (!isTrackableWebContentsLike(wc) || isWebviewGuest(wc) || isNonDefaultSession(wc))
             return;
-        const owningBase = findOwningPureBaseWindow(wc);
+        const owningBase = findOwningHubBaseWindow(wc);
         if (owningBase) {
-            syncWebContentsTracking(wc, owningBase, 'base-window', {
+            syncWebContentsTracking(wc, owningBase.window, 'base-window', {
                 requireExplicitOrigin: true,
                 bindDiagnosticsOnBlank: true,
             });
