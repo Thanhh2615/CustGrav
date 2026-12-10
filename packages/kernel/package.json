@@ -1,6 +1,6 @@
 {
   "name": "@custgrav/kernel",
-  "version": "2.1.3",
+  "version": "2.1.4",
   "private": true,
   "description": "Pure TypeScript protocol kernel shared by CustGrav runtime and hub",
   "type": "module",

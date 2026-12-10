@@ -501,7 +501,7 @@ function readBuildInfo(): BuildInfoMetadata {
       /* try next fallback */
     }
   }
-  cachedBuildInfo = { version: '2.1.3', commit: '', branch: UPSTREAM_BRANCH };
+  cachedBuildInfo = { version: '2.1.4', commit: '', branch: UPSTREAM_BRANCH };
   return cachedBuildInfo;
 }
 

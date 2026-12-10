@@ -1,6 +1,6 @@
 {
   "name": "@custgrav/hub",
-  "version": "2.1.3",
+  "version": "2.1.4",
   "private": true,
   "description": "CustGrav multi-provider routing hub and web console",
   "type": "module",

@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.1.4] — 2026-12-10
+
+### Added
+- **English & Vietnamese Desktop UI Localization (`overlay`):** Added independent `Auto / Tiếng Việt / English` language preference (`#agy-ui-language`), live in-place `WeakMap`-backed DOM bindings without remounting modals or losing drafts, localized EN/VI host Settings and picker recognition (`host-dom-labels.ts`), HTML5 `translate="no"` + `lang` scoping on CustGrav roots, and structured live `UiError` handling across Settings, Model Manager, Diagnostics, Roles & Swarm, and Google Fleet.
+- **Orchestrator/Executor Roles & Swarm Management:** Added the 4-tab **Roles & Swarm** modal (**Models**, **Swarm**, **Advanced**, **Preview**), per-row **Swarm** toggles/badges, CLI flags (`custgrav models roles set`), and merge-only Swarm custom model suggestion support across vault, catalog, engine, and docs.
+
 ## [2.1.3] — 2026-12-09
 
 ### Fixed
