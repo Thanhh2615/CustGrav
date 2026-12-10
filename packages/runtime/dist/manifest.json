@@ -59,7 +59,7 @@
     },
     {
       "path": "engine/file-resolver.js",
-      "sha256": "7669979e4f21976fbcfd2a421328fe9b19f9a87f42ef9b6678272710727fd633"
+      "sha256": "c31788ccd3a8380642058dbfa95d8f1f504106c3bcb5d28dbbec99a1d68f8f87"
     },
     {
       "path": "engine/generation-probe.js",

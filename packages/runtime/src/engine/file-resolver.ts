@@ -668,9 +668,17 @@ function isWithinDirectory(parent: string, child: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+function invokeRealpath(target: string, realpathFn: typeof nodeFs.realpathSync): string {
+  const fn =
+    realpathFn === nodeFs.realpathSync && typeof nodeFs.realpathSync.native === 'function'
+      ? nodeFs.realpathSync.native
+      : realpathFn;
+  return path.resolve(fn(target));
+}
+
 function tryRealpath(target: string, realpathFn: typeof nodeFs.realpathSync): string | undefined {
   try {
-    return path.resolve(realpathFn(target));
+    return invokeRealpath(target, realpathFn);
   } catch {
     return undefined;
   }
@@ -1309,7 +1317,7 @@ export function readSafeLocalAttachment(localPath: string, options: SafeLocalFil
 
   let realPath: string;
   try {
-    realPath = path.resolve(realpathFn(resolvedPath));
+    realPath = invokeRealpath(resolvedPath, realpathFn);
   } catch {
     throw new LocalFileValidationError('Unable to resolve canonical local attachment path');
   }

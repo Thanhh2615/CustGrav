@@ -205,7 +205,14 @@ jobs:
             ['deploy', 'ps1'].join('\\.'),
             ['deploy', 'sh'].join('\\.'),
           ].join('|');
-          const attributionFiles = new Set(['README.md', 'README.vi.md', 'NOTICE', 'docs/index.md', 'docs/vi/index.md']);
+          const attributionFiles = new Set([
+            'README.md',
+            'README.vi.md',
+            'CHANGELOG.md',
+            'NOTICE',
+            'docs/index.md',
+            'docs/vi/index.md',
+          ]);
           const allowedUpstreamRef = new RegExp(
             `(?:https://github\\.com/)?vahapogut/${['antigravity', 'add', 'model'].join('-')}`,
             'gi',

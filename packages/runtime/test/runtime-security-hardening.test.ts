@@ -1537,6 +1537,40 @@ describe('Antigravity v2.39.0 git worktrees attachment validation', () => {
     ).toBe('export const nestedOk = true;\n');
   });
 
+  it.skipIf(process.platform !== 'win32')(
+    'admits valid git worktree when home/worktree path uses Windows 8.3 short path alias',
+    () => {
+      const base = makeTempDir('custgrav-worktree-short83-');
+      const shortBase = execFileSync('cmd.exe', ['/d', '/s', '/c', `for %I in ("${base}") do @echo %~sI`], {
+        encoding: 'utf8',
+        windowsHide: true,
+        windowsVerbatimArguments: true,
+      }).trim();
+      const fakeHome = path.join(shortBase, 'home');
+      const fakeAppData = path.join(fakeHome, 'AppData', 'Roaming');
+      const isolatedEnv: NodeJS.ProcessEnv = { APPDATA: fakeAppData, SystemDrive: 'C:' };
+
+      const repoDir = path.join(base, 'repo');
+      const wtDir = path.join(fakeHome, '.gemini', 'antigravity', 'worktrees', 'wt-83');
+      createRealGitRepoWithWorktrees(repoDir, [wtDir]);
+
+      const dotGitContent = fs.readFileSync(path.join(wtDir, '.git'), 'utf8');
+      const gitDirMatch = /^gitdir:\s*(.+)$/m.exec(dotGitContent);
+      expect(gitDirMatch?.[1]).toBeTruthy();
+      const gitDir = path.resolve(wtDir, (gitDirMatch?.[1] ?? '').trim());
+      const longDotGit = fs.realpathSync.native(path.join(wtDir, '.git'));
+      fs.writeFileSync(path.join(gitDir, 'gitdir'), `${longDotGit.replace(/\\/g, '/')}\n`, 'utf8');
+
+      const sysPrompt = ['<user_information>', 'Active Workspaces:', `- ${wtDir}`, '</user_information>'].join('\n');
+      expect(
+        extractActiveWorkspaceDirsFromSystemInstruction(
+          { systemInstruction: { parts: [{ text: sysPrompt }] } },
+          { homeDir: fakeHome, env: isolatedEnv },
+        ),
+      ).toEqual([wtDir]);
+    },
+  );
+
   it('rejects non-worktree dirs, unlinked metadata, .git metadata files, and symlink escapes under ~/.gemini/antigravity/worktrees/', () => {
     const base = makeTempDir('custgrav-worktree-reject-');
     const fakeHome = path.join(base, 'home');
