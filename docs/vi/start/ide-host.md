@@ -54,7 +54,7 @@ custgrav proxy stop
 
 > **Ẩn token mặc định (`--show-token`):** Để tránh làm lộ bearer token dài hạn vào log terminal hoặc đầu ra CI, các lệnh `custgrav proxy`, `custgrav zero-patch` và `custgrav up` mặc định ẩn chuỗi `/_addon/#token=<64-hex>` khỏi stdout và `--json`. Hãy dùng `--open` để mở trực tiếp trên trình duyệt, hoặc chỉ truyền `--show-token` khi bạn thực sự cần in URL quản lý kèm token.
 
-Phiên quản lý trên trình duyệt lưu token loopback trong `sessionStorage["custgrav-session-token"]` kèm kiểm tra origin và CSRF nghiêm ngặt. Ngay trong giao diện **Settings → Models & Usage**, nút **Restart** sẽ nạp lại runtime proxy và danh mục mô hình tại chỗ.
+Phiên quản lý trên trình duyệt lưu token loopback trong `sessionStorage["custgrav-session-token"]` kèm kiểm tra origin và CSRF nghiêm ngặt. Ngay trong giao diện **Settings → Models & Usage**, bạn có đầy đủ nút gạt **Orchestrator** / **Executor** / **Swarm**, nhãn **Swarm** trên từng dòng, hộp thoại **Roles & Swarm** gồm 4 tab (**Models**, **Swarm**, **Advanced**, **Preview**), và nút **Restart** để nạp lại runtime proxy cùng danh mục mô hình tại chỗ.
 
 ## 3. Áp dụng cấu hình Endpoint cho IDE
 
@@ -101,13 +101,14 @@ Lệnh này đăng ký `packages/cli/mcp/delegation.mjs` dưới khóa `"custom-
 
 ## 5. Quản lý mô hình & vai trò qua dòng lệnh
 
-Bạn có thể xem danh sách mô hình, gán vai trò Orchestrator/Executor trực quan qua `custgrav` (mục `4`) hoặc thao tác trực tiếp bằng lệnh:
+Bạn có thể xem danh sách mô hình, gán vai trò Orchestrator/Executor trực quan qua `custgrav` (mục `4`) hoặc cấu hình vai trò và mặc định Swarm trực tiếp bằng lệnh (gợi ý Swarm tùy chỉnh chỉ trộn bổ sung khi upstream trả về `native-swarm-suggested-models` và giữ nguyên `args.model` tường minh trên `/swarm`):
 
 ```bash
 custgrav models list --json
 custgrav models add --name "my-model" --provider openai --model gpt-4o --api-key-env OPENAI_API_KEY
 custgrav models roles show
 custgrav models roles model models/my-model orchestrator,executor
+custgrav models roles set --swarm-models models/my-model --swarm-default-worker my-model
 ```
 
 ## 6. Khôi phục cấu hình IDE gốc

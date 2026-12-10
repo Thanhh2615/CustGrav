@@ -7,6 +7,7 @@ exports.catalogModelSlug = catalogModelSlug;
 exports.matchesModelSlug = matchesModelSlug;
 exports.fallbackModelDisplayName = fallbackModelDisplayName;
 exports.catalogDisplayNames = catalogDisplayNames;
+exports.resolveEffectiveSwarmConfig = resolveEffectiveSwarmConfig;
 exports.extractEffortSlugGroup = extractEffortSlugGroup;
 exports.hasActiveNativePolicy = hasActiveNativePolicy;
 exports.previewEffectiveOrchestratorRoles = previewEffectiveOrchestratorRoles;
@@ -97,6 +98,121 @@ exports.DEFAULT_NATIVE_ORCHESTRATOR_ROLES = {
     orchestrators: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'claude-opus-5-5'],
     executors: ['gemini-4-hydrogen', 'claude-sonnet-5-5'],
 };
+function hasValidSwarmIdentity(identity) {
+    return (typeof identity?.catalogId === 'string' &&
+        identity.catalogId.trim().length > 0 &&
+        typeof identity?.placeholderId === 'string' &&
+        identity.placeholderId.trim().length > 0);
+}
+function exactUniqueSwarmLookup(models, selector) {
+    const matches = models.filter((model) => model.name === selector);
+    if (matches.length === 0)
+        return { status: 'missing' };
+    if (matches.length > 1)
+        return { status: 'ambiguous' };
+    const matched = matches[0];
+    return { status: matched.enabled !== false ? 'active' : 'disabled', model: matched };
+}
+/** Resolve effective Swarm suggested models & default worker status strictly lazily without importing subagent-models. */
+function resolveEffectiveSwarmConfig(models, config, resolveIdentity, resolveDefaultSelector) {
+    const hasSelected = Array.isArray(config?.swarmSuggestedModels) && config.swarmSuggestedModels.length > 0;
+    const mode = config?.includeCustomInSwarmSuggestedModels === true
+        ? hasSelected
+            ? 'selected'
+            : config.swarmSuggestedModels === undefined
+                ? 'all'
+                : 'off'
+        : 'off';
+    const identityCache = new Map();
+    const getIdentity = (model) => {
+        if (!identityCache.has(model)) {
+            identityCache.set(model, resolveIdentity(model));
+        }
+        return identityCache.get(model);
+    };
+    const defaultWorkerModel = typeof config?.swarmDefaultWorkerModel === 'string'
+        ? config.swarmDefaultWorkerModel.trim() || undefined
+        : undefined;
+    let defaultWorkerStatus = 'inherit';
+    let defaultWorkerResolvedName;
+    if (defaultWorkerModel) {
+        const lookup = resolveDefaultSelector
+            ? resolveDefaultSelector(models, defaultWorkerModel)
+            : exactUniqueSwarmLookup(models, defaultWorkerModel);
+        if (lookup.status === 'active' && lookup.model) {
+            defaultWorkerResolvedName = lookup.model.name;
+            defaultWorkerStatus = hasValidSwarmIdentity(getIdentity(lookup.model)) ? 'active' : 'unavailable';
+        }
+        else if (lookup.status === 'disabled') {
+            defaultWorkerStatus = 'disabled';
+        }
+        else {
+            defaultWorkerStatus = 'missing';
+        }
+    }
+    const suggestedModels = [];
+    const suggestedCatalogIds = [];
+    const unavailableModels = [];
+    const seenCatalogIds = new Set();
+    const recordEligibleModel = (savedName, model) => {
+        const identity = getIdentity(model);
+        if (!hasValidSwarmIdentity(identity)) {
+            unavailableModels.push(savedName);
+            return;
+        }
+        suggestedModels.push(savedName);
+        const catalogId = identity.catalogId.trim();
+        if (!seenCatalogIds.has(catalogId)) {
+            seenCatalogIds.add(catalogId);
+            suggestedCatalogIds.push(catalogId);
+        }
+    };
+    if (mode === 'selected') {
+        const modelsByName = new Map();
+        for (const model of models) {
+            if (typeof model.name !== 'string' || !model.name)
+                continue;
+            const bucket = modelsByName.get(model.name);
+            if (bucket)
+                bucket.push(model);
+            else
+                modelsByName.set(model.name, [model]);
+        }
+        const seenSavedNames = new Set();
+        for (const rawName of config.swarmSuggestedModels ?? []) {
+            const savedName = typeof rawName === 'string' ? rawName.trim() : '';
+            if (!savedName || seenSavedNames.has(savedName))
+                continue;
+            seenSavedNames.add(savedName);
+            const matches = modelsByName.get(savedName);
+            if (!matches || matches.length !== 1 || matches[0].enabled === false) {
+                unavailableModels.push(savedName);
+                continue;
+            }
+            recordEligibleModel(savedName, matches[0]);
+        }
+    }
+    else if (mode === 'all') {
+        const seenAllNames = new Set();
+        for (const model of models) {
+            if (model.enabled === false || typeof model.name !== 'string' || !model.name.trim())
+                continue;
+            if (seenAllNames.has(model.name))
+                continue;
+            seenAllNames.add(model.name);
+            recordEligibleModel(model.name, model);
+        }
+    }
+    return {
+        mode,
+        ...(defaultWorkerModel !== undefined ? { defaultWorkerModel } : {}),
+        ...(defaultWorkerResolvedName !== undefined ? { defaultWorkerResolvedName } : {}),
+        defaultWorkerStatus,
+        suggestedModels,
+        suggestedCatalogIds,
+        unavailableModels,
+    };
+}
 const EFFORT_SUFFIX_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const EFFORT_SUFFIX_PATTERN = EFFORT_SUFFIX_ORDER.join('|');
 const EFFORT_SLUG_REGEX = new RegExp(`^(.+)-(${EFFORT_SUFFIX_PATTERN})$`);

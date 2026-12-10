@@ -81,6 +81,7 @@ function createFixture(response: Response, models: unknown[] = [customModel]) {
 describe('preload compatibility under contextIsolation', () => {
   it('runs with Electron alone and preserves APIs exposed by the vendor preload', () => {
     const fixture = createFixture(new Response());
+    expect(preload).toContain("'./roles-swarm-modal'");
     expect(fixture.exposeInMainWorld).not.toHaveBeenCalled();
     expect(fixture.window.nativeStorage).toBe(fixture.vendorStorage);
     expect(Object.keys(fixture.window.nativeStorage)).toEqual(['getItems', 'updateItems']);

@@ -1,5 +1,8 @@
 /** Shared types, constants, runtime state, and IPC bridge for the sandboxed custom-model preload. */
 import { ipcRenderer } from 'electron';
+import { UiError, isUiError, message, type UiLanguagePref, type UiMessage, type UiText } from './i18n';
+
+export { UiError, isUiError };
 
 export interface CustomModelEntry {
   name: string;
@@ -109,6 +112,25 @@ export type OrchestratorRolesFallbackMode = 'auto' | 'never';
 export type OrchestratorRolesMergeMode = 'merge' | 'replace';
 export type OrchestratorRolesPlacement = 'append' | 'prepend';
 export type OrchestratorRoleIdMode = 'exact' | 'group' | 'both';
+export type SwarmSuggestedMode = 'off' | 'selected' | 'all';
+export type DefaultWorkerStatus = 'inherit' | 'active' | 'disabled' | 'unavailable' | 'missing';
+
+export interface SwarmModelCandidate {
+  name: string;
+  enabled?: boolean;
+  displayName?: string;
+  externalModelName?: string;
+}
+
+export interface EffectiveSwarmSummary {
+  mode: SwarmSuggestedMode;
+  defaultWorkerModel?: string;
+  defaultWorkerResolvedName?: string;
+  defaultWorkerStatus: DefaultWorkerStatus;
+  suggestedModels: string[];
+  suggestedCatalogIds: string[];
+  unavailableModels: string[];
+}
 
 export interface OrchestratorRoleListPair {
   orchestrators?: string[];
@@ -127,6 +149,7 @@ export interface OrchestratorRolesConfigEntry {
   exclude?: OrchestratorRoleListPair;
   swarmDefaultWorkerModel?: string;
   includeCustomInSwarmSuggestedModels?: boolean;
+  swarmSuggestedModels?: string[];
 }
 
 export interface OrchestratorRolesPayload {
@@ -134,7 +157,9 @@ export interface OrchestratorRolesPayload {
   config: OrchestratorRolesConfigEntry;
   defaults: OrchestratorRolesConfigEntry;
   effectiveRoles: { orchestrators: string[]; executors: string[] };
+  effectiveSwarm?: EffectiveSwarmSummary;
   configSource: 'default' | 'file' | 'corrupt-fallback';
+  revision?: string;
 }
 
 export interface ModelMetadataRefreshResult extends ActionResult {
@@ -277,6 +302,7 @@ export interface CustomModelsUiPrefs {
   showConfig: boolean;
   showDisabled: boolean;
   collapsedGroups: string[];
+  language?: UiLanguagePref;
   autoCheckUpdates?: boolean;
   skippedCommit?: string;
   lastUpdateCheckAt?: number;
@@ -372,7 +398,7 @@ export interface NativeMenuTokens {
 
 export interface QuotaCacheEntry {
   quota?: AccountQuota;
-  error?: string;
+  error?: UiText;
   at: number;
 }
 
@@ -381,6 +407,7 @@ export type PendingApplyScope = 'restart-required' | 'new-session' | 'next-reque
 export interface PendingApplyNotice {
   scope: PendingApplyScope;
   reason: string;
+  reasonMessage?: UiMessage;
 }
 
 export interface GoogleFleetPanel {
@@ -407,7 +434,7 @@ export interface PickerObserver {
   syncModelTriggerEffort: (sourceModels?: CustomModelEntry[]) => void;
   setupInjectionObserver: () => void;
   getCustomModelsForInjection: () => Promise<CustomModelEntry[]>;
-  notifyConfigChange: (scope: PendingApplyScope, reason: string) => void;
+  notifyConfigChange: (scope: PendingApplyScope, reason: UiText) => void;
   requestRestart: () => void;
 }
 
@@ -422,10 +449,11 @@ export interface PreloadState {
   customCatalogLabels: Map<string, string>;
   ambiguousCustomModels: Set<string>;
   pendingApplyNotice: PendingApplyNotice | undefined;
+  orchestratorRolesConfig: OrchestratorRolesPayload | null;
   onSyncModelTriggerEffort: (sourceModels?: CustomModelEntry[]) => void;
   onRenderCustomModelsList: () => Promise<void>;
   onModelsChanged: () => Promise<void>;
-  onNotifyConfigChange: (scope: PendingApplyScope, reason: string) => void;
+  onNotifyConfigChange: (scope: PendingApplyScope, reason: UiText) => void;
   onRequestRestart: () => void;
   onRenderGoogleFleet: () => void;
   onRefreshFleetQuotas: (force?: boolean) => Promise<void>;
@@ -450,6 +478,7 @@ export function createPreloadState(): PreloadState {
     customCatalogLabels: new Map<string, string>(),
     ambiguousCustomModels: new Set<string>(),
     pendingApplyNotice: undefined,
+    orchestratorRolesConfig: null,
     onSyncModelTriggerEffort: () => {},
     onRenderCustomModelsList: async () => {},
     onModelsChanged: async () => {},
@@ -496,10 +525,26 @@ export const storageAPI = {
     ipcRenderer.invoke('storage:get-orchestrator-roles-config'),
   saveOrchestratorRolesConfig: (
     config: OrchestratorRolesConfigEntry,
+    expectedRevision?: string,
   ): Promise<ActionResult & OrchestratorRolesPayload> =>
-    ipcRenderer.invoke('storage:save-orchestrator-roles-config', config),
-  resetOrchestratorRolesConfig: (): Promise<ActionResult & OrchestratorRolesPayload> =>
-    ipcRenderer.invoke('storage:reset-orchestrator-roles-config'),
+    expectedRevision === undefined
+      ? ipcRenderer.invoke('storage:save-orchestrator-roles-config', config)
+      : ipcRenderer.invoke('storage:save-orchestrator-roles-config', config, expectedRevision),
+  resetOrchestratorRolesConfig: (expectedRevision?: string): Promise<ActionResult & OrchestratorRolesPayload> =>
+    expectedRevision === undefined
+      ? ipcRenderer.invoke('storage:reset-orchestrator-roles-config')
+      : ipcRenderer.invoke('storage:reset-orchestrator-roles-config', expectedRevision),
+  setNativeRoles: (
+    name: string,
+    nativeRoles: ('orchestrator' | 'executor')[],
+    expectedNativeRoles: ('orchestrator' | 'executor')[],
+  ): Promise<ActionResult> =>
+    ipcRenderer.invoke('storage:save-custom-model', {
+      action: 'set-native-roles',
+      name,
+      expectedNativeRoles,
+      nativeRoles,
+    }),
   checkUpstreamUpdate: (): Promise<UpstreamUpdateResult> => ipcRenderer.invoke('storage:check-upstream-update'),
   applyUpstreamUpdate: (): Promise<ApplyUpdateResult> => ipcRenderer.invoke('storage:apply-upstream-update'),
   openUpstreamUrl: (url: string): Promise<ActionResult> => ipcRenderer.invoke('storage:open-upstream-url', url),
@@ -511,27 +556,57 @@ export const storageAPI = {
   }): Promise<GatewaySyncResult | undefined> => ipcRenderer.invoke('storage:sync-gateway-models', options),
 };
 
-export function requireSuccess<T extends ActionResult>(result: T): T {
-  if (!result?.success) throw new Error(result?.error || 'The operation could not be completed.');
+export function nonBlankText(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+export function requireSuccess<T extends ActionResult>(
+  result: T,
+  fallback: UiMessage = message('common.operationFailed'),
+): T {
+  if (!result || typeof result !== 'object' || Array.isArray(result) || result.success !== true) {
+    const err =
+      result && typeof result === 'object' && !Array.isArray(result)
+        ? (result as { error?: unknown }).error
+        : undefined;
+    if (typeof err === 'string' && err.trim()) {
+      throw new Error(err);
+    }
+    throw new UiError(fallback);
+  }
   return result;
 }
 
-export function assertIpcValue<T>(value: unknown, fallbackError: string): T {
-  if (value && typeof value === 'object' && 'success' in value && (value as { success?: unknown }).success === false) {
+export function assertIpcValue<T>(value: unknown, fallbackError: UiMessage = message('common.operationFailed')): T {
+  if (!value || typeof value !== 'object') {
+    throw new UiError(fallbackError);
+  }
+  if ('success' in value && (value as { success?: unknown }).success === false) {
     const err = (value as { error?: unknown }).error;
-    throw new Error(typeof err === 'string' && err.trim() ? err : fallbackError);
+    if (typeof err === 'string' && err.trim()) {
+      throw new Error(err);
+    }
+    throw new UiError(fallbackError);
+  }
+  if (!Array.isArray(value) && Object.keys(value).length === 0) {
+    throw new UiError(fallbackError);
   }
   return value as T;
 }
 
-export function assertIpcArray<T>(value: unknown, fallbackError: string): T[] {
+export function assertIpcArray<T>(value: unknown, fallbackError: UiMessage = message('common.operationFailed')): T[] {
   const checked = assertIpcValue<unknown>(value, fallbackError);
-  if (!Array.isArray(checked)) throw new Error(fallbackError);
+  if (!Array.isArray(checked)) throw new UiError(fallbackError);
   return checked as T[];
 }
 
-export function formatErrorMessage(error: unknown, fallback: string): string {
+export function formatErrorMessage(error: unknown, fallback: UiText = ''): UiText {
+  if (isUiError(error)) return error.uiMessage;
   if (error instanceof Error && error.message.trim()) return error.message;
+  if (error && typeof error === 'object' && 'message' in error) {
+    const rawMsg = (error as { message?: unknown }).message;
+    if (typeof rawMsg === 'string' && rawMsg.trim()) return rawMsg;
+  }
   if (typeof error === 'string') {
     const cleaned = error.replace(/^Error:\s*/i, '').trim();
     if (cleaned) return cleaned;

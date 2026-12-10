@@ -67,19 +67,20 @@ Metadata từ endpoint `/v1/models` hoặc OpenRouter thường xuyên thay đ�
 
 ## Vai trò Orchestrator & Executor bản địa
 
-Mô hình tùy chỉnh chỉ xuất hiện trong danh sách chọn **Orchestrator** hoặc **Executor** của Antigravity khi bạn đăng ký tường minh (`nativeRoles`):
+Mô hình tùy chỉnh chỉ xuất hiện trong bộ chọn **Orchestrator**, **Executor** hoặc danh sách gợi ý **Swarm** của Antigravity khi bạn đăng ký tường minh (`nativeRoles`, `swarmSuggestedModels`, hoặc `includeCustomInSwarmSuggestedModels`):
 
-- **Nút gạt 1 chạm trên UI:** Bấm trực tiếp nút **Orchestrator** hoặc **Executor** ngay trên dòng mô hình trong **Settings → Models & Usage** (hoặc chọn ở dropdown **Role pickers** trong phần cấu hình giao thức của hộp thoại Add/Edit Model).
-- **Menu chọn số & CLI:** Gõ `custgrav` rồi chọn mục `4` (*Gán vai trò Orchestrator / Executor*) để bấm chọn theo danh sách số thay vì nhớ ID nội bộ `models/<slug>`, hoặc chạy trực tiếp:
+- **Nút gạt 1 chạm & Nhãn trên UI:** Bấm trực tiếp nút **Orchestrator**, **Executor**, hoặc nút **Swarm** ngay trên dòng mô hình trong **Settings → Models & Usage** (dòng được chọn vào gợi ý Swarm sẽ hiển thị nhãn **Swarm**; hộp thoại Add/Edit Model cũng có dropdown **Role pickers** cho Orchestrator/Executor).
+- **Menu chọn số & CLI:** Gõ `custgrav` rồi chọn mục `4` (*Gán vai trò Orchestrator / Executor*) để bấm chọn theo danh sách số thay vì nhớ ID nội bộ `models/<slug>`, hoặc cấu hình cả vai trò lẫn Swarm trực tiếp qua CLI:
 
 ```bash
 custgrav models roles show
 custgrav models roles model models/my-model orchestrator,executor
 custgrav models roles set --mode merge --placement append --role-id-mode exact
+custgrav models roles set --swarm-models models/my-model --swarm-default-worker my-model
 custgrav models roles reset
 ```
 
-- **Tổng hợp theo catalog & hỗ trợ AICode Mendel:** CustGrav tự lọc bỏ các seed tĩnh không có mặt trong catalog upstream thực tế và chèn các model đã đăng ký vào cả phản hồi Cloud Code (`listExperiments`) lẫn AICode Mendel (`:fetchConfig`), cấu hình sâu qua nút **Orchestrator roles** hoặc tệp `~/.gemini/antigravity/orchestrator_roles_config.json`.
+- **Hộp thoại Roles & Swarm & Phạm vi (`orchestrator_roles_config.json`):** Tùy biến tổng hợp vai trò theo catalog thực tế và cấu hình Swarm qua nút **Roles & Swarm** gồm 4 tab (**Models**, **Swarm**, **Advanced**, **Preview**) hoặc tệp `~/.gemini/antigravity/orchestrator_roles_config.json`. Gợi ý Swarm tùy chỉnh hỗ trợ 3 chế độ (`off`, `selected` theo `model.name` chính xác trong `swarmSuggestedModels`, hoặc `all`) và luôn **chỉ trộn bổ sung (merge-only)** khi phản hồi Cloud Code (`listExperiments`) hoặc AICode Mendel (`:fetchConfig`) từ upstream đã có sẵn cờ `native-swarm-suggested-models` — không tự tổng hợp cờ khi upstream không trả về, không hoạt động như allowlist worker toàn host, và không bao giờ ghi đè `args.model` được chỉ định tường minh trên `/swarm` (`swarmDefaultWorkerModel` chỉ điền khi `args.model` bị bỏ trống/rỗng).
 
 ## Lưu API key an toàn
 

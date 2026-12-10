@@ -35,6 +35,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ModelStore = exports.ENCRYPTED_SECRET_PREFIX_RE = exports.writeCustomModelCatalog = void 0;
 exports.syncCustomModelCatalogFromDisk = syncCustomModelCatalogFromDisk;
+exports.statusError = statusError;
 exports.parseUrlOrigin = parseUrlOrigin;
 exports.normalizeModelConfig = normalizeModelConfig;
 exports.readModelConfig = readModelConfig;
@@ -47,6 +48,7 @@ exports.validateCredentialTransition = validateCredentialTransition;
 exports.getDefaultOrchestratorRolesConfig = getDefaultOrchestratorRolesConfig;
 exports.loadOrchestratorRolesConfigState = loadOrchestratorRolesConfigState;
 exports.loadOrchestratorRolesConfig = loadOrchestratorRolesConfig;
+exports.computeOrchestratorRolesRevision = computeOrchestratorRolesRevision;
 exports.saveOrchestratorRolesConfig = saveOrchestratorRolesConfig;
 exports.saveOrchestratorRolesConfigAsync = saveOrchestratorRolesConfigAsync;
 exports.resetOrchestratorRolesConfig = resetOrchestratorRolesConfig;
@@ -87,6 +89,10 @@ const GATEWAY_PRESERVED_LOCAL_FIELDS = [
     'maxRetries',
     'timeoutMs',
 ];
+/** Error carrying an HTTP-style status the IPC wrapper forwards to the renderer. */
+function statusError(status, message) {
+    return Object.assign(new Error(message), { status });
+}
 function parseUrlOrigin(value) {
     if (typeof value !== 'string' || !value.trim())
         return undefined;
@@ -335,6 +341,43 @@ function validateCredentialTransition({ next, existing, originChanged, suppliedA
         }
     }
     return { authModeChanged, prevAuthMode, nextAuthMode };
+}
+const MODEL_ROLES_CHANGED_MESSAGE = 'Saved model or its native roles changed. Reload and try again.';
+const GUARDED_MODEL_NAME_FORBIDDEN = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_GUARDED_MODEL_NAME_LENGTH = 128;
+function assertNativeRoleList(value, label) {
+    if (!Array.isArray(value) || value.length > 2 || Object.getOwnPropertySymbols(value).length > 0) {
+        throw statusError(400, `${label} must be an array of native roles`);
+    }
+    const seen = new Set();
+    const roles = [];
+    for (let i = 0; i < value.length; i++) {
+        const desc = Object.getOwnPropertyDescriptor(value, i);
+        if (!desc || 'get' in desc || 'set' in desc || !('value' in desc)) {
+            throw statusError(400, `${label} must contain distinct orchestrator or executor roles`);
+        }
+        const role = desc.value;
+        if ((role !== 'orchestrator' && role !== 'executor') || seen.has(role)) {
+            throw statusError(400, `${label} must contain distinct orchestrator or executor roles`);
+        }
+        seen.add(role);
+        roles.push(role);
+    }
+    return roles;
+}
+function assertGuardedNativeRolesInput(name, nativeRoles, expectedNativeRoles) {
+    if (typeof name !== 'string' ||
+        !name ||
+        name !== name.trim() ||
+        name.length > MAX_GUARDED_MODEL_NAME_LENGTH ||
+        /[\x00-\x1f\x7f]/.test(name) ||
+        GUARDED_MODEL_NAME_FORBIDDEN.has(name)) {
+        throw statusError(400, 'Invalid saved model name');
+    }
+    return {
+        nextSnapshot: assertNativeRoleList(nativeRoles, 'nativeRoles'),
+        expectedSnapshot: assertNativeRoleList(expectedNativeRoles, 'expectedNativeRoles'),
+    };
 }
 /** All writes are atomic read/modify/write operations serialized per store path. */
 class ModelStore {
@@ -648,6 +691,30 @@ class ModelStore {
         this.assertReasoningTarget(target);
         return this.withWriteLockAsync(() => this.applySetReasoningEffort(target, effort));
     }
+    applyGuardedSetNativeRoles(name, nativeRoles, expectedNativeRoles) {
+        const models = this.read();
+        const matches = models.filter((model) => model.name === name);
+        if (matches.length !== 1)
+            throw statusError(409, MODEL_ROLES_CHANGED_MESSAGE);
+        const index = models.indexOf(matches[0]);
+        const current = new Set(Array.isArray(matches[0].nativeRoles) ? matches[0].nativeRoles : []);
+        const expected = new Set(expectedNativeRoles);
+        if (current.size !== expected.size || [...expected].some((role) => !current.has(role))) {
+            throw statusError(409, MODEL_ROLES_CHANGED_MESSAGE);
+        }
+        const updated = { ...matches[0] };
+        if (nativeRoles.length > 0)
+            updated.nativeRoles = [...nativeRoles];
+        else
+            delete updated.nativeRoles;
+        const result = (0, schema_validator_1.validateCustomModel)(updated);
+        if (!result.valid)
+            throw new Error(result.error);
+        models[index] = updated;
+        writeJsonAtomic(this.filename, { models });
+        this.syncCatalog(models);
+        return redactModel(updated);
+    }
     applySetNativeRoles(name, nativeRoles) {
         const rawName = typeof name === 'string' ? name.trim() : '';
         if (!rawName)
@@ -673,8 +740,23 @@ class ModelStore {
     setModelNativeRoles(name, nativeRoles) {
         return this.withWriteLock(() => this.applySetNativeRoles(name, nativeRoles));
     }
-    setModelNativeRolesAsync(name, nativeRoles) {
-        return this.withWriteLockAsync(() => this.applySetNativeRoles(name, nativeRoles));
+    /**
+     * With `expectedNativeRoles` the write matches one exact saved name and compares the on-disk roles as an
+     * order-independent set (HTTP 409 on mismatch); without it the legacy alias-tolerant behavior applies.
+     */
+    setModelNativeRolesAsync(name, nativeRoles, expectedNativeRoles) {
+        if (expectedNativeRoles === undefined) {
+            return this.withWriteLockAsync(() => this.applySetNativeRoles(name, nativeRoles));
+        }
+        let nextSnapshot;
+        let expectedSnapshot;
+        try {
+            ({ nextSnapshot, expectedSnapshot } = assertGuardedNativeRolesInput(name, nativeRoles, expectedNativeRoles));
+        }
+        catch (error) {
+            return Promise.reject(error);
+        }
+        return this.withWriteLockAsync(() => this.applyGuardedSetNativeRoles(name, nextSnapshot, expectedSnapshot));
     }
     applyImport(payload) {
         const incoming = normalizeModelConfig(payload);
@@ -850,6 +932,9 @@ function cloneOrchestratorRolesConfig(config) {
         ...(exclude ? { exclude } : {}),
         ...(config.swarmDefaultWorkerModel ? { swarmDefaultWorkerModel: config.swarmDefaultWorkerModel } : {}),
         ...(config.includeCustomInSwarmSuggestedModels === true ? { includeCustomInSwarmSuggestedModels: true } : {}),
+        ...(config.swarmSuggestedModels && config.swarmSuggestedModels.length > 0
+            ? { swarmSuggestedModels: [...config.swarmSuggestedModels] }
+            : {}),
     };
 }
 function getDefaultOrchestratorRolesConfig() {
@@ -986,6 +1071,24 @@ async function withRolesLockAsync(filename, operation) {
         }
     });
 }
+const REVISION_PATTERN = /^[0-9a-f]{64}$/;
+const ROLES_CHANGED_MESSAGE = 'Roles & Swarm configuration changed. Reload and try again.';
+const ROLES_CORRUPT_MESSAGE = 'Roles & Swarm configuration file is invalid and using fallback defaults. Reset configuration before saving.';
+/** Deterministic SHA-256 over the canonical `[source, config]` JSON (sorted keys, array order preserved). */
+function computeOrchestratorRolesRevision(source, config) {
+    return (0, node_crypto_1.createHash)('sha256')
+        .update(JSON.stringify(canonicalValue([source, config])), 'utf8')
+        .digest('hex');
+}
+function normalizeExpectedRevision(value) {
+    const revision = typeof value === 'string' ? value.toLowerCase() : '';
+    if (!REVISION_PATTERN.test(revision))
+        throw statusError(400, 'expectedRevision must be a 64-character hex digest');
+    return revision;
+}
+function loadLockedRolesState(dataDirectory) {
+    return loadOrchestratorRolesConfigState(dataDirectory, { onWarn: () => undefined });
+}
 function saveOrchestratorRolesConfig(dataDirectory, input) {
     const validated = (0, schema_validator_1.validateOrchestratorRolesConfig)(input);
     if (!validated.valid || !validated.value) {
@@ -994,21 +1097,41 @@ function saveOrchestratorRolesConfig(dataDirectory, input) {
     const filename = orchestratorRolesConfigPath(dataDirectory);
     return withRolesLockSync(filename, () => applySaveRolesConfig(filename, validated.value));
 }
-async function saveOrchestratorRolesConfigAsync(dataDirectory, input) {
+async function saveOrchestratorRolesConfigAsync(dataDirectory, input, options) {
+    const expectedRevision = options?.expectedRevision === undefined ? undefined : normalizeExpectedRevision(options.expectedRevision);
     const validated = (0, schema_validator_1.validateOrchestratorRolesConfig)(input);
     if (!validated.valid || !validated.value) {
         throw new Error(validated.error || 'Invalid orchestrator roles configuration');
     }
     const filename = orchestratorRolesConfigPath(dataDirectory);
-    return withRolesLockAsync(filename, () => applySaveRolesConfig(filename, validated.value));
+    return withRolesLockAsync(filename, () => {
+        if (expectedRevision !== undefined) {
+            const { config, source } = loadLockedRolesState(dataDirectory);
+            if (source === 'corrupt-fallback')
+                throw statusError(409, ROLES_CORRUPT_MESSAGE);
+            if (computeOrchestratorRolesRevision(source, config) !== expectedRevision) {
+                throw statusError(409, ROLES_CHANGED_MESSAGE);
+            }
+        }
+        return applySaveRolesConfig(filename, validated.value);
+    });
 }
 function resetOrchestratorRolesConfig(dataDirectory) {
     const filename = orchestratorRolesConfigPath(dataDirectory);
     return withRolesLockSync(filename, () => applyResetRolesConfig(filename));
 }
-async function resetOrchestratorRolesConfigAsync(dataDirectory) {
+async function resetOrchestratorRolesConfigAsync(dataDirectory, options) {
+    const expectedRevision = options?.expectedRevision === undefined ? undefined : normalizeExpectedRevision(options.expectedRevision);
     const filename = orchestratorRolesConfigPath(dataDirectory);
-    return withRolesLockAsync(filename, () => applyResetRolesConfig(filename));
+    return withRolesLockAsync(filename, () => {
+        if (expectedRevision !== undefined) {
+            const { config, source } = loadLockedRolesState(dataDirectory);
+            if (computeOrchestratorRolesRevision(source, config) !== expectedRevision) {
+                throw statusError(409, ROLES_CHANGED_MESSAGE);
+            }
+        }
+        return applyResetRolesConfig(filename);
+    });
 }
 async function updateOrchestratorRolesConfigAsync(dataDirectory, mutator) {
     const filename = orchestratorRolesConfigPath(dataDirectory);

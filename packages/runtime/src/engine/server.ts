@@ -167,6 +167,7 @@ import {
   fallbackModelDisplayName,
   hasActiveNativePolicy,
   localModelSlug,
+  resolveEffectiveSwarmConfig,
   type OrchestratorRoleIds,
   type OrchestratorRolesPolicy,
 } from './model-catalog';
@@ -883,6 +884,55 @@ function buildRolesPolicy(
   };
 }
 
+/**
+ * Catalog IDs to merge into an existing `native-swarm-suggested-models` flag. `all` keeps the enabled-models
+ * behavior; `selected` only admits saved names that are unique in the raw file and enabled at runtime, and
+ * allocates identities lazily (never when nothing is eligible).
+ */
+function resolveSwarmSuggestedCatalogIds(
+  config: import('../vault/schema-validator').OrchestratorRolesConfig,
+  models: CustomModel[],
+  getIdentities: () => Map<string, ModelIdentity>,
+): string[] {
+  const enabledModels = models.filter((model) => model.enabled !== false);
+  if (enabledModels.length === 0) return [];
+  const isSelected = Array.isArray(config.swarmSuggestedModels) && config.swarmSuggestedModels.length > 0;
+  const identityFor = (model: { name: string }) => getIdentities().get(model.name);
+  if (typeof resolveEffectiveSwarmConfig === 'function') {
+    let candidates = enabledModels;
+    if (isSelected) {
+      if (!enabledModels.some((model) => config.swarmSuggestedModels?.includes(model.name))) return [];
+      const rawCounts = new Map<string, number>();
+      try {
+        for (const saved of readModelConfig(getCustomModelsPath())) {
+          rawCounts.set(saved.name, (rawCounts.get(saved.name) ?? 0) + 1);
+        }
+      } catch {
+        return [];
+      }
+      candidates = enabledModels.filter((model) => rawCounts.get(model.name) === 1);
+    }
+    return resolveEffectiveSwarmConfig(
+      candidates,
+      {
+        includeCustomInSwarmSuggestedModels: config.includeCustomInSwarmSuggestedModels,
+        swarmSuggestedModels: config.swarmSuggestedModels,
+      },
+      identityFor,
+    ).suggestedCatalogIds;
+  }
+  if (isSelected) return [];
+  const suggested: string[] = [];
+  const seen = new Set<string>();
+  for (const model of enabledModels) {
+    const identity = identityFor(model);
+    if (!identity?.placeholderId || !identity.catalogId || seen.has(identity.catalogId)) continue;
+    seen.add(identity.catalogId);
+    suggested.push(identity.catalogId);
+  }
+  return suggested;
+}
+
 function resolveRolesInterception(
   headers: http.IncomingHttpHeaders,
   dataDirectory: string,
@@ -903,26 +953,17 @@ function resolveRolesInterception(
   if (!hasOptedInModel && !policyActive && !includeSwarmSuggested) {
     return { active: false, roleIds: { orchestrators: [], executors: [] }, policy };
   }
+  let identities: Map<string, ModelIdentity> | undefined;
+  const getIdentities = () => (identities ??= modelIdentities(models));
   const roleIds =
     hasOptedInModel || policyActive
-      ? collectOptedInOrchestratorRoleIds(models, modelIdentities, { roleIdMode: config.roleIdMode })
+      ? collectOptedInOrchestratorRoleIds(models, getIdentities, { roleIdMode: config.roleIdMode })
       : { orchestrators: [], executors: [] };
   if (includeSwarmSuggested) {
-    const enabledModels = models.filter((model) => model.enabled !== false);
-    if (enabledModels.length > 0) {
-      const identities = modelIdentities(enabledModels);
-      const suggested: string[] = [];
-      const seen = new Set<string>();
-      for (const model of enabledModels) {
-        const identity = identities.get(model.name);
-        if (!identity?.placeholderId || !identity.catalogId || seen.has(identity.catalogId)) continue;
-        seen.add(identity.catalogId);
-        suggested.push(identity.catalogId);
-      }
-      if (suggested.length > 0) {
-        policy.includeCustomInSwarmSuggestedModels = true;
-        policy.swarmSuggestedCatalogIds = suggested;
-      }
+    const suggested = resolveSwarmSuggestedCatalogIds(config, models, getIdentities);
+    if (suggested.length > 0) {
+      policy.includeCustomInSwarmSuggestedModels = true;
+      policy.swarmSuggestedCatalogIds = suggested;
     }
   }
   if (!hasOptedInModel && !policyActive && !policy.includeCustomInSwarmSuggestedModels) {

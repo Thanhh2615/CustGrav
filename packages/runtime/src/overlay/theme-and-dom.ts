@@ -15,7 +15,24 @@ import {
   STATIC_ANTHROPIC_PROVIDERS,
   STATIC_GOOGLE_PROVIDERS,
   UI_PREFS_KEY,
+  formatErrorMessage,
 } from './types';
+import { matchesHostLabel, matchesHostLabelPrefix } from './host-dom-labels';
+import {
+  UiError,
+  UiText,
+  bindUiAttribute,
+  clearUiAttributeBinding,
+  formatUiMessage,
+  getBoundElementText,
+  message,
+  normalizeUiLanguage,
+  protectUiRoot,
+  registerTooltipBinding,
+  registerTooltipSyncHandler,
+  setUiElementText,
+} from './i18n';
+import type { UiMessageKey } from './ui-messages';
 
 export function formatProviderDisplayName(provider: string | undefined): string {
   const raw = String(provider || 'custom').trim();
@@ -113,17 +130,19 @@ function sanitizeCachedUpdateResult(raw: unknown): CustomModelsUiPrefs['lastUpda
   };
 }
 export function readUiPrefs(): CustomModelsUiPrefs {
-  const defaults: CustomModelsUiPrefs = { showConfig: true, showDisabled: true, collapsedGroups: [] };
+  const defaults: CustomModelsUiPrefs = { showConfig: true, showDisabled: true, collapsedGroups: [], language: 'auto' };
   try {
     const raw = window.localStorage?.getItem(UI_PREFS_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<CustomModelsUiPrefs>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return defaults;
     const prefs: CustomModelsUiPrefs = {
       showConfig: typeof parsed.showConfig === 'boolean' ? parsed.showConfig : true,
       showDisabled: typeof parsed.showDisabled === 'boolean' ? parsed.showDisabled : true,
       collapsedGroups: Array.isArray(parsed.collapsedGroups)
         ? parsed.collapsedGroups.filter((value): value is string => typeof value === 'string')
         : [],
+      language: normalizeUiLanguage(parsed.language),
     };
     if (typeof parsed.autoCheckUpdates === 'boolean') prefs.autoCheckUpdates = parsed.autoCheckUpdates;
     if (typeof parsed.skippedCommit === 'string' && /^[a-f0-9]{7,40}$/i.test(parsed.skippedCommit.trim())) {
@@ -156,8 +175,8 @@ export function syncConfigToolsVisibility(section: HTMLElement, showConfig: bool
 }
 export function nativeSwitchRow(
   id: string,
-  labelText: string,
-  descriptionText: string,
+  labelText: UiText,
+  descriptionText: UiText,
   checked: boolean,
   onToggle: (next: boolean) => void,
 ): { row: HTMLElement; button: HTMLButtonElement; desc: HTMLElement } {
@@ -188,17 +207,18 @@ export function nativeSwitchRow(
   return { row, button: toggle, desc };
 }
 
-const REASONING_EFFORT_DISPLAY: Record<string, string> = {
-  '': 'Default',
-  none: 'None',
-  minimal: 'Minimal',
-  low: 'Low',
-  medium: 'Medium',
-  high: 'High',
-  xhigh: 'Extra High',
-  max: 'Max',
-  ultra: 'Ultra',
-};
+const REASONING_EFFORT_KEYS = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+const EFFORT_MESSAGE_KEYS = new Map<string, UiMessageKey>([
+  ['', 'common.effortDefault'],
+  ['none', 'common.effortNone'],
+  ['minimal', 'common.effortMinimal'],
+  ['low', 'common.effortLow'],
+  ['medium', 'common.effortMedium'],
+  ['high', 'common.effortHigh'],
+  ['xhigh', 'common.effortXhigh'],
+  ['max', 'common.effortMax'],
+  ['ultra', 'common.effortUltra'],
+]);
 export function isMaskedSecret(value: unknown): boolean {
   return typeof value === 'string' && (value === '********' || /^\*{3,}$/.test(value));
 }
@@ -233,9 +253,14 @@ export function isOpenRouterModel(model?: Partial<CustomModelEntry>): boolean {
   const url = typeof model?.apiUrl === 'string' ? model.apiUrl.trim() : '';
   return /^https:\/\/openrouter\.ai(?:\/|$)/i.test(url);
 }
-export function reasoningEffortLabel(effort: unknown): string {
+export function reasoningEffortMessage(effort: unknown): UiText {
   const value = typeof effort === 'string' ? effort.trim() : '';
-  return REASONING_EFFORT_DISPLAY[value.toLowerCase()] || value || 'Default';
+  const key = EFFORT_MESSAGE_KEYS.get(value.toLowerCase());
+  if (key) return message(key);
+  return value || message('common.effortDefault');
+}
+export function reasoningEffortLabel(effort: unknown): string {
+  return formatUiMessage(reasoningEffortMessage(effort));
 }
 function isAdaptiveAnthropicOverlayModel(
   model: Partial<CustomModelEntry> | undefined,
@@ -256,27 +281,16 @@ export function reasoningEffortLevels(model?: Partial<CustomModelEntry>, presets
   const declared = Array.isArray(model?.supportedReasoningEfforts) ? model.supportedReasoningEfforts : undefined;
   if (declared?.length) {
     return [...new Set(declared)].filter(
-      (value): value is string =>
-        typeof value === 'string' &&
-        value.length > 0 &&
-        Object.prototype.hasOwnProperty.call(REASONING_EFFORT_DISPLAY, value),
+      (value): value is string => typeof value === 'string' && value.length > 0 && EFFORT_MESSAGE_KEYS.has(value),
     );
   }
   const effective = Array.isArray(model?.effectiveReasoningEfforts) ? model.effectiveReasoningEfforts : undefined;
   if (effective?.length) {
     const levels = [...new Set(effective)].filter(
-      (value): value is string =>
-        typeof value === 'string' &&
-        value.length > 0 &&
-        Object.prototype.hasOwnProperty.call(REASONING_EFFORT_DISPLAY, value),
+      (value): value is string => typeof value === 'string' && value.length > 0 && EFFORT_MESSAGE_KEYS.has(value),
     );
     for (const saved of [model?.reasoningEffort, model?.defaultReasoningEffort]) {
-      if (
-        typeof saved === 'string' &&
-        saved &&
-        !levels.includes(saved) &&
-        Object.prototype.hasOwnProperty.call(REASONING_EFFORT_DISPLAY, saved)
-      ) {
+      if (typeof saved === 'string' && saved && !levels.includes(saved) && EFFORT_MESSAGE_KEYS.has(saved)) {
         levels.push(saved);
       }
     }
@@ -285,7 +299,7 @@ export function reasoningEffortLevels(model?: Partial<CustomModelEntry>, presets
   const format = resolveModelApiFormat(model, presets);
   const allowMax = format === 'anthropic' || isOpenRouterModel(model);
   const adaptiveAnthropic = isAdaptiveAnthropicOverlayModel(model, presets);
-  return Object.keys(REASONING_EFFORT_DISPLAY).filter(
+  return REASONING_EFFORT_KEYS.filter(
     (value) =>
       value &&
       (!adaptiveAnthropic || (value !== 'minimal' && value !== 'xhigh')) &&
@@ -295,35 +309,52 @@ export function reasoningEffortLevels(model?: Partial<CustomModelEntry>, presets
         model?.defaultReasoningEffort === value),
   );
 }
-export function reasoningOptions(model?: Partial<CustomModelEntry>, presets?: ProviderPreset[]): [string, string][] {
+export function reasoningUiOptions(model?: Partial<CustomModelEntry>, presets?: ProviderPreset[]): [string, UiText][] {
   const declared = Array.isArray(model?.supportedReasoningEfforts) ? model.supportedReasoningEfforts : undefined;
   const levels = reasoningEffortLevels(model, presets);
   return [
     [
       '',
       model?.defaultReasoningEffort
-        ? `Default (${reasoningEffortLabel(model.defaultReasoningEffort)})`
-        : 'Provider default',
+        ? message('common.effortDefaultWith', { effort: reasoningEffortMessage(model.defaultReasoningEffort) })
+        : message('common.effortProviderDefault'),
     ],
-    ...levels.map((value): [string, string] => [
+    ...levels.map((value): [string, UiText] => [
       value,
-      value === 'none' && declared?.length ? 'Off' : reasoningEffortLabel(value),
+      value === 'none' && declared?.length ? message('common.effortOff') : reasoningEffortMessage(value),
     ]),
   ];
 }
-export function savedEffortLabel(model: Partial<CustomModelEntry>): string {
+export function reasoningOptions(model?: Partial<CustomModelEntry>, presets?: ProviderPreset[]): [string, string][] {
+  return reasoningUiOptions(model, presets).map(([value, caption]) => [value, formatUiMessage(caption)]);
+}
+export function savedEffortMessage(model: Partial<CustomModelEntry>): UiText {
   const current = model.reasoningEffort || model.defaultReasoningEffort;
-  return current === 'none' && model.supportedReasoningEfforts?.length ? 'Off' : reasoningEffortLabel(current);
+  return current === 'none' && model.supportedReasoningEfforts?.length
+    ? message('common.effortOff')
+    : reasoningEffortMessage(current);
+}
+export function savedEffortLabel(model: Partial<CustomModelEntry>): string {
+  return formatUiMessage(savedEffortMessage(model));
 }
 export function renderReasoningLabel(value: HTMLElement, trigger: HTMLElement, model: Partial<CustomModelEntry>): void {
-  const label = savedEffortLabel(model);
+  const effortMsg = savedEffortMessage(model);
+  const label = formatUiMessage(effortMsg);
   if (value.dataset.effortLabel !== label) {
     value.dataset.effortLabel = label;
-    value.textContent = label;
   }
+  setUiElementText(value, effortMsg);
   if (trigger instanceof HTMLButtonElement) {
-    trigger.setAttribute('aria-label', `Thinking effort for ${model.displayName || model.name}: ${label}`);
+    bindUiAttribute(
+      trigger,
+      'aria-label',
+      message('picker.thinkingEffortFor', {
+        model: model.displayName || model.name || '',
+        effort: effortMsg,
+      }),
+    );
   } else {
+    clearUiAttributeBinding(trigger, 'aria-label');
     trigger.removeAttribute('aria-label');
   }
 }
@@ -489,7 +520,8 @@ export function findNativeEffortRow(menu: HTMLElement, requireUnselected = false
       isOwnedByMenu(node, menu) &&
       !node.closest('.agy-reasoning-control, .agy-reasoning-panel') &&
       node.getAttribute('aria-haspopup') === 'menu' &&
-      !/^(?:View\s+Usage|Main\s+Agent|Orchestrator)$/i.test(rowOriginalText(node).trim()),
+      !/^(?:Main\s+Agent|Orchestrator)$/i.test(rowOriginalText(node).trim()) &&
+      !matchesHostLabel('viewUsage', rowOriginalText(node)),
   );
   const unselectedPopupRow = popupRows.find((row) => !isNativeMenuRowSelected(row));
   if (unselectedPopupRow) return unselectedPopupRow;
@@ -517,7 +549,7 @@ export function createChevronIcon(menu: HTMLElement): SVGSVGElement {
       (node) =>
         isOwnedByMenu(node, menu) &&
         !node.closest('.agy-reasoning-control, .agy-reasoning-panel') &&
-        (node.getAttribute('aria-haspopup') === 'menu' || /^View\s+Usage/i.test(rowOriginalText(node).trim())),
+        (node.getAttribute('aria-haspopup') === 'menu' || matchesHostLabel('viewUsage', rowOriginalText(node))),
     );
   const nativeSvgs = nativeSubRow ? Array.from(nativeSubRow.querySelectorAll('svg')) : [];
   const candidate = nativeSvgs[nativeSvgs.length - 1];
@@ -546,7 +578,7 @@ export function createCheckIcon(menu: HTMLElement): SVGSVGElement {
     const hasPopup = node.getAttribute('aria-haspopup');
     if (hasPopup && hasPopup !== 'false') return false;
     const text = rowOriginalText(node).trim();
-    if (/^(?:View\s+Usage|Main\s+Agent)$/i.test(text)) return false;
+    if (/^Main\s+Agent$/i.test(text) || matchesHostLabel('viewUsage', text)) return false;
     return Boolean(
       node.querySelector(':scope > .ml-auto.shrink-0 svg') || node.querySelector(':scope > svg:last-child'),
     );
@@ -657,7 +689,8 @@ export function sampleNativeMenuTokens(menu: HTMLElement, headerEl: HTMLElement 
       isOwnedByMenu(node, menu) &&
       !node.closest('.agy-reasoning-control, .agy-reasoning-panel') &&
       !node.querySelector('.agy-reasoning-control') &&
-      !/^(?:View\s+Usage|Main\s+Agent)$/i.test(rowOriginalText(node).trim()),
+      !/^Main\s+Agent$/i.test(rowOriginalText(node).trim()) &&
+      !matchesHostLabel('viewUsage', rowOriginalText(node)),
   );
   const unselectedRow =
     findNativeEffortRow(menu, true) ||
@@ -822,15 +855,15 @@ export function syncPickerCache(state: PreloadState, models: CustomModelEntry[])
 export function element<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className = '',
-  text = '',
+  text: UiText = '',
 ): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
   node.className = className;
-  if (text) node.textContent = text;
+  if (text !== '') setUiElementText(node, text);
   return node;
 }
-export function setStatus(target: HTMLElement, text: string, error = false): void {
-  target.textContent = text;
+export function setStatus(target: HTMLElement, text: UiText, error = false): void {
+  setUiElementText(target, text);
   target.classList.add('agy-status');
   target.classList.toggle('agy-error', error);
 }
@@ -859,7 +892,7 @@ export interface ButtonOptions {
   keepDisabled?: () => boolean;
 }
 export function button(
-  label: string,
+  label: UiText,
   action: () => void | Promise<void>,
   status?: HTMLElement,
   primary = false,
@@ -879,7 +912,7 @@ export function button(
       await action();
     } catch (error) {
       const target = status || document.getElementById('agy-main-status');
-      if (target) setStatus(target, error instanceof Error ? error.message : String(error), true);
+      if (target) setStatus(target, formatErrorMessage(error, message('common.operationFailed')), true);
     } finally {
       delete node.dataset.agyBusy;
       if (node.dataset.agyLocked !== 'true' && !options?.keepDisabled?.()) {
@@ -889,7 +922,7 @@ export function button(
   });
   return node;
 }
-export function field(parent: HTMLElement, title: string, id: string, value = '', type = 'text'): HTMLInputElement {
+export function field(parent: HTMLElement, title: UiText, id: string, value = '', type = 'text'): HTMLInputElement {
   const label = element('label', 'agy-field');
   label.htmlFor = id;
   label.append(element('span', '', title));
@@ -904,9 +937,9 @@ export function field(parent: HTMLElement, title: string, id: string, value = ''
 }
 export function selectField(
   parent: HTMLElement,
-  title: string,
+  title: UiText,
   id: string,
-  options: [string, string][],
+  options: [string, UiText][],
   value: string,
 ): HTMLSelectElement {
   const label = element('label', 'agy-field');
@@ -924,7 +957,7 @@ export function selectField(
   parent.append(label);
   return select;
 }
-export function jsonField(parent: HTMLElement, title: string, id: string, value: unknown): HTMLTextAreaElement {
+export function jsonField(parent: HTMLElement, title: UiText, id: string, value: unknown): HTMLTextAreaElement {
   const label = element('label', 'agy-field');
   label.htmlFor = id;
   label.append(element('span', '', title));
@@ -940,10 +973,10 @@ export function jsonField(parent: HTMLElement, title: string, id: string, value:
 }
 export function textAreaField(
   parent: HTMLElement,
-  title: string,
+  title: UiText,
   id: string,
   value: unknown,
-  placeholder: string,
+  placeholder: UiText,
 ): HTMLTextAreaElement {
   const label = element('label', 'agy-field');
   label.htmlFor = id;
@@ -952,14 +985,14 @@ export function textAreaField(
   input.id = id;
   input.rows = 3;
   input.value = typeof value === 'string' ? value : '';
-  input.placeholder = placeholder;
+  bindUiAttribute(input, 'placeholder', placeholder);
   label.append(input);
   parent.append(label);
   return input;
 }
-export function attachFieldInfo(control: HTMLElement, tipText: string): void {
+export function attachFieldInfo(control: HTMLElement, tipText: UiText): void {
   const label = control.closest('label.agy-field');
-  const titleNode = label?.firstElementChild;
+  const titleNode = label?.firstElementChild as HTMLElement | null;
   if (!label || !titleNode) return;
   let head = label.querySelector<HTMLElement>(':scope > .agy-field-head');
   if (!head) {
@@ -974,7 +1007,8 @@ export function attachFieldInfo(control: HTMLElement, tipText: string): void {
   }
   const infoBtn = element('button', 'agy-field-info') as HTMLButtonElement;
   infoBtn.type = 'button';
-  infoBtn.setAttribute('aria-label', `About ${titleNode.textContent || 'field'}`);
+  const titleText = getBoundElementText(titleNode) ?? 'field';
+  bindUiAttribute(infoBtn, 'aria-label', message('common.aboutField', { field: titleText }));
   infoBtn.append(createNativeSvg(NATIVE_INFO_PATH, 14));
   infoBtn.addEventListener('click', (event) => {
     event.preventDefault();
@@ -983,7 +1017,7 @@ export function attachFieldInfo(control: HTMLElement, tipText: string): void {
   attachTooltip(infoBtn, tipText);
   head.append(infoBtn);
 }
-export function createFormSection(parent: HTMLElement, title: string, tipText?: string): HTMLElement {
+export function createFormSection(parent: HTMLElement, title: UiText, tipText?: UiText): HTMLElement {
   const section = element('section', 'agy-form-section');
   const head = element('div', 'agy-form-section-head');
   const heading = element('h3', 'agy-form-section-title', title);
@@ -991,7 +1025,7 @@ export function createFormSection(parent: HTMLElement, title: string, tipText?: 
   if (tipText) {
     const infoBtn = element('button', 'agy-field-info') as HTMLButtonElement;
     infoBtn.type = 'button';
-    infoBtn.setAttribute('aria-label', `About ${title}`);
+    bindUiAttribute(infoBtn, 'aria-label', message('common.aboutField', { field: title }));
     infoBtn.append(createNativeSvg(NATIVE_INFO_PATH, 14));
     attachTooltip(infoBtn, tipText);
     head.append(infoBtn);
@@ -1002,7 +1036,7 @@ export function createFormSection(parent: HTMLElement, title: string, tipText?: 
 }
 export interface SegmentedTabItem {
   id: string;
-  label: string;
+  label: UiText;
   panel: HTMLElement;
 }
 export function createSegmentedTabs(
@@ -1026,10 +1060,9 @@ export function createSegmentedTabs(
   for (const item of items) {
     const tabId = `agy-tab-${item.id}`;
     const panelId = `agy-tabpanel-${item.id}`;
-    const btn = element('button', 'agy-tab') as HTMLButtonElement;
+    const btn = element('button', 'agy-tab', item.label) as HTMLButtonElement;
     btn.type = 'button';
     btn.id = tabId;
-    btn.textContent = item.label;
     btn.setAttribute('role', 'tab');
     btn.setAttribute('aria-controls', panelId);
     item.panel.id = panelId;
@@ -1060,22 +1093,24 @@ export function createSegmentedTabs(
   apply(current);
   return { nav, select: apply, activeId: () => current };
 }
-export function readJson(input: HTMLTextAreaElement, title: string): Record<string, unknown> | undefined {
+export function readJson(input: HTMLTextAreaElement, title: UiText): Record<string, unknown> | undefined {
   if (!input.value.trim()) return undefined;
   try {
     const value = JSON.parse(input.value);
     if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error();
     return value;
   } catch {
-    throw new Error(`${title} must be a JSON object.`);
+    throw new UiError(message('common.validationJsonObject', { field: title }));
   }
 }
-export function readNumber(input: HTMLInputElement, title: string, minimum = 0): number | undefined {
-  if (input.validity?.badInput) throw new Error(`${title} must be a whole number of at least ${minimum}.`);
+export function readNumber(input: HTMLInputElement, title: UiText, minimum = 0): number | undefined {
+  if (input.validity?.badInput) {
+    throw new UiError(message('common.validationMinInteger', { field: title, min: minimum }));
+  }
   if (!input.value.trim()) return undefined;
   const value = Number(input.value);
   if (!Number.isSafeInteger(value) || value < minimum)
-    throw new Error(`${title} must be a whole number of at least ${minimum}.`);
+    throw new UiError(message('common.validationMinInteger', { field: title, min: minimum }));
   return value;
 }
 export function validUrl(value: string): string {
@@ -1083,10 +1118,10 @@ export function validUrl(value: string): string {
   try {
     url = new URL(value.trim());
   } catch {
-    throw new Error('Enter a complete http:// or https:// API URL.');
+    throw new UiError(message('common.validationInvalidUrl'));
   }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
-    throw new Error('Use an HTTP or HTTPS URL. Enter credentials in the API key field.');
+    throw new UiError(message('common.validationUrlCredentials'));
   return value.trim();
 }
 export function installStyles(): void {
@@ -1114,6 +1149,8 @@ export function installStyles(): void {
     .agy-controls-card{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
     .agy-control-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 16px;border-left:1px solid var(--border,rgb(255 255 255 / 0.06))}
     .agy-controls-card>.agy-control-row:first-child{border-left:none}
+    .agy-controls-card>.agy-control-row.agy-span-all{grid-column:1 / -1;border-left:none;border-top:1px solid var(--border,rgb(255 255 255 / 0.06))}
+    #agy-custom-models-section #agy-ui-language{width:auto;min-width:150px;flex-shrink:0}
     .agy-control-copy{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto}
     .agy-control-label{font-size:var(--text-compact,13px);line-height:1.38;font-weight:var(--font-weight-medium,500);color:var(--foreground,#ededed)}
     .agy-control-desc{font-size:var(--text-sm,12px);line-height:1.333333}
@@ -1249,7 +1286,7 @@ export function installStyles(): void {
     #agy-custom-models-section input[type=checkbox]:focus-visible,#agy-modal-overlay input[type=checkbox]:focus-visible,.agy-modal-overlay input[type=checkbox]:focus-visible{outline:2px solid var(--nux-focus-ring,var(--focus-ring-color,color-mix(in srgb,var(--primary,var(--agy-primary-fb)) 55%,transparent)));outline-offset:2px;box-shadow:none}
     #agy-custom-models-section input::placeholder,#agy-modal-overlay input::placeholder,#agy-modal-overlay textarea::placeholder,.agy-modal-overlay input::placeholder,.agy-modal-overlay textarea::placeholder{color:var(--placeholder,var(--muted-foreground,var(--agy-muted-fb)))}
     #agy-modal-overlay input,#agy-modal-overlay select,#agy-modal-overlay textarea,.agy-modal-overlay input,.agy-modal-overlay select,.agy-modal-overlay textarea{color:var(--foreground,#ededed);background-color:var(--muted,rgb(255 255 255 / 0.04));border-color:var(--border,rgb(255 255 255 / 0.08))}
-    #agy-modal-overlay select option,.agy-modal-overlay select option{background-color:var(--card,#161618);color:var(--foreground,#ededed)}
+    #agy-custom-models-section select option,#agy-modal-overlay select option,.agy-modal-overlay select option{background-color:var(--card,#161618);color:var(--foreground,#ededed)}
     #agy-modal-overlay textarea,.agy-modal-overlay textarea{height:auto;padding:8px 12px;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:var(--text-sm,12px);line-height:1.45;resize:vertical}
     #agy-modal-overlay input[type=checkbox],.agy-modal-overlay input[type=checkbox]{width:auto;height:auto;accent-color:var(--primary,var(--agy-primary-fb))}
     #agy-modal-overlay,.agy-modal-overlay{position:fixed;inset:0;z-index:999999;background:var(--scrim,rgb(0 0 0 / 0.66));backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:24px;color:var(--foreground,#ededed)}
@@ -1391,13 +1428,32 @@ export function installStyles(): void {
     .agy-reasoning-check{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;margin-left:16px;flex-shrink:0;color:inherit;opacity:0}
     .agy-reasoning-check[data-selected="true"]{opacity:1}
     .agy-reasoning-error{flex-shrink:0;padding:4px 8px 2px;font-size:var(--text-sm,12px);color:var(--error,var(--agy-error-fb));overflow-wrap:anywhere}.agy-reasoning-error:empty{display:none}
-    @media(max-width:680px){.agy-controls-card{grid-template-columns:1fr}.agy-control-row{border-left:none;border-top:1px solid var(--border,rgb(255 255 255 / 0.06))}.agy-controls-card>.agy-control-row:first-child{border-top:none}.agy-grid,.agy-grid-3{grid-template-columns:1fr}.agy-effort-checks,.agy-stat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.agy-modal-head,.agy-modal-body,.agy-modal-foot{padding-left:16px;padding-right:16px}.agy-row .agy-actions{width:100%}.agy-choice-specs{display:none}}
-    @media(prefers-reduced-motion:reduce){#agy-custom-models-section *,#agy-apply-notice,#agy-modal-overlay *,.agy-modal-overlay *,#agy-update-toast,#agy-update-toast *,.agy-reasoning-panel,.agy-reasoning-panel *,.agy-reasoning-trigger,.agy-model-search-input{transition:none!important;animation:none!important}}
+    .agy-pill-swarm{color:var(--agy-brand-start,#34d399);font-weight:var(--font-weight-medium,500)}
+    .agy-role-list{display:flex;flex-direction:column;gap:8px;max-height:320px;overflow-y:auto}
+    .agy-role-counters{font-variant-numeric:tabular-nums}
+    .agy-role-meta{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+    .agy-role-badge{font-size:var(--text-xs,11px)}
+    .agy-role-actions{flex-shrink:0}
+    .agy-swarm-callout{display:flex;flex-direction:column;gap:6px}
+    .agy-swarm-radiogroup{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+    .agy-swarm-radio{min-width:96px}
+    .agy-swarm-chips{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+    .agy-swarm-default-row{margin-top:4px}
+    .agy-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 6px 2px 10px;border:1px solid var(--border,rgb(255 255 255 / 0.12));border-radius:9999px;background:var(--muted,rgb(255 255 255 / 0.04));color:var(--secondary-foreground,#bcbdc6);font-size:var(--text-xs,11px)}
+    .agy-chip-label{white-space:nowrap}
+    .agy-chip-status{color:var(--agy-warn-fb,#e5a93c)}
+    .agy-btn.agy-button-xs.agy-chip-remove{width:18px;height:18px;padding:0;border-radius:9999px}
+    .agy-preview-cards{margin:4px 0 8px}
+    .agy-preview-note{margin:0 0 8px}
+    @media(max-width:680px){.agy-controls-card{grid-template-columns:1fr}.agy-control-row{border-left:none;border-top:1px solid var(--border,rgb(255 255 255 / 0.06))}.agy-controls-card>.agy-control-row:first-child{border-top:none}.agy-grid,.agy-grid-3{grid-template-columns:1fr}.agy-effort-checks,.agy-stat-grid,.agy-preview-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.agy-modal-head,.agy-modal-body,.agy-modal-foot{padding-left:16px;padding-right:16px}.agy-row .agy-actions,.agy-role-row .agy-role-actions{width:100%}.agy-swarm-radiogroup{gap:6px}.agy-choice-specs{display:none}}
+    @media(prefers-reduced-motion:reduce){#agy-custom-models-section *,#agy-apply-notice,#agy-modal-overlay *,.agy-modal-overlay *,#agy-update-toast,#agy-update-toast *,.agy-reasoning-panel,.agy-reasoning-panel *,.agy-reasoning-trigger,.agy-model-search-input,.agy-chip,.agy-chip-remove,.agy-swarm-radio,.agy-role-row{transition:none!important;animation:none!important}}
   `;
   document.head.append(style);
 }
 let tooltipGlobalListenersInstalled = false;
+let activeTooltipOwner: HTMLElement | undefined;
 export function hideUiTooltip(): void {
+  activeTooltipOwner = undefined;
   const tip = document.getElementById('agy-ui-tooltip');
   if (tip) tip.hidden = true;
 }
@@ -1408,10 +1464,22 @@ function ensureUiTooltip(): HTMLElement {
     tip.id = 'agy-ui-tooltip';
     tip.setAttribute('role', 'tooltip');
     tip.hidden = true;
+    protectUiRoot(tip);
     document.body.append(tip);
   }
   if (!tooltipGlobalListenersInstalled) {
     tooltipGlobalListenersInstalled = true;
+    registerTooltipSyncHandler(() => {
+      const openTip = document.getElementById('agy-ui-tooltip');
+      if (!openTip || openTip.hidden || !activeTooltipOwner) return;
+      if (!activeTooltipOwner.isConnected) {
+        activeTooltipOwner = undefined;
+        openTip.hidden = true;
+        return;
+      }
+      protectUiRoot(openTip);
+      setUiElementText(openTip, activeTooltipOwner.dataset.agyTooltip || '');
+    });
     window.addEventListener('scroll', hideUiTooltip, true);
     window.addEventListener('pointerdown', hideUiTooltip, true);
     window.addEventListener('keydown', (event) => {
@@ -1421,16 +1489,27 @@ function ensureUiTooltip(): HTMLElement {
   }
   return tip;
 }
-export function attachTooltip<T extends HTMLElement>(node: T, text: string): T {
-  node.dataset.agyTooltip = text;
-  node.setAttribute('aria-description', text);
+export function attachTooltip<T extends HTMLElement>(node: T, text: UiText): T {
+  const formatted = formatUiMessage(text);
+  node.dataset.agyTooltip = formatted;
+  node.setAttribute('aria-description', formatted);
+  registerTooltipBinding(node, text);
+  if (activeTooltipOwner === node) {
+    const openTip = document.getElementById('agy-ui-tooltip');
+    if (openTip && !openTip.hidden) {
+      protectUiRoot(openTip);
+      setUiElementText(openTip, formatted);
+    }
+  }
   if (node.dataset.agyTooltipBound === '1') return node;
   node.dataset.agyTooltipBound = '1';
   const show = () => {
     const content = node.dataset.agyTooltip;
     if (!content || !node.isConnected) return;
     const tip = ensureUiTooltip();
-    tip.textContent = content;
+    activeTooltipOwner = node;
+    protectUiRoot(tip);
+    setUiElementText(tip, content);
     tip.style.left = '0px';
     tip.style.top = '0px';
     tip.hidden = false;
@@ -1527,14 +1606,14 @@ function onModalDocumentKeyDown(event: KeyboardEvent): void {
 
 export function openModal(
   state: PreloadState,
-  title: string,
-  options?: { subtitle?: string; size?: 'sm' | 'md' | 'lg'; stacked?: boolean },
+  title: UiText,
+  options?: { subtitle?: UiText; size?: 'sm' | 'md' | 'lg'; stacked?: boolean },
 ): {
   body: HTMLElement;
   status: HTMLElement;
   footer: HTMLElement;
   close: () => void;
-  setSubtitle: (text: string) => void;
+  setSubtitle: (text: UiText) => void;
 } {
   hideUiTooltip();
   pruneDisconnectedModals();
@@ -1553,6 +1632,7 @@ export function openModal(
   const stackId = ++modalStackSeq;
   const overlay = element('div', stacked ? 'agy-modal-overlay agy-modal-stacked' : 'agy-modal-overlay');
   if (!stacked) overlay.id = 'agy-modal-overlay';
+  protectUiRoot(overlay);
   const card = element('div', 'agy-modal-card agy-dialog');
   if (!stacked) card.id = 'agy-modal-card';
   if (options?.size && options.size !== 'md') card.dataset.size = options.size;
@@ -1589,7 +1669,7 @@ export function openModal(
     },
   };
   const close = entry.close;
-  const closeBtn = button('Close', close, undefined, false, 'xs', { bypassBusyGuard: true });
+  const closeBtn = button(message('common.close'), close, undefined, false, 'xs', { bypassBusyGuard: true });
   closeBtn.classList.add('agy-btn-ghost');
   header.append(headCopy, closeBtn);
   const body = element('div', 'agy-modal-body');
@@ -1616,19 +1696,19 @@ export function openModal(
     status,
     footer,
     close,
-    setSubtitle: (text: string) => {
-      subtitle.textContent = text;
+    setSubtitle: (text: UiText) => {
+      setUiElementText(subtitle, text);
     },
   };
 }
 
 export interface ConfirmModalOptions {
-  title: string;
-  subtitle?: string;
-  message: string;
-  detail?: string;
-  confirmLabel: string;
-  cancelLabel?: string;
+  title: UiText;
+  subtitle?: UiText;
+  message: UiText;
+  detail?: UiText;
+  confirmLabel: UiText;
+  cancelLabel?: UiText;
   tone?: 'danger' | 'primary' | 'default';
   stacked?: boolean;
   size?: 'sm' | 'md' | 'lg';
@@ -1643,7 +1723,7 @@ export function openConfirmModal(state: PreloadState, options: ConfirmModalOptio
   });
   body.append(element('p', '', options.message));
   if (options.detail) body.append(element('p', 'agy-muted', options.detail));
-  const cancelBtn = button(options.cancelLabel || 'Cancel', close, undefined, false, 'sm', {
+  const cancelBtn = button(options.cancelLabel ?? message('common.cancel'), close, undefined, false, 'sm', {
     bypassBusyGuard: true,
   });
   const confirmBtn = button(
@@ -1664,7 +1744,8 @@ export function openConfirmModal(state: PreloadState, options: ConfirmModalOptio
 }
 
 const nonSettingsContent =
-  '#agy-custom-models-section,#agy-modal-overlay,button,nav,[role="tablist"],article,[role="article"],pre,code,' +
+  '#agy-custom-models-section,#agy-modal-overlay,.agy-modal-overlay,#agy-update-toast,#agy-ui-tooltip,.agy-reasoning-panel,' +
+  'button,nav,[role="tablist"],article,[role="article"],pre,code,' +
   '[data-testid="conversation-view"],[data-testid="autoscroll-viewport"],[role="log"]';
 export function isSettingsContent(node: HTMLElement): boolean {
   if (node.closest(nonSettingsContent)) return false;
@@ -1675,14 +1756,24 @@ export function isSettingsContent(node: HTMLElement): boolean {
   }
   return true;
 }
+function isVisibleActionButton(node: HTMLButtonElement): boolean {
+  if (node.hidden || node.getAttribute('aria-hidden') === 'true') return false;
+  const style = window.getComputedStyle(node);
+  return style.display !== 'none' && style.visibility !== 'hidden';
+}
 export function findRefreshButton(root: ParentNode): HTMLButtonElement | null {
   return (
     Array.from(root.querySelectorAll('button')).find(
       (node) =>
         !node.closest('#agy-custom-models-section') &&
+        isVisibleActionButton(node) &&
         isSettingsContent(node.parentElement || node) &&
-        (node.textContent?.trim() === 'Refresh' ||
-          /refresh quota/i.test(`${node.getAttribute('aria-label') || ''} ${node.title || ''}`)),
+        (matchesHostLabel('refresh', node.textContent) ||
+          matchesHostLabel('refreshQuota', node.textContent) ||
+          matchesHostLabel('refresh', node.getAttribute('aria-label')) ||
+          matchesHostLabelPrefix('refreshQuota', node.getAttribute('aria-label')) ||
+          matchesHostLabel('refresh', node.title) ||
+          matchesHostLabelPrefix('refreshQuota', node.title)),
     ) || null
   );
 }

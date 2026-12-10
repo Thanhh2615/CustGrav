@@ -6,7 +6,13 @@ import * as zlib from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
-import { mergeAICodeOrchestratorRoles, mergeOrchestratorModelRoles } from '../src/engine/model-catalog';
+import {
+  mergeAICodeOrchestratorRoles,
+  mergeOrchestratorModelRoles,
+  resolveEffectiveSwarmConfig,
+  type EffectiveSwarmSummary,
+  type SwarmModelCandidate,
+} from '../src/engine/model-catalog';
 import * as modelCatalog from '../src/engine/model-catalog';
 import * as protobufCodec from '../src/engine/protobuf-codec';
 import * as httpHelpers from '../src/engine/http-helpers';
@@ -33,9 +39,12 @@ import type { ProxyStartOptions } from '../src/engine/server';
 
 vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
-const compiledProxy = ts.transpileModule(fs.readFileSync(path.resolve('packages/runtime/src/engine/server.ts'), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
-}).outputText;
+const compiledProxy = ts.transpileModule(
+  fs.readFileSync(path.resolve('packages/runtime/src/engine/server.ts'), 'utf8'),
+  {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
+  },
+).outputText;
 
 const servers: http.Server[] = [];
 const proxies: { stopProxy(): Promise<void> }[] = [];
@@ -105,8 +114,8 @@ async function proxyFixture(
     './model-cache': modelCache,
     './model-catalog': modelCatalog,
     './protobuf-codec': protobufCodec,
-  './http-helpers': httpHelpers,
-  './file-resolver': fileResolver,
+    './http-helpers': httpHelpers,
+    './file-resolver': fileResolver,
     './catalog-injector': catalogInjector,
     './google-forwarder': googleForwarder,
     '../catalog/model-identity': modelIdentity,
@@ -439,9 +448,10 @@ describe('mergeOrchestratorModelRoles', () => {
 
     // Blank custom roles + no active native policy remains a no-op even when synthesizeWhenMissing is true
     const emptyCustom = { flags: [{ name: 'use-aicode-mendel', boolValue: false }] };
-    expect(
-      merge(emptyCustom, { orchestrators: ['  '], executors: [] }, { synthesizeWhenMissing: true }),
-    ).toEqual({ changed: false, payload: emptyCustom });
+    expect(merge(emptyCustom, { orchestrators: ['  '], executors: [] }, { synthesizeWhenMissing: true })).toEqual({
+      changed: false,
+      payload: emptyCustom,
+    });
 
     // Soft-error payloads fail closed even when synthesizeWhenMissing is true
     for (const softErr of [
@@ -450,9 +460,10 @@ describe('mergeOrchestratorModelRoles', () => {
       { code: 500, message: 'internal' },
       { flags: [], error: { message: 'denied' } },
     ]) {
-      expect(
-        merge(softErr, { orchestrators: ['custom-a'], executors: [] }, { synthesizeWhenMissing: true }),
-      ).toEqual({ changed: false, payload: softErr });
+      expect(merge(softErr, { orchestrators: ['custom-a'], executors: [] }, { synthesizeWhenMissing: true })).toEqual({
+        changed: false,
+        payload: softErr,
+      });
     }
 
     // Snake-case synthesis with seedDrift and prepend placement
@@ -475,12 +486,23 @@ describe('mergeOrchestratorModelRoles', () => {
     expect(snakeFlags[1].name).toBe('orchestrator-model-roles');
     expect(snakeFlags[1].stringValue).toBeUndefined();
     expect(JSON.parse(snakeFlags[1].string_value as string)).toEqual({
-      orchestrators: ['pinned-orch', 'custom-orch', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'claude-opus-5-5'],
+      orchestrators: [
+        'pinned-orch',
+        'custom-orch',
+        'gemini-4-neon',
+        'gemini-4-carbon',
+        'gemini-4-argon',
+        'claude-opus-5-5',
+      ],
       executors: ['custom-exec', 'gemini-4-hydrogen'],
     });
 
     // Replace mode with empty custom roles still strips native roles cleanly
-    const replaceRes = merge(sampleResponse(), { orchestrators: [], executors: [] }, { mode: 'replace', pinned: { orchestrators: ['only-orch'] } });
+    const replaceRes = merge(
+      sampleResponse(),
+      { orchestrators: [], executors: [] },
+      { mode: 'replace', pinned: { orchestrators: ['only-orch'] } },
+    );
     expect(replaceRes.changed).toBe(true);
     expect(Object.hasOwn(replaceRes, 'synthesized')).toBe(false);
     const replacedFlags = (replaceRes.payload as { flags: Record<string, unknown>[] }).flags;
@@ -499,8 +521,14 @@ describe('mergeOrchestratorModelRoles', () => {
 
     const duplicates = {
       flags: [
-        { name: 'orchestrator-model-roles', stringValue: JSON.stringify({ orchestrators: ['gemini-4-neon'], executors: [] }) },
-        { name: 'orchestrator-model-roles', value: { orchestrators: ['gemini-4-carbon'], executors: ['gemini-4-hydrogen'] } },
+        {
+          name: 'orchestrator-model-roles',
+          stringValue: JSON.stringify({ orchestrators: ['gemini-4-neon'], executors: [] }),
+        },
+        {
+          name: 'orchestrator-model-roles',
+          value: { orchestrators: ['gemini-4-carbon'], executors: ['gemini-4-hydrogen'] },
+        },
       ],
     };
     const mergedDup = merge(duplicates, { orchestrators: ['custom-a'], executors: ['custom-b'] });
@@ -517,7 +545,10 @@ describe('mergeOrchestratorModelRoles', () => {
 
     const oneBadDuplicate = {
       flags: [
-        { name: 'orchestrator-model-roles', stringValue: JSON.stringify({ orchestrators: ['gemini-4-neon'], executors: [] }) },
+        {
+          name: 'orchestrator-model-roles',
+          stringValue: JSON.stringify({ orchestrators: ['gemini-4-neon'], executors: [] }),
+        },
         { name: 'orchestrator-model-roles', boolValue: true },
       ],
     };
@@ -596,9 +627,7 @@ describe('mergeAICodeOrchestratorRoles', () => {
       executors: ['gemini-4-hydrogen', 'custom-worker'],
     });
     expect(configs[1]).toEqual({ experimentFlags: [{ name: 'other', stringValue: 'kept' }] });
-    expect(upstream.configs[0].experimentConfig.experimentFlags[0].stringValue).toBe(
-      JSON.stringify(nativeRoles()),
-    );
+    expect(upstream.configs[0].experimentConfig.experimentFlags[0].stringValue).toBe(JSON.stringify(nativeRoles()));
   });
 
   it('supports a map keyed by orchestrator-model-roles with string or direct role shapes', () => {
@@ -660,9 +689,7 @@ describe('mergeAICodeOrchestratorRoles', () => {
         { flags: [{ name: 'orchestrator-model-roles', value: { orchestrators: ['gemini-4-neon'], executors: [] } }] },
         {
           experimentConfig: {
-            experimentFlags: [
-              { name: 'orchestrator-model-roles', stringValue: JSON.stringify(nativeRoles()) },
-            ],
+            experimentFlags: [{ name: 'orchestrator-model-roles', stringValue: JSON.stringify(nativeRoles()) }],
           },
         },
       ],
@@ -675,7 +702,8 @@ describe('mergeAICodeOrchestratorRoles', () => {
       orchestrators: ['gemini-4-neon', 'custom-planner'],
       executors: ['custom-worker'],
     });
-    const secondFlags = (outConfigs[1].experimentConfig as { experimentFlags: Record<string, unknown>[] }).experimentFlags;
+    const secondFlags = (outConfigs[1].experimentConfig as { experimentFlags: Record<string, unknown>[] })
+      .experimentFlags;
     expect(JSON.parse(secondFlags[0].stringValue as string)).toEqual({
       orchestrators: ['gemini-4-neon', 'custom-planner'],
       executors: ['gemini-4-hydrogen', 'custom-worker'],
@@ -789,7 +817,10 @@ describe('mergeAICodeOrchestratorRoles', () => {
     const res1 = merge(stubPlusPopulated, roles, { synthesizeWhenMissing: true });
     expect(res1.changed).toBe(true);
     expect(res1.synthesized).toBe(true);
-    const payload1 = res1.payload as { experimentConfig: Record<string, unknown>; experimentFlags: Record<string, unknown>[] };
+    const payload1 = res1.payload as {
+      experimentConfig: Record<string, unknown>;
+      experimentFlags: Record<string, unknown>[];
+    };
     expect(payload1.experimentConfig).toEqual({});
     expect(payload1.experimentFlags).toHaveLength(2);
     expect(payload1.experimentFlags[1].name).toBe('orchestrator-model-roles');
@@ -824,7 +855,7 @@ describe('mergeAICodeOrchestratorRoles', () => {
     const emptyConfigs = { configs: [] };
     const resEmptyCfg = merge(emptyConfigs, roles, { synthesizeWhenMissing: true });
     expect(
-      ((resEmptyCfg.payload as { configs: Array<{ experimentConfig: { experimentFlags: unknown[] } }> }).configs)[0]
+      (resEmptyCfg.payload as { configs: Array<{ experimentConfig: { experimentFlags: unknown[] } }> }).configs[0]
         .experimentConfig.experimentFlags,
     ).toHaveLength(1);
 
@@ -1142,9 +1173,7 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
       expect(healthRes.status).toBe(200);
       const healthJson = (await healthRes.json()) as { aicodeMendelActive?: boolean };
       expect(healthJson.aicodeMendelActive).toBe(true);
-      expect(proxy.log.info).toHaveBeenCalledWith(
-        expect.stringContaining('use-aicode-mendel'),
-      );
+      expect(proxy.log.info).toHaveBeenCalledWith(expect.stringContaining('use-aicode-mendel'));
 
       // Verify state resets cleanly when upstream flips use-aicode-mendel back to false
       upstreamPayload.flags[0] = { name: 'use-aicode-mendel', [boolKey]: false };
@@ -1190,7 +1219,9 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
   it('resolves exact, group, and both roleIdModes without stripping singleton effort suffixes', () => {
     const collect = (catalogInjector as Record<string, unknown>).collectOptedInOrchestratorRoleIds as (
       models: Record<string, unknown>[],
-      resolveIdentities: (models: Record<string, unknown>[]) => Map<string, { name: string; catalogId: string; placeholderId?: string }>,
+      resolveIdentities: (
+        models: Record<string, unknown>[],
+      ) => Map<string, { name: string; catalogId: string; placeholderId?: string }>,
       options?: { roleIdMode?: 'exact' | 'group' | 'both' },
     ) => { orchestrators: string[]; executors: string[] };
 
@@ -1209,11 +1240,9 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
 
     // Disabled opted-in model never invokes resolveIdentities
     expect(
-      collect(
-        [makeModel('models/dis', 'dis-high', { enabled: false, nativeRoles: ['orchestrator'] })],
-        resolveSpy,
-        { roleIdMode: 'both' },
-      ),
+      collect([makeModel('models/dis', 'dis-high', { enabled: false, nativeRoles: ['orchestrator'] })], resolveSpy, {
+        roleIdMode: 'both',
+      }),
     ).toEqual({ orchestrators: [], executors: [] });
     expect(resolveSpy).not.toHaveBeenCalled();
 
@@ -1300,7 +1329,9 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
     expect((await postAs('caller-alpha-token', '/v1internal:fetchAvailableModels')).status).toBe(200);
     expect((await postAs('caller-beta-token', '/v1internal:fetchAvailableModels')).status).toBe(200);
 
-    const expA = JSON.parse((await postAs('caller-alpha-token', '/v1internal:listExperiments')).body.toString('utf8')) as {
+    const expA = JSON.parse(
+      (await postAs('caller-alpha-token', '/v1internal:listExperiments')).body.toString('utf8'),
+    ) as {
       flags: { name: string; stringValue?: string }[];
     };
     const rolesA = JSON.parse(expA.flags.find((f) => f.name === 'orchestrator-model-roles')!.stringValue!) as {
@@ -1312,7 +1343,9 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
       executors: ['gemini-4-hydrogen'],
     });
 
-    const expB = JSON.parse((await postAs('caller-beta-token', '/v1internal:listExperiments')).body.toString('utf8')) as {
+    const expB = JSON.parse(
+      (await postAs('caller-beta-token', '/v1internal:listExperiments')).body.toString('utf8'),
+    ) as {
       flags: { name: string; stringValue?: string }[];
     };
     const rolesB = JSON.parse(expB.flags.find((f) => f.name === 'orchestrator-model-roles')!.stringValue!) as {
@@ -1323,7 +1356,10 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
     expect(rolesB.orchestrators).toContain('custom-planner-alpha');
 
     // Spoofed query containing /v1internal:listExperiments must not be intercepted as listExperiments
-    const spoofed = await postAs('caller-alpha-token', '/v1beta/models/other:generateContent?next=/v1internal:listExperiments');
+    const spoofed = await postAs(
+      'caller-alpha-token',
+      '/v1beta/models/other:generateContent?next=/v1internal:listExperiments',
+    );
     expect(JSON.parse(spoofed.body.toString('utf8'))).toEqual({
       transparentPath: '/v1beta/models/other:generateContent?next=/v1internal:listExperiments',
     });
@@ -1333,9 +1369,7 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
     const badFetchCfg2 = await postAs('caller-alpha-token', '/v1beta:fetchConfig');
     expect(badFetchCfg1.body.toString('utf8')).toBe('not-valid-json');
     expect(badFetchCfg2.body.toString('utf8')).toBe('not-valid-json');
-    const parseWarns = proxy.log.warn.mock.calls.filter((args) =>
-      String(args[0]).includes('JSON'),
-    );
+    const parseWarns = proxy.log.warn.mock.calls.filter((args) => String(args[0]).includes('JSON'));
     expect(parseWarns).toHaveLength(1);
 
     const health = (await (await fetch(`${proxy.url}/health`)).json()) as {
@@ -1437,9 +1471,9 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
     expect(validateCfg({ pinned: { orchestrators: ['a', ' a '] } }).valid).toBe(false);
     expect(validateCfg({ pinned: { orchestrators: ['bad\nchar'] } }).valid).toBe(false);
     expect(validateCfg({ exclude: { executors: [''] } }).valid).toBe(false);
-    expect(
-      validateCfg({ nativeSeeds: { orchestrators: Array.from({ length: 65 }, (_, i) => `m-${i}`) } }).valid,
-    ).toBe(false);
+    expect(validateCfg({ nativeSeeds: { orchestrators: Array.from({ length: 65 }, (_, i) => `m-${i}`) } }).valid).toBe(
+      false,
+    );
 
     const dir = makeTempDir();
     const loadCfg = (modelStore as Record<string, unknown>).loadOrchestratorRolesConfig as (
@@ -1696,5 +1730,631 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
     expect(warned).toContain('[REDACTED]');
     expect(warned).not.toContain('AIzaSyOnWarnSecretKey1234567890');
     expect(warned).not.toContain('warn_secret_tok_999');
+  });
+
+  it('validates swarmSuggestedModels before normalization, enforces 12-key allowlist + prototype hardening, and isolates cloned arrays', () => {
+    const validateCfg = schemaValidator.validateOrchestratorRolesConfig;
+
+    // Unknown flag gate must remain rejected (12 keys total)
+    expect(validateCfg({ schemaVersion: 1, enableSubagentDropdownModels: true }).valid).toBe(false);
+
+    // Validate-before-normalize: invalid swarmSuggestedModels MUST fail even when includeCustomInSwarmSuggestedModels is false
+    for (const bad of [
+      { includeCustomInSwarmSuggestedModels: false, swarmSuggestedModels: ['__proto__'] },
+      { includeCustomInSwarmSuggestedModels: false, swarmSuggestedModels: ['constructor'] },
+      { includeCustomInSwarmSuggestedModels: false, swarmSuggestedModels: ['prototype'] },
+      { includeCustomInSwarmSuggestedModels: false, swarmSuggestedModels: null },
+      { includeCustomInSwarmSuggestedModels: false, swarmSuggestedModels: ['models/a', 'models/a'] },
+      { swarmSuggestedModels: ['models/a\n'] },
+      { swarmSuggestedModels: ['\tmodels/a'] },
+      { swarmSuggestedModels: ['   '] },
+      { swarmSuggestedModels: ['models/a', ' models/a '] },
+      { swarmSuggestedModels: ['a'.repeat(129)] },
+      { swarmSuggestedModels: Array.from({ length: 65 }, (_, i) => `models/m-${i}`) },
+      { pinned: { orchestrators: ['__proto__'] } },
+      { exclude: { executors: ['constructor'] } },
+      { nativeSeeds: { orchestrators: ['prototype'] } },
+      JSON.parse('{"nativeSeeds":{"__proto__":[]}}'),
+    ]) {
+      expect(validateCfg(bad).valid).toBe(false);
+    }
+
+    // Non-plain role list pair (custom prototype) must fail closed rather than silently stripping
+    const protoInheritedPair = Object.create({ orchestrators: ['inherited-role'] });
+    const withInheritedPair = validateCfg({ schemaVersion: 1, pinned: protoInheritedPair });
+    expect(withInheritedPair.valid).toBe(false);
+
+    // nativeSeeds preserves explicit empty arrays (keepEmpty = true)
+    const emptySeed = validateCfg({ schemaVersion: 1, nativeSeeds: { orchestrators: [] } });
+    expect(emptySeed.valid).toBe(true);
+    expect(emptySeed.value?.nativeSeeds).toEqual({ orchestrators: [] });
+
+    // Exact 64 items allowed
+    const max64 = Array.from({ length: 64 }, (_, i) => `models/m-${i}`);
+    const maxRes = validateCfg({ schemaVersion: 1, swarmSuggestedModels: max64 });
+    expect(maxRes.valid).toBe(true);
+    expect(maxRes.value?.includeCustomInSwarmSuggestedModels).toBe(true);
+    expect(maxRes.value?.swarmSuggestedModels).toHaveLength(64);
+
+    // 4-row truth table for Swarm mode normalization
+    const falseWithSelected = validateCfg({
+      schemaVersion: 1,
+      includeCustomInSwarmSuggestedModels: false,
+      swarmSuggestedModels: ['models/a'],
+    });
+    expect(falseWithSelected.valid).toBe(true);
+    expect(falseWithSelected.value).not.toHaveProperty('includeCustomInSwarmSuggestedModels');
+    expect(falseWithSelected.value).not.toHaveProperty('swarmSuggestedModels');
+
+    const trueWithEmpty = validateCfg({
+      schemaVersion: 1,
+      includeCustomInSwarmSuggestedModels: true,
+      swarmSuggestedModels: [],
+    });
+    expect(trueWithEmpty.valid).toBe(true);
+    expect(trueWithEmpty.value).not.toHaveProperty('includeCustomInSwarmSuggestedModels');
+    expect(trueWithEmpty.value).not.toHaveProperty('swarmSuggestedModels');
+
+    const undefinedWithEmpty = validateCfg({ schemaVersion: 1, swarmSuggestedModels: [] });
+    expect(undefinedWithEmpty.valid).toBe(true);
+    expect(undefinedWithEmpty.value).not.toHaveProperty('includeCustomInSwarmSuggestedModels');
+    expect(undefinedWithEmpty.value).not.toHaveProperty('swarmSuggestedModels');
+
+    const trimmedSelected = validateCfg({
+      schemaVersion: 1,
+      swarmSuggestedModels: [' models/b ', 'models/a'],
+    });
+    expect(trimmedSelected.valid).toBe(true);
+    expect(trimmedSelected.value?.includeCustomInSwarmSuggestedModels).toBe(true);
+    expect(trimmedSelected.value?.swarmSuggestedModels).toEqual(['models/b', 'models/a']);
+
+    const legacyAll = validateCfg({ schemaVersion: 1, includeCustomInSwarmSuggestedModels: true });
+    expect(legacyAll.valid).toBe(true);
+    expect(legacyAll.value?.includeCustomInSwarmSuggestedModels).toBe(true);
+    expect(legacyAll.value).not.toHaveProperty('swarmSuggestedModels');
+
+    // Store cache isolation: mutating saved or loaded swarmSuggestedModels does not affect cache or subsequent reads
+    const dir = makeTempDir();
+    const saved = modelStore.saveOrchestratorRolesConfig(dir, {
+      schemaVersion: 1,
+      swarmSuggestedModels: ['models/alpha', 'models/beta'],
+    }) as Record<string, unknown>;
+    expect(saved.includeCustomInSwarmSuggestedModels).toBe(true);
+    expect(saved.swarmSuggestedModels).toEqual(['models/alpha', 'models/beta']);
+    (saved.swarmSuggestedModels as string[]).push('models/mutated-after-save');
+
+    const load1 = modelStore.loadOrchestratorRolesConfig(dir) as Record<string, unknown>;
+    expect(load1.swarmSuggestedModels).toEqual(['models/alpha', 'models/beta']);
+    (load1.swarmSuggestedModels as string[]).push('models/mutated-after-load1');
+
+    const load2 = modelStore.loadOrchestratorRolesConfig(dir) as Record<string, unknown>;
+    expect(load2.swarmSuggestedModels).toEqual(['models/alpha', 'models/beta']);
+    expect(load2.swarmSuggestedModels).not.toBe(load1.swarmSuggestedModels);
+  });
+
+  it('rejects non-plain objects, symbol properties, sparse arrays and index/object getters without invoking getters', () => {
+    const validateCfg = schemaValidator.validateOrchestratorRolesConfig;
+    const trapGetter = vi.fn(() => {
+      throw new Error('getter invoked');
+    });
+
+    const withSwarmGetter = Object.defineProperty({ schemaVersion: 1 }, 'swarmSuggestedModels', {
+      enumerable: true,
+      get: trapGetter,
+    });
+    const withModeGetter = Object.defineProperty({ schemaVersion: 1 }, 'mode', {
+      enumerable: true,
+      get: trapGetter,
+    });
+    const pinnedWithGetter = Object.defineProperty({}, 'orchestrators', {
+      enumerable: true,
+      get: trapGetter,
+    });
+    const arrayWithIndexGetter: string[] = [];
+    Object.defineProperty(arrayWithIndexGetter, 0, { enumerable: true, get: trapGetter });
+
+    const rootNonPlain = Object.create({ mode: 'replace' });
+    const rootNonPlainWithOwn = Object.assign(Object.create({ mode: 'replace' }), { schemaVersion: 1 });
+    const rootWithSymbol = { schemaVersion: 1, [Symbol('root')]: 1 };
+    const pinnedWithSymbol = { schemaVersion: 1, pinned: { [Symbol('pair')]: 1 } };
+    const arrayWithSymbol = Object.assign(['models/alpha'], { [Symbol('arr')]: 1 });
+    const sparseArray = ['models/alpha'];
+    sparseArray.length = 2;
+
+    for (const bad of [
+      withSwarmGetter,
+      withModeGetter,
+      { schemaVersion: 1, pinned: pinnedWithGetter },
+      { schemaVersion: 1, swarmSuggestedModels: arrayWithIndexGetter },
+      rootNonPlain,
+      rootNonPlainWithOwn,
+      { schemaVersion: 1, pinned: Object.create({ orchestrators: ['inherited-role'] }) },
+      rootWithSymbol,
+      pinnedWithSymbol,
+      { schemaVersion: 1, swarmSuggestedModels: arrayWithSymbol },
+      { schemaVersion: 1, swarmSuggestedModels: sparseArray },
+    ]) {
+      expect(validateCfg(bad).valid).toBe(false);
+    }
+    expect(trapGetter).not.toHaveBeenCalled();
+
+    const nullProtoCfg = Object.assign(Object.create(null), {
+      schemaVersion: 1,
+      mode: 'replace',
+      pinned: Object.assign(Object.create(null), { orchestrators: ['models/alpha'] }),
+    });
+    const nullProtoResult = validateCfg(nullProtoCfg);
+    expect(nullProtoResult.valid).toBe(true);
+    expect(nullProtoResult.value?.mode).toBe('replace');
+    expect(nullProtoResult.value?.pinned).toEqual({ orchestrators: ['models/alpha'] });
+  });
+
+  it('shares one identity allocation between role and selected suggestions on both proxy routes', async () => {
+    const upstream = await serve((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ flags: [] }));
+      });
+    });
+    const allocate = vi.spyOn(modelIdentity, 'allocateModelIdentities');
+    try {
+      const proxy = await proxyFixture(upstream, [makeModel('models/alpha', 'alpha', { nativeRoles: ['executor'] })]);
+      fs.writeFileSync(
+        path.join(proxy.directory, 'orchestrator_roles_config.json'),
+        JSON.stringify({ schemaVersion: 1, swarmSuggestedModels: ['models/alpha'] }),
+      );
+      for (const route of ['/v1internal:listExperiments', '/v1beta/config:fetchConfig']) {
+        allocate.mockClear();
+        await post(`${proxy.url}${route}`);
+        expect(allocate).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      allocate.mockRestore();
+    }
+  });
+
+  it('injects only selected, enabled and unique saved models into an existing native-swarm-suggested-models flag', async () => {
+    const swarmFlag = JSON.stringify({ models: [{ name: 'gemini-4-neon', notes: 'Native default' }] });
+    const readNames = (body: Buffer, flagName = 'native-swarm-suggested-models') => {
+      const parsed = JSON.parse(body.toString('utf8')) as { flags: { name: string; stringValue: string }[] };
+      const flag = parsed.flags.find((f) => f.name === flagName)!;
+      return (JSON.parse(flag.stringValue) as { models: { name: string }[] }).models.map((m) => m.name);
+    };
+    let upstreamBody = JSON.stringify({ flags: [{ name: 'native-swarm-suggested-models', stringValue: swarmFlag }] });
+    const upstream = await serve((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(upstreamBody);
+      });
+    });
+
+    // Fixture A: selected models with one valid entry, one disabled, one missing and one duplicated name.
+    const proxyA = await proxyFixture(upstream, [
+      makeModel('models/alpha', 'alpha'),
+      makeModel('models/beta', 'beta'),
+      makeModel('models/disabled', 'disabled-one', { enabled: false }),
+      makeModel('models/dup', 'dup-one'),
+      makeModel('models/dup', 'dup-two'),
+    ]);
+    fs.writeFileSync(
+      path.join(proxyA.directory, 'orchestrator_roles_config.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        swarmSuggestedModels: ['models/alpha', 'models/missing', 'models/disabled', 'models/dup'],
+      }),
+      'utf8',
+    );
+    const selectedRes = await post(`${proxyA.url}/v1internal:listExperiments`);
+    expect(selectedRes.status).toBe(200);
+    expect(readNames(selectedRes.body)).toEqual(['gemini-4-neon', 'custom-alpha']);
+
+    // Fixture B: zero identity allocation for default-worker-only, disabled/missing-only selections and absent upstream flag.
+    const proxyB = await proxyFixture(upstream, [
+      makeModel('models/alpha', 'alpha'),
+      makeModel('models/disabled', 'disabled-one', { enabled: false }),
+    ]);
+    const noIdentities = () =>
+      fs.readdirSync(proxyB.directory).filter((name) => name.startsWith('custom_model_identities'));
+    const rolesFileB = path.join(proxyB.directory, 'orchestrator_roles_config.json');
+
+    fs.writeFileSync(rolesFileB, JSON.stringify({ schemaVersion: 1, swarmDefaultWorkerModel: 'models/alpha' }), 'utf8');
+    const defaultOnly = await post(`${proxyB.url}/v1internal:listExperiments`);
+    expect(defaultOnly.body.toString('utf8')).toBe(upstreamBody);
+    expect(noIdentities()).toEqual([]);
+
+    fs.writeFileSync(
+      rolesFileB,
+      JSON.stringify({ schemaVersion: 1, swarmSuggestedModels: ['models/disabled', 'models/missing'] }),
+      'utf8',
+    );
+    const inactiveSelection = await post(`${proxyB.url}/v1internal:listExperiments`);
+    expect(inactiveSelection.body.toString('utf8')).toBe(upstreamBody);
+    expect(noIdentities()).toEqual([]);
+
+    upstreamBody = JSON.stringify({ flags: [{ name: 'other', boolValue: true }] });
+    fs.writeFileSync(rolesFileB, JSON.stringify({ schemaVersion: 1, swarmSuggestedModels: ['models/alpha'] }), 'utf8');
+    const absentFlag = await post(`${proxyB.url}/v1internal:listExperiments`);
+    expect(absentFlag.body.toString('utf8')).toBe(upstreamBody);
+  });
+
+  it('resolveEffectiveSwarmConfig evaluates modes lazily, handles duplicate/disabled/missing entries, and resolves defaultWorkerStatus', () => {
+    const models: readonly SwarmModelCandidate[] = [
+      { name: 'models/alpha', enabled: true, externalModelName: 'alpha' },
+      { name: 'models/beta', enabled: true, externalModelName: 'beta' },
+      { name: 'models/shared-cat', enabled: true, externalModelName: 'shared' },
+      { name: 'models/dup', enabled: true, externalModelName: 'dup-1' },
+      { name: 'models/dup', enabled: true, externalModelName: 'dup-2' },
+      { name: 'models/disabled', enabled: false, externalModelName: 'disabled' },
+      { name: 'models/no-placeholder', enabled: true, externalModelName: 'no-ph' },
+      { name: 'models/no-catalog', enabled: true, externalModelName: 'no-cat' },
+    ];
+    const identityMap: Record<string, { catalogId?: string; placeholderId?: string } | undefined> = {
+      'models/alpha': { catalogId: 'custom-alpha', placeholderId: 'MODEL_PLACEHOLDER_M1' },
+      'models/beta': { catalogId: 'custom-beta', placeholderId: 'MODEL_PLACEHOLDER_M2' },
+      'models/shared-cat': { catalogId: 'custom-alpha', placeholderId: 'MODEL_PLACEHOLDER_M3' },
+      'models/dup': { catalogId: 'custom-dup', placeholderId: 'MODEL_PLACEHOLDER_M4' },
+      'models/disabled': { catalogId: 'custom-disabled', placeholderId: 'MODEL_PLACEHOLDER_M5' },
+      'models/no-placeholder': { catalogId: 'custom-no-ph' },
+      'models/no-catalog': { catalogId: '   ', placeholderId: 'MODEL_PLACEHOLDER_M6' },
+    };
+
+    // 1. Lazy zero-allocation guarantees
+    const spyOff = vi.fn((m: SwarmModelCandidate) => identityMap[m.name]);
+    const offSummary: EffectiveSwarmSummary = resolveEffectiveSwarmConfig(
+      models,
+      { includeCustomInSwarmSuggestedModels: false, swarmSuggestedModels: ['models/alpha'] },
+      spyOff,
+    );
+    expect(spyOff).not.toHaveBeenCalled();
+    expect(offSummary).toEqual({
+      mode: 'off',
+      defaultWorkerStatus: 'inherit',
+      suggestedModels: [],
+      suggestedCatalogIds: [],
+      unavailableModels: [],
+    });
+
+    const spyEmptyArr = vi.fn((m: SwarmModelCandidate) => identityMap[m.name]);
+    expect(
+      resolveEffectiveSwarmConfig(
+        models,
+        { includeCustomInSwarmSuggestedModels: true, swarmSuggestedModels: [] },
+        spyEmptyArr,
+      ).mode,
+    ).toBe('off');
+    expect(spyEmptyArr).not.toHaveBeenCalled();
+
+    const spySelectedNoActive = vi.fn((m: SwarmModelCandidate) => identityMap[m.name]);
+    const noActiveSelected = resolveEffectiveSwarmConfig(
+      models,
+      {
+        swarmDefaultWorkerModel: 'models/disabled',
+        includeCustomInSwarmSuggestedModels: true,
+        swarmSuggestedModels: ['models/disabled', 'models/missing', 'models/dup'],
+      },
+      spySelectedNoActive,
+    );
+    expect(spySelectedNoActive).not.toHaveBeenCalled();
+    expect(noActiveSelected).toEqual({
+      mode: 'selected',
+      defaultWorkerModel: 'models/disabled',
+      defaultWorkerStatus: 'disabled',
+      suggestedModels: [],
+      suggestedCatalogIds: [],
+      unavailableModels: ['models/disabled', 'models/missing', 'models/dup'],
+    });
+
+    const spyAllDisabled = vi.fn((m: SwarmModelCandidate) => identityMap[m.name]);
+    const allDisabledSummary = resolveEffectiveSwarmConfig(
+      [{ name: 'models/dis', enabled: false }],
+      { includeCustomInSwarmSuggestedModels: true },
+      spyAllDisabled,
+    );
+    expect(spyAllDisabled).not.toHaveBeenCalled();
+    expect(allDisabledSummary).toEqual({
+      mode: 'all',
+      defaultWorkerStatus: 'inherit',
+      suggestedModels: [],
+      suggestedCatalogIds: [],
+      unavailableModels: [],
+    });
+
+    // 2. Selected mode preserves order, dedupes saved names & catalogIds, flags unavailable/ambiguous/disabled/missing
+    const selectedSummary = resolveEffectiveSwarmConfig(
+      models,
+      {
+        swarmDefaultWorkerModel: '  models/beta  ',
+        includeCustomInSwarmSuggestedModels: true,
+        swarmSuggestedModels: [
+          'models/beta',
+          'models/no-placeholder',
+          'models/alpha',
+          'models/beta',
+          'models/shared-cat',
+          'models/no-catalog',
+          'models/dup',
+          'models/disabled',
+          'models/missing',
+        ],
+      },
+      (m) => identityMap[m.name],
+    );
+    expect(selectedSummary).toEqual({
+      mode: 'selected',
+      defaultWorkerModel: 'models/beta',
+      defaultWorkerResolvedName: 'models/beta',
+      defaultWorkerStatus: 'active',
+      suggestedModels: ['models/beta', 'models/alpha', 'models/shared-cat'],
+      suggestedCatalogIds: ['custom-beta', 'custom-alpha'],
+      unavailableModels: [
+        'models/no-placeholder',
+        'models/no-catalog',
+        'models/dup',
+        'models/disabled',
+        'models/missing',
+      ],
+    });
+
+    // 3. All mode dedupes duplicate model.name and catalogIds, skips disabled & empty names
+    const allSummary = resolveEffectiveSwarmConfig(
+      [...models, { name: '', enabled: true }],
+      { includeCustomInSwarmSuggestedModels: true },
+      (m) => identityMap[m.name],
+    );
+    expect(allSummary).toEqual({
+      mode: 'all',
+      defaultWorkerStatus: 'inherit',
+      suggestedModels: ['models/alpha', 'models/beta', 'models/shared-cat', 'models/dup'],
+      suggestedCatalogIds: ['custom-alpha', 'custom-beta', 'custom-dup'],
+      unavailableModels: ['models/no-placeholder', 'models/no-catalog'],
+    });
+
+    // 4. Default worker statuses: unavailable, missing (unmatched + ambiguous), and custom selector callback
+    expect(
+      resolveEffectiveSwarmConfig(
+        models,
+        { swarmDefaultWorkerModel: 'models/no-placeholder' },
+        (m) => identityMap[m.name],
+      ),
+    ).toMatchObject({
+      defaultWorkerModel: 'models/no-placeholder',
+      defaultWorkerResolvedName: 'models/no-placeholder',
+      defaultWorkerStatus: 'unavailable',
+    });
+
+    expect(
+      resolveEffectiveSwarmConfig(models, { swarmDefaultWorkerModel: 'models/dup' }, (m) => identityMap[m.name]),
+    ).toMatchObject({
+      defaultWorkerModel: 'models/dup',
+      defaultWorkerStatus: 'missing',
+    });
+    expect(
+      resolveEffectiveSwarmConfig(models, { swarmDefaultWorkerModel: 'models/not-here' }, (m) => identityMap[m.name])
+        .defaultWorkerStatus,
+    ).toBe('missing');
+
+    // Injected resolveDefaultSelector resolves aliases without creating circular dependency
+    const withSelector = resolveEffectiveSwarmConfig(
+      models,
+      { swarmDefaultWorkerModel: 'alias-beta' },
+      (m) => identityMap[m.name],
+      (list, selector) =>
+        selector === 'alias-beta'
+          ? { status: 'active', model: list.find((m) => m.name === 'models/beta') }
+          : { status: 'missing' },
+    );
+    expect(withSelector).toMatchObject({
+      defaultWorkerModel: 'alias-beta',
+      defaultWorkerResolvedName: 'models/beta',
+      defaultWorkerStatus: 'active',
+    });
+  });
+});
+
+describe('optimistic roles revisions and guarded native role writes', () => {
+  const QUIET = { onWarn: () => undefined };
+  const CHANGED = 'Roles & Swarm configuration changed. Reload and try again.';
+  const CORRUPT =
+    'Roles & Swarm configuration file is invalid and using fallback defaults. Reset configuration before saving.';
+  const MODEL_CHANGED = 'Saved model or its native roles changed. Reload and try again.';
+  const revisionOf = (dir: string) => {
+    const state = modelStore.loadOrchestratorRolesConfigState(dir, QUIET);
+    return modelStore.computeOrchestratorRolesRevision(state.source, state.config);
+  };
+
+  it('computes a stable canonical SHA-256 revision that depends on source and array order only', () => {
+    const base = {
+      schemaVersion: 1 as const,
+      fallbackSynthesis: 'auto' as const,
+      mode: 'merge' as const,
+      customPlacement: 'append' as const,
+      filterByUpstreamCatalog: true,
+      roleIdMode: 'exact' as const,
+      pinned: { orchestrators: ['a', 'b'] },
+    };
+    const reordered = {
+      pinned: { orchestrators: ['a', 'b'] },
+      roleIdMode: 'exact' as const,
+      filterByUpstreamCatalog: true,
+      customPlacement: 'append' as const,
+      mode: 'merge' as const,
+      fallbackSynthesis: 'auto' as const,
+      schemaVersion: 1 as const,
+    };
+    const revision = modelStore.computeOrchestratorRolesRevision('file', base);
+    expect(revision).toMatch(/^[0-9a-f]{64}$/);
+    expect(modelStore.computeOrchestratorRolesRevision('file', reordered)).toBe(revision);
+    expect(modelStore.computeOrchestratorRolesRevision('default', base)).not.toBe(revision);
+    expect(
+      modelStore.computeOrchestratorRolesRevision('file', { ...base, pinned: { orchestrators: ['b', 'a'] } }),
+    ).not.toBe(revision);
+  });
+
+  it('rejects malformed, stale and corrupt-fallback checked saves without writing and keeps legacy saves working', async () => {
+    const dir = makeTempDir();
+    const file = path.join(dir, 'orchestrator_roles_config.json');
+    const first = revisionOf(dir);
+
+    await modelStore.saveOrchestratorRolesConfigAsync(
+      dir,
+      { schemaVersion: 1, fallbackSynthesis: 'never' },
+      { expectedRevision: first },
+    );
+    const afterFirst = fs.readFileSync(file, 'utf8');
+    expect(JSON.parse(afterFirst)).toMatchObject({ fallbackSynthesis: 'never' });
+
+    await expect(
+      modelStore.saveOrchestratorRolesConfigAsync(
+        dir,
+        { schemaVersion: 1, mode: 'replace' },
+        { expectedRevision: first },
+      ),
+    ).rejects.toMatchObject({ status: 409, message: CHANGED });
+    expect(fs.readFileSync(file, 'utf8')).toBe(afterFirst);
+
+    for (const bad of ['', 'abc', 'g'.repeat(64), null, 5]) {
+      await expect(
+        modelStore.saveOrchestratorRolesConfigAsync(dir, { schemaVersion: 1 }, { expectedRevision: bad as never }),
+      ).rejects.toMatchObject({ status: 400 });
+    }
+    expect(fs.readFileSync(file, 'utf8')).toBe(afterFirst);
+
+    // Legacy 2-argument save remains unchecked.
+    await modelStore.saveOrchestratorRolesConfigAsync(dir, { schemaVersion: 1, customPlacement: 'prepend' });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({ customPlacement: 'prepend' });
+
+    // Corrupt files block checked saves but remain recoverable by a matching confirmed reset.
+    fs.writeFileSync(file, '{corrupt', 'utf8');
+    const corruptRevision = revisionOf(dir);
+    await expect(
+      modelStore.saveOrchestratorRolesConfigAsync(dir, { schemaVersion: 1 }, { expectedRevision: corruptRevision }),
+    ).rejects.toMatchObject({ status: 409, message: CORRUPT });
+    expect(fs.readFileSync(file, 'utf8')).toBe('{corrupt');
+  });
+
+  it('applies checked resets only when the revision matches, including a matching corrupt-fallback', async () => {
+    const dir = makeTempDir();
+    const file = path.join(dir, 'orchestrator_roles_config.json');
+    await modelStore.saveOrchestratorRolesConfigAsync(dir, { schemaVersion: 1, fallbackSynthesis: 'never' });
+    const stale = revisionOf(dir);
+    await modelStore.saveOrchestratorRolesConfigAsync(dir, { schemaVersion: 1, customPlacement: 'prepend' });
+
+    await expect(modelStore.resetOrchestratorRolesConfigAsync(dir, { expectedRevision: stale })).rejects.toMatchObject({
+      status: 409,
+      message: CHANGED,
+    });
+    await expect(
+      modelStore.resetOrchestratorRolesConfigAsync(dir, { expectedRevision: 'nope' as never }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(fs.existsSync(file)).toBe(true);
+
+    fs.writeFileSync(file, '{corrupt', 'utf8');
+    const corruptRevision = revisionOf(dir);
+    await expect(modelStore.resetOrchestratorRolesConfigAsync(dir, { expectedRevision: stale })).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(fs.readFileSync(file, 'utf8')).toBe('{corrupt');
+    const reset = await modelStore.resetOrchestratorRolesConfigAsync(dir, { expectedRevision: corruptRevision });
+    expect(reset).toEqual(schemaValidator.DEFAULT_ORCHESTRATOR_ROLES_CONFIG);
+    expect(fs.existsSync(file)).toBe(false);
+
+    // Legacy 1-argument reset remains unchecked.
+    await modelStore.saveOrchestratorRolesConfigAsync(dir, { schemaVersion: 1, mode: 'replace' });
+    await modelStore.resetOrchestratorRolesConfigAsync(dir);
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it('snapshots guarded role arrays before entering the asynchronous write queue', async () => {
+    const dir = makeTempDir();
+    const store = new ModelStore(path.join(dir, 'custom_models.json'), codec);
+    store.save({
+      name: 'models/snapshot',
+      provider: 'openai',
+      apiUrl: 'https://example.test/v1',
+      externalModelName: 'snapshot',
+      nativeRoles: ['orchestrator'],
+    });
+    const next: ('orchestrator' | 'executor')[] = ['executor'];
+    const expected: ('orchestrator' | 'executor')[] = ['orchestrator'];
+    const pending = store.setModelNativeRolesAsync('models/snapshot', next, expected);
+    next[0] = 'orchestrator';
+    expected[0] = 'executor';
+    await expect(pending).resolves.toMatchObject({ nativeRoles: ['executor'] });
+    expect(store.read()[0].nativeRoles).toEqual(['executor']);
+  });
+
+  it('guards setModelNativeRolesAsync by exact name and an order-independent expected role set', async () => {
+    const dir = makeTempDir();
+    const filename = path.join(dir, 'custom_models.json');
+    const store = new ModelStore(filename, codec);
+    const entry = {
+      name: 'models/guarded',
+      provider: 'openai',
+      apiUrl: 'https://example.test/v1',
+      externalModelName: 'guarded-ext',
+      apiKey: 'private-key-guarded',
+      displayName: 'Guarded',
+    };
+    store.save({ ...entry, nativeRoles: ['orchestrator', 'executor'] });
+    const before = fs.readFileSync(filename, 'utf8');
+    const rawBefore = store.read()[0];
+
+    // Mismatch, missing name and alias never write.
+    await expect(store.setModelNativeRolesAsync(entry.name, ['executor'], ['orchestrator'])).rejects.toMatchObject({
+      status: 409,
+      message: MODEL_CHANGED,
+    });
+    await expect(
+      store.setModelNativeRolesAsync('models/missing', ['executor'], ['orchestrator']),
+    ).rejects.toMatchObject({
+      status: 409,
+      message: MODEL_CHANGED,
+    });
+    await expect(store.setModelNativeRolesAsync('guarded', ['executor'], [])).rejects.toMatchObject({ status: 409 });
+    expect(fs.readFileSync(filename, 'utf8')).toBe(before);
+
+    // Malformed names and role arrays are rejected with 400.
+    const longName = `models/${'x'.repeat(130)}`;
+    for (const badName of [
+      '',
+      ' models/guarded',
+      'models/guarded ',
+      'models/gu\narded',
+      '__proto__',
+      'constructor',
+      longName,
+    ]) {
+      await expect(store.setModelNativeRolesAsync(badName, [], [])).rejects.toMatchObject({ status: 400 });
+    }
+    for (const [next, expected] of [
+      [['planner'], []],
+      [['orchestrator', 'orchestrator'], []],
+      [[], ['executor', 'executor']],
+      [[], null],
+      ['orchestrator', []],
+    ] as unknown[][]) {
+      await expect(store.setModelNativeRolesAsync(entry.name, next as never, expected as never)).rejects.toMatchObject({
+        status: 400,
+      });
+    }
+    expect(fs.readFileSync(filename, 'utf8')).toBe(before);
+
+    // Reordered expected set matches and only nativeRoles changes (secrets stay redacted in the response).
+    const updated = await store.setModelNativeRolesAsync(entry.name, ['executor'], ['executor', 'orchestrator']);
+    expect(updated.nativeRoles).toEqual(['executor']);
+    expect(updated.apiKey).not.toBe(rawBefore.apiKey);
+    expect(store.read()[0]).toEqual({ ...rawBefore, nativeRoles: ['executor'] });
+
+    // Absent on-disk roles compare as an empty set; clearing removes the field.
+    const cleared = await store.setModelNativeRolesAsync(entry.name, [], ['executor']);
+    expect(cleared.nativeRoles).toBeUndefined();
+    const readded = await store.setModelNativeRolesAsync(entry.name, ['orchestrator'], []);
+    expect(readded.nativeRoles).toEqual(['orchestrator']);
+
+    // Legacy 2-argument alias semantics are untouched.
+    const legacy = await store.setModelNativeRolesAsync('guarded', ['executor']);
+    expect(legacy.nativeRoles).toEqual(['executor']);
   });
 });

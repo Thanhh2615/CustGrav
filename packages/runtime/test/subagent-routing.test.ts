@@ -2,6 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { SubagentRoutingBridge, SubagentRoutingError, type PreparedSubagentRequest } from '../src/engine/subagent-routing';
 import type { GeminiBody } from '../src/engine/request-options';
 import { translateRequest } from '../src/engine/registry';
+import {
+  lookupConfiguredSubagentModel,
+  resolveConfiguredSubagentModel,
+  type SubagentModelLookupResult,
+  type SubagentModelLookupStatus,
+} from '../src/engine/subagent-models';
+import type { CustomModel } from '../src/engine/server';
+import { catalogModelSlug, localModelSlug, type CatalogIdentity } from '../src/engine/model-catalog';
 
 vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
@@ -1223,6 +1231,114 @@ describe('subagent routing at the common Gemini boundary', () => {
           'models/custom-a',
         ),
       ).toThrow(/initial child prompt/i);
+    });
+  });
+
+  describe('lookupConfiguredSubagentModel structural 4-tier classification', () => {
+    type Candidate = CatalogIdentity & { enabled?: boolean };
+
+    it('classifies active, disabled, ambiguous, and missing across readonly structural candidates without looser-tier shadowing', () => {
+      const alpha: Candidate = { name: 'models/alpha', displayName: 'Alpha Label', externalModelName: 'team/alpha', enabled: true };
+      const disabledExact: Candidate = {
+        name: 'models/shared-tail',
+        displayName: 'Disabled Exact',
+        externalModelName: 'shared-ext',
+        enabled: false,
+      };
+      const enabledTail: Candidate = {
+        name: 'models/org/shared-tail',
+        displayName: 'Enabled Tail',
+        externalModelName: 'shared-ext',
+        enabled: true,
+      };
+      const disabledSlug: Candidate = {
+        name: 'models/dis-slug',
+        displayName: 'Shadowed Display',
+        externalModelName: 'unique-slug-target',
+        enabled: false,
+      };
+      const enabledDisplayShadow: Candidate = {
+        name: 'models/other-shadow',
+        displayName: 'custom-unique-slug-target',
+        externalModelName: 'other-ext',
+        enabled: true,
+      };
+      const dupEnabled: Candidate = { name: 'models/dup-name', displayName: 'Dup', externalModelName: 'dup', enabled: true };
+      const dupDisabled: Candidate = { name: 'models/dup-name', displayName: 'Dup', externalModelName: 'dup', enabled: false };
+      const tailOne: Candidate = { name: 'models/org-a/ambig-tail', displayName: 'Tail One', externalModelName: 'ext-one', enabled: true };
+      const tailTwo: Candidate = { name: 'models/org-b/ambig-tail', displayName: 'Tail Two', externalModelName: 'ext-two', enabled: true };
+      const uniqueTail: Candidate = { name: 'models/org-c/solo-tail', displayName: 'Solo Tail', externalModelName: 'ext-solo', enabled: true };
+
+      const candidates: readonly Candidate[] = [
+        alpha,
+        disabledExact,
+        enabledTail,
+        disabledSlug,
+        enabledDisplayShadow,
+        dupEnabled,
+        dupDisabled,
+        tailOne,
+        tailTwo,
+        uniqueTail,
+      ];
+
+      // Active across exact, tier-1 local/catalog slug, tier-2 display/external, and unique tier-3 last segment
+      const checkActive = (selector: string, expected: Candidate) => {
+        const res: SubagentModelLookupResult<Candidate> = lookupConfiguredSubagentModel(candidates, selector);
+        const status: SubagentModelLookupStatus = res.status;
+        expect(status).toBe('active');
+        expect(res.model).toBe(expected);
+      };
+      checkActive('models/alpha', alpha);
+      checkActive(localModelSlug(alpha), alpha);
+      checkActive(`models/${catalogModelSlug(alpha, candidates)}`, alpha);
+      checkActive('Alpha Label', alpha);
+      checkActive('team/alpha', alpha);
+      checkActive('other-ext', enabledDisplayShadow);
+      checkActive('solo-tail', uniqueTail);
+
+      // Disabled exact & tier-2 matches MUST return disabled without falling through to active tier-3 tail match
+      expect(lookupConfiguredSubagentModel(candidates, 'models/shared-tail')).toEqual({
+        status: 'disabled',
+        model: disabledExact,
+      });
+      expect(lookupConfiguredSubagentModel(candidates, 'shared-tail')).toEqual({
+        status: 'disabled',
+        model: disabledExact,
+      });
+
+      // Disabled tier-1 catalogModelSlug match MUST return disabled without falling through to active tier-2 displayName match
+      expect(lookupConfiguredSubagentModel(candidates, catalogModelSlug(disabledSlug, candidates))).toEqual({
+        status: 'disabled',
+        model: disabledSlug,
+      });
+
+      // Ambiguous matches across duplicate exact names (even mixed enabled/disabled) and ambiguous tier-2/tier-3 aliases
+      expect(lookupConfiguredSubagentModel(candidates, 'models/dup-name')).toEqual({ status: 'ambiguous' });
+      expect(lookupConfiguredSubagentModel(candidates, 'shared-ext')).toEqual({ status: 'ambiguous' });
+      expect(lookupConfiguredSubagentModel(candidates, 'ambig-tail')).toEqual({ status: 'ambiguous' });
+
+      // Missing matches (empty, whitespace, prefix-only, unknown)
+      for (const missingSelector of ['', '   ', 'models/', 'models/nonexistent']) {
+        expect(lookupConfiguredSubagentModel(candidates, missingSelector)).toEqual({ status: 'missing' });
+      }
+
+      // resolveConfiguredSubagentModel returns model ONLY for active status
+      const toCustom = (c: Candidate): CustomModel => ({
+        ...c,
+        displayName: c.displayName ?? '',
+        description: '',
+        provider: 'openai',
+        apiUrl: 'http://127.0.0.1:1/v1',
+        apiKey: '',
+        externalModelName: c.externalModelName ?? '',
+      });
+      const customModels: readonly CustomModel[] = candidates.map(toCustom);
+      expect(resolveConfiguredSubagentModel([], 'models/alpha')).toBeUndefined();
+      expect(resolveConfiguredSubagentModel(customModels, 'models/alpha')).toBe(customModels[0]);
+      expect(resolveConfiguredSubagentModel(customModels, 'models/shared-tail')).toBeUndefined();
+      expect(resolveConfiguredSubagentModel(customModels, 'models/dup-name')).toBeUndefined();
+      expect(resolveConfiguredSubagentModel(customModels, 'models/nonexistent')).toBeUndefined();
     });
   });
 });

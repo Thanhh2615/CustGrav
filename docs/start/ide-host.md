@@ -54,7 +54,7 @@ custgrav proxy stop
 
 > **Token redaction (`--show-token`):** To prevent leaking persistent bearer tokens into terminal logs or CI output, `custgrav proxy`, `custgrav zero-patch`, and `custgrav up` omit the raw `/_addon/#token=<64-hex>` URL fragment from stdout and `--json` by default. Use `--open` to launch the browser directly, or pass `--show-token` only when you explicitly need the tokenized management URL printed.
 
-Browser management sessions store their loopback token under `sessionStorage["custgrav-session-token"]` with strict origin and CSRF checks. Inside **Settings → Models & Usage**, clicking **Restart** reloads the proxy runtime and model catalog in place.
+Browser management sessions store their loopback token under `sessionStorage["custgrav-session-token"]` with strict origin and CSRF checks. Inside **Settings → Models & Usage**, you have the same inline **Orchestrator** / **Executor** / **Swarm** row toggles, **Swarm** badge pill, 4-tab **Roles & Swarm** modal (**Models**, **Swarm**, **Advanced**, **Preview**), and **Restart** button to reload the proxy runtime and model catalog in place.
 
 ## 3. Apply IDE Endpoint Configuration
 
@@ -101,13 +101,14 @@ This registers `packages/cli/mcp/delegation.mjs` under the `"custom-models"` key
 
 ## 5. Manage Models & Roles from the Terminal
 
-You can inspect models, assign Orchestrator/Executor roles interactively via `custgrav` (option `4`), or configure them directly from the terminal:
+You can inspect models, assign Orchestrator/Executor roles interactively via `custgrav` (option `4`), or configure roles and Swarm defaults directly from the terminal (custom Swarm suggestions are merge-only when the upstream host supplies `native-swarm-suggested-models` and leave explicit `/swarm` `args.model` selectors untouched):
 
 ```bash
 custgrav models list --json
 custgrav models add --name "my-model" --provider openai --model gpt-4o --api-key-env OPENAI_API_KEY
 custgrav models roles show
 custgrav models roles model models/my-model orchestrator,executor
+custgrav models roles set --swarm-models models/my-model --swarm-default-worker my-model
 ```
 
 ## 6. Restore Original IDE Settings

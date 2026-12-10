@@ -7,8 +7,8 @@ export interface CatalogIdentity {
 export declare function legacyModelSlug(model: CatalogIdentity): string;
 /** An always-available routing alias tied to the saved model, including its effort settings. */
 export declare function localModelSlug(model: CatalogIdentity): string;
-export declare function catalogModelSlug(model: CatalogIdentity, models: CatalogIdentity[]): string;
-export declare function matchesModelSlug(model: CatalogIdentity, value: string, models: CatalogIdentity[]): boolean;
+export declare function catalogModelSlug(model: CatalogIdentity, models: readonly CatalogIdentity[]): string;
+export declare function matchesModelSlug(model: CatalogIdentity, value: string, models: readonly CatalogIdentity[]): boolean;
 export declare function fallbackModelDisplayName(model: CatalogIdentity): string;
 /** The native IDE resolves sorted options by label, so display labels must also be unique. */
 export declare function catalogDisplayNames(models: CatalogIdentity[], upstream?: unknown): Map<string, string>;
@@ -60,6 +60,35 @@ export interface MergeOrchestratorRolesResult {
     synthesized?: boolean;
     seedDrift?: boolean;
 }
+export type SwarmSuggestedMode = 'off' | 'selected' | 'all';
+export type DefaultWorkerStatus = 'inherit' | 'active' | 'disabled' | 'unavailable' | 'missing';
+export interface SwarmModelCandidate {
+    name: string;
+    enabled?: boolean;
+    displayName?: string;
+    externalModelName?: string;
+}
+export interface EffectiveSwarmSummary {
+    mode: SwarmSuggestedMode;
+    defaultWorkerModel?: string;
+    defaultWorkerResolvedName?: string;
+    defaultWorkerStatus: DefaultWorkerStatus;
+    suggestedModels: string[];
+    suggestedCatalogIds: string[];
+    unavailableModels: string[];
+}
+/** Resolve effective Swarm suggested models & default worker status strictly lazily without importing subagent-models. */
+export declare function resolveEffectiveSwarmConfig<T extends SwarmModelCandidate>(models: readonly T[], config: {
+    swarmDefaultWorkerModel?: string;
+    includeCustomInSwarmSuggestedModels?: boolean;
+    swarmSuggestedModels?: readonly string[];
+}, resolveIdentity: (model: T) => {
+    catalogId?: string;
+    placeholderId?: string;
+} | undefined, resolveDefaultSelector?: (models: readonly T[], selector: string) => {
+    status: 'active' | 'disabled' | 'ambiguous' | 'missing';
+    model?: T;
+}): EffectiveSwarmSummary;
 declare const EFFORT_SUFFIX_ORDER: readonly ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 type EffortSuffix = (typeof EFFORT_SUFFIX_ORDER)[number];
 /** Extract `{ groupKey, suffix }` when a catalog slug carries an effort variant suffix. */

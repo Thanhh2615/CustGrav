@@ -636,6 +636,51 @@ function buildRolesPolicy(config, observedCatalogIds) {
         ...(config.exclude ? { exclude: config.exclude } : {}),
     };
 }
+/**
+ * Catalog IDs to merge into an existing `native-swarm-suggested-models` flag. `all` keeps the enabled-models
+ * behavior; `selected` only admits saved names that are unique in the raw file and enabled at runtime, and
+ * allocates identities lazily (never when nothing is eligible).
+ */
+function resolveSwarmSuggestedCatalogIds(config, models, getIdentities) {
+    const enabledModels = models.filter((model) => model.enabled !== false);
+    if (enabledModels.length === 0)
+        return [];
+    const isSelected = Array.isArray(config.swarmSuggestedModels) && config.swarmSuggestedModels.length > 0;
+    const identityFor = (model) => getIdentities().get(model.name);
+    if (typeof model_catalog_1.resolveEffectiveSwarmConfig === 'function') {
+        let candidates = enabledModels;
+        if (isSelected) {
+            if (!enabledModels.some((model) => config.swarmSuggestedModels?.includes(model.name)))
+                return [];
+            const rawCounts = new Map();
+            try {
+                for (const saved of (0, model_store_1.readModelConfig)(getCustomModelsPath())) {
+                    rawCounts.set(saved.name, (rawCounts.get(saved.name) ?? 0) + 1);
+                }
+            }
+            catch {
+                return [];
+            }
+            candidates = enabledModels.filter((model) => rawCounts.get(model.name) === 1);
+        }
+        return (0, model_catalog_1.resolveEffectiveSwarmConfig)(candidates, {
+            includeCustomInSwarmSuggestedModels: config.includeCustomInSwarmSuggestedModels,
+            swarmSuggestedModels: config.swarmSuggestedModels,
+        }, identityFor).suggestedCatalogIds;
+    }
+    if (isSelected)
+        return [];
+    const suggested = [];
+    const seen = new Set();
+    for (const model of enabledModels) {
+        const identity = identityFor(model);
+        if (!identity?.placeholderId || !identity.catalogId || seen.has(identity.catalogId))
+            continue;
+        seen.add(identity.catalogId);
+        suggested.push(identity.catalogId);
+    }
+    return suggested;
+}
 function resolveRolesInterception(headers, dataDirectory) {
     const { config } = readSafeRolesConfigState(dataDirectory);
     const models = loadCustomModels();
@@ -647,26 +692,16 @@ function resolveRolesInterception(headers, dataDirectory) {
     if (!hasOptedInModel && !policyActive && !includeSwarmSuggested) {
         return { active: false, roleIds: { orchestrators: [], executors: [] }, policy };
     }
+    let identities;
+    const getIdentities = () => (identities ?? (identities = modelIdentities(models)));
     const roleIds = hasOptedInModel || policyActive
-        ? (0, catalog_injector_1.collectOptedInOrchestratorRoleIds)(models, modelIdentities, { roleIdMode: config.roleIdMode })
+        ? (0, catalog_injector_1.collectOptedInOrchestratorRoleIds)(models, getIdentities, { roleIdMode: config.roleIdMode })
         : { orchestrators: [], executors: [] };
     if (includeSwarmSuggested) {
-        const enabledModels = models.filter((model) => model.enabled !== false);
-        if (enabledModels.length > 0) {
-            const identities = modelIdentities(enabledModels);
-            const suggested = [];
-            const seen = new Set();
-            for (const model of enabledModels) {
-                const identity = identities.get(model.name);
-                if (!identity?.placeholderId || !identity.catalogId || seen.has(identity.catalogId))
-                    continue;
-                seen.add(identity.catalogId);
-                suggested.push(identity.catalogId);
-            }
-            if (suggested.length > 0) {
-                policy.includeCustomInSwarmSuggestedModels = true;
-                policy.swarmSuggestedCatalogIds = suggested;
-            }
+        const suggested = resolveSwarmSuggestedCatalogIds(config, models, getIdentities);
+        if (suggested.length > 0) {
+            policy.includeCustomInSwarmSuggestedModels = true;
+            policy.swarmSuggestedCatalogIds = suggested;
         }
     }
     if (!hasOptedInModel && !policyActive && !policy.includeCustomInSwarmSuggestedModels) {

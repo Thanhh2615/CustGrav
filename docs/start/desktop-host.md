@@ -64,7 +64,7 @@ Launch Google Antigravity and open **Settings → Models & Usage** where CustGra
 
 - Click **Restart** at the top-right header anytime to relaunch Google Antigravity so catalog, runtime, and role changes take effect immediately.
 - Add, edit, enable/disable, or duplicate models; hover any action button to read its behavior/charge tooltip without extra confirmation modals.
-- Run 1-click inline row actions under **Configuration tools**: **Test**, **Test generation**, **Test tools**, **Sync** (refreshes thinking levels, vision, and token limits from the provider), **Orchestrator** / **Executor** role toggles, and **Effort variants**, plus inline **Discover local** probing and the **Orchestrator roles** policy modal.
+- Run 1-click inline row actions under **Configuration tools**: **Test**, **Test generation**, **Test tools**, **Sync** (refreshes thinking levels, vision, and token limits from the provider), **Orchestrator** / **Executor** role toggles, a **Swarm** badge pill and opt-in **Swarm** suggestion toggle, and **Effort variants**, plus inline **Discover local** probing and the 4-tab **Roles & Swarm** policy modal (**Models**, **Swarm**, **Advanced**, **Preview**; Swarm custom suggestions remain merge-only when the upstream host supplies `native-swarm-suggested-models`).
 - Manage encrypted provider API keys stored locally in `~/.gemini/antigravity/`.
 - Manage Google OAuth account pools and quota cooldowns in the **Google account fleet** section once at least one `google-cloudcode` model is configured.
 

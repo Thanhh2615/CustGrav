@@ -24,7 +24,11 @@ const DEFAULT_TSCONFIG_PATH = path.join(REPO_ROOT, 'packages', 'runtime', 'tscon
 
 export const PRELOAD_MODULES = [
   'types',
+  'host-dom-labels',
+  'ui-messages',
+  'i18n',
   'theme-and-dom',
+  'roles-swarm-modal',
   'google-fleet-panel',
   'model-manager-panel',
   'picker-observer',

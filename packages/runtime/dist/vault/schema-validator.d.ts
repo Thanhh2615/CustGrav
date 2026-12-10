@@ -62,6 +62,7 @@ export interface OrchestratorRolesConfig {
     exclude?: OrchestratorRoleListPair;
     swarmDefaultWorkerModel?: string;
     includeCustomInSwarmSuggestedModels?: boolean;
+    swarmSuggestedModels?: string[];
 }
 export declare const DEFAULT_ORCHESTRATOR_ROLES_CONFIG: OrchestratorRolesConfig;
 /** Validate and normalize an `orchestrator_roles_config.json` payload. */

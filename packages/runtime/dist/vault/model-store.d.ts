@@ -27,6 +27,10 @@ export interface GatewayReconcileResult {
     count: number;
     changed: boolean;
 }
+/** Error carrying an HTTP-style status the IPC wrapper forwards to the renderer. */
+export declare function statusError(status: number, message: string): Error & {
+    status: number;
+};
 export declare function parseUrlOrigin(value: unknown): string | undefined;
 export interface ModelEntry {
     name: string;
@@ -114,9 +118,14 @@ export declare class ModelStore {
     private applySetReasoningEffort;
     setReasoningEffort(target: ReasoningEffortTarget, effort: string | undefined): void;
     setReasoningEffortAsync(target: ReasoningEffortTarget, effort: string | undefined): Promise<void>;
+    private applyGuardedSetNativeRoles;
     private applySetNativeRoles;
     setModelNativeRoles(name: string, nativeRoles: ('orchestrator' | 'executor')[]): ModelEntry;
-    setModelNativeRolesAsync(name: string, nativeRoles: ('orchestrator' | 'executor')[]): Promise<ModelEntry>;
+    /**
+     * With `expectedNativeRoles` the write matches one exact saved name and compares the on-disk roles as an
+     * order-independent set (HTTP 409 on mismatch); without it the legacy alias-tolerant behavior applies.
+     */
+    setModelNativeRolesAsync(name: string, nativeRoles: ('orchestrator' | 'executor')[], expectedNativeRoles?: ('orchestrator' | 'executor')[]): Promise<ModelEntry>;
     private applyImport;
     import(payload: unknown): number;
     importAsync(payload: unknown): Promise<number>;
@@ -143,9 +152,15 @@ export declare function loadOrchestratorRolesConfigState(dataDirectory: string, 
 export declare function loadOrchestratorRolesConfig(dataDirectory: string, options?: {
     onWarn?: (message: string) => void;
 }): OrchestratorRolesConfig;
+/** Deterministic SHA-256 over the canonical `[source, config]` JSON (sorted keys, array order preserved). */
+export declare function computeOrchestratorRolesRevision(source: OrchestratorRolesConfigSource, config: OrchestratorRolesConfig): string;
 export declare function saveOrchestratorRolesConfig(dataDirectory: string, input: unknown): OrchestratorRolesConfig;
-export declare function saveOrchestratorRolesConfigAsync(dataDirectory: string, input: unknown): Promise<OrchestratorRolesConfig>;
+export declare function saveOrchestratorRolesConfigAsync(dataDirectory: string, input: unknown, options?: {
+    expectedRevision?: unknown;
+}): Promise<OrchestratorRolesConfig>;
 export declare function resetOrchestratorRolesConfig(dataDirectory: string): OrchestratorRolesConfig;
-export declare function resetOrchestratorRolesConfigAsync(dataDirectory: string): Promise<OrchestratorRolesConfig>;
+export declare function resetOrchestratorRolesConfigAsync(dataDirectory: string, options?: {
+    expectedRevision?: unknown;
+}): Promise<OrchestratorRolesConfig>;
 export declare function updateOrchestratorRolesConfigAsync(dataDirectory: string, mutator: (current: OrchestratorRolesConfig) => unknown | Promise<unknown>): Promise<OrchestratorRolesConfig>;
 //# sourceMappingURL=model-store.d.ts.map

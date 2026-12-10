@@ -598,6 +598,7 @@ export interface OrchestratorRolesConfig {
   exclude?: OrchestratorRoleListPair;
   swarmDefaultWorkerModel?: string;
   includeCustomInSwarmSuggestedModels?: boolean;
+  swarmSuggestedModels?: string[];
 }
 
 export const DEFAULT_ORCHESTRATOR_ROLES_CONFIG: OrchestratorRolesConfig = {
@@ -621,15 +622,51 @@ const ORCHESTRATOR_ROLES_CONFIG_KEYS = new Set([
   'exclude',
   'swarmDefaultWorkerModel',
   'includeCustomInSwarmSuggestedModels',
+  'swarmSuggestedModels',
 ]);
 const FORBIDDEN_ROLES_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const ORCHESTRATOR_ROLE_PAIR_KEYS = new Set(['orchestrators', 'executors']);
 const MAX_ROLE_IDS_PER_LIST = 64;
 const MAX_ROLE_ID_LENGTH = 128;
 
+function isPlainRecordObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function readPlainRecordFields(
+  raw: unknown,
+  allowedKeys: Set<string>,
+  label: string,
+  unknownPrefix: string,
+): { valid: boolean; error?: string; fields?: Map<string, unknown> } {
+  if (!isPlainRecordObject(raw)) {
+    return { valid: false, error: `${label} must be a plain object` };
+  }
+  if (Object.getOwnPropertySymbols(raw).length > 0) {
+    return { valid: false, error: `${label} must not contain symbol properties` };
+  }
+  const fields = new Map<string, unknown>();
+  for (const key of Object.getOwnPropertyNames(raw)) {
+    if (FORBIDDEN_ROLES_KEYS.has(key) || !allowedKeys.has(key)) {
+      return { valid: false, error: `${unknownPrefix}: ${key}` };
+    }
+    const desc = Object.getOwnPropertyDescriptor(raw, key);
+    if (!desc || 'get' in desc || 'set' in desc || !('value' in desc)) {
+      return { valid: false, error: `${label}.${key} must be a data property` };
+    }
+    fields.set(key, desc.value);
+  }
+  return { valid: true, fields };
+}
+
 function validateRoleIdList(raw: unknown, fieldPath: string): { valid: boolean; error?: string; value?: string[] } {
   if (!Array.isArray(raw)) {
     return { valid: false, error: `${fieldPath} must be an array of model IDs` };
+  }
+  if (Object.getOwnPropertySymbols(raw).length > 0) {
+    return { valid: false, error: `${fieldPath} must not contain symbol properties` };
   }
   if (raw.length > MAX_ROLE_IDS_PER_LIST) {
     return { valid: false, error: `${fieldPath} must contain at most ${MAX_ROLE_IDS_PER_LIST} IDs` };
@@ -637,7 +674,11 @@ function validateRoleIdList(raw: unknown, fieldPath: string): { valid: boolean; 
   const seen = new Set<string>();
   const normalized: string[] = [];
   for (let i = 0; i < raw.length; i++) {
-    const item = raw[i];
+    const desc = Object.getOwnPropertyDescriptor(raw, i);
+    if (!desc || 'get' in desc || 'set' in desc || !('value' in desc)) {
+      return { valid: false, error: `${fieldPath}[${i}] must be a concrete array element` };
+    }
+    const item = desc.value;
     if (typeof item !== 'string' || /[\x00-\x1f\x7f]/.test(item)) {
       return { valid: false, error: `${fieldPath}[${i}] must be a printable string` };
     }
@@ -647,6 +688,9 @@ function validateRoleIdList(raw: unknown, fieldPath: string): { valid: boolean; 
         valid: false,
         error: `${fieldPath}[${i}] must be 1 to ${MAX_ROLE_ID_LENGTH} non-whitespace characters`,
       };
+    }
+    if (FORBIDDEN_ROLES_KEYS.has(trimmed)) {
+      return { valid: false, error: `${fieldPath}[${i}] contains a forbidden identifier` };
     }
     if (seen.has(trimmed)) {
       return { valid: false, error: `${fieldPath} contains duplicate model ID: ${trimmed}` };
@@ -662,19 +706,13 @@ function validateRoleListPair(
   fieldName: 'nativeSeeds' | 'pinned' | 'exclude',
   keepEmptyLists: boolean,
 ): { valid: boolean; error?: string; value?: OrchestratorRoleListPair } {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { valid: false, error: `${fieldName} must be an object` };
-  }
-  const obj = raw as Record<string, unknown>;
-  for (const key of Object.keys(obj)) {
-    if (!ORCHESTRATOR_ROLE_PAIR_KEYS.has(key)) {
-      return { valid: false, error: `Unknown ${fieldName} field: ${key}` };
-    }
-  }
+  const read = readPlainRecordFields(raw, ORCHESTRATOR_ROLE_PAIR_KEYS, fieldName, `Unknown ${fieldName} field`);
+  if (!read.valid || !read.fields) return { valid: false, error: read.error };
   const result: OrchestratorRoleListPair = {};
   for (const roleKey of ['orchestrators', 'executors'] as const) {
-    if (obj[roleKey] === undefined) continue;
-    const checked = validateRoleIdList(obj[roleKey], `${fieldName}.${roleKey}`);
+    const rawList = read.fields.get(roleKey);
+    if (rawList === undefined) continue;
+    const checked = validateRoleIdList(rawList, `${fieldName}.${roleKey}`);
     if (!checked.valid) return { valid: false, error: checked.error };
     if (keepEmptyLists || (checked.value && checked.value.length > 0)) {
       result[roleKey] = checked.value;
@@ -688,51 +726,69 @@ function validateRoleListPair(
 
 /** Validate and normalize an `orchestrator_roles_config.json` payload. */
 export function validateOrchestratorRolesConfig(raw: unknown): ValidationResult & { value?: OrchestratorRolesConfig } {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { valid: false, error: 'Orchestrator roles configuration must be an object' };
-  }
-  const cfg = raw as Record<string, unknown>;
-  for (const key of Object.getOwnPropertyNames(cfg)) {
-    if (FORBIDDEN_ROLES_KEYS.has(key) || !ORCHESTRATOR_ROLES_CONFIG_KEYS.has(key)) {
-      return { valid: false, error: `Unknown orchestrator roles field: ${key}` };
-    }
-  }
-  if (cfg.schemaVersion !== undefined && cfg.schemaVersion !== 1) {
+  const read = readPlainRecordFields(
+    raw,
+    ORCHESTRATOR_ROLES_CONFIG_KEYS,
+    'Orchestrator roles configuration',
+    'Unknown orchestrator roles field',
+  );
+  if (!read.valid || !read.fields) return { valid: false, error: read.error };
+  const { fields } = read;
+
+  const schemaVersion = fields.get('schemaVersion');
+  if (schemaVersion !== undefined && schemaVersion !== 1) {
     return { valid: false, error: 'schemaVersion must be 1' };
   }
-  if (cfg.fallbackSynthesis !== undefined && cfg.fallbackSynthesis !== 'auto' && cfg.fallbackSynthesis !== 'never') {
+  const rawFallbackSynthesis = fields.get('fallbackSynthesis');
+  if (rawFallbackSynthesis !== undefined && rawFallbackSynthesis !== 'auto' && rawFallbackSynthesis !== 'never') {
     return { valid: false, error: 'fallbackSynthesis must be "auto" or "never"' };
   }
-  if (cfg.mode !== undefined && cfg.mode !== 'merge' && cfg.mode !== 'replace') {
+  const fallbackSynthesis: OrchestratorRolesFallbackMode = rawFallbackSynthesis === 'never' ? 'never' : 'auto';
+  const rawMode = fields.get('mode');
+  if (rawMode !== undefined && rawMode !== 'merge' && rawMode !== 'replace') {
     return { valid: false, error: 'mode must be "merge" or "replace"' };
   }
-  if (cfg.customPlacement !== undefined && cfg.customPlacement !== 'append' && cfg.customPlacement !== 'prepend') {
+  const mode: OrchestratorRolesMergeMode = rawMode === 'replace' ? 'replace' : 'merge';
+  const rawCustomPlacement = fields.get('customPlacement');
+  if (rawCustomPlacement !== undefined && rawCustomPlacement !== 'append' && rawCustomPlacement !== 'prepend') {
     return { valid: false, error: 'customPlacement must be "append" or "prepend"' };
   }
-  if (cfg.filterByUpstreamCatalog !== undefined && typeof cfg.filterByUpstreamCatalog !== 'boolean') {
+  const customPlacement: OrchestratorRolesPlacement = rawCustomPlacement === 'prepend' ? 'prepend' : 'append';
+  const rawFilterByUpstreamCatalog = fields.get('filterByUpstreamCatalog');
+  if (rawFilterByUpstreamCatalog !== undefined && typeof rawFilterByUpstreamCatalog !== 'boolean') {
     return { valid: false, error: 'filterByUpstreamCatalog must be a boolean' };
   }
+  const filterByUpstreamCatalog = typeof rawFilterByUpstreamCatalog === 'boolean' ? rawFilterByUpstreamCatalog : true;
+  const rawRoleIdMode = fields.get('roleIdMode');
   if (
-    cfg.roleIdMode !== undefined &&
-    cfg.roleIdMode !== 'exact' &&
-    cfg.roleIdMode !== 'group' &&
-    cfg.roleIdMode !== 'both'
+    rawRoleIdMode !== undefined &&
+    rawRoleIdMode !== 'exact' &&
+    rawRoleIdMode !== 'group' &&
+    rawRoleIdMode !== 'both'
   ) {
     return { valid: false, error: 'roleIdMode must be "exact", "group", or "both"' };
   }
+  const roleIdMode: OrchestratorRoleIdMode =
+    rawRoleIdMode === 'group' || rawRoleIdMode === 'both' ? rawRoleIdMode : 'exact';
 
-  if (
-    cfg.includeCustomInSwarmSuggestedModels !== undefined &&
-    typeof cfg.includeCustomInSwarmSuggestedModels !== 'boolean'
-  ) {
+  const includeCustom = fields.get('includeCustomInSwarmSuggestedModels');
+  if (includeCustom !== undefined && typeof includeCustom !== 'boolean') {
     return { valid: false, error: 'includeCustomInSwarmSuggestedModels must be a boolean' };
   }
+  const rawSwarmSuggested = fields.get('swarmSuggestedModels');
+  let validatedSwarmSuggestedModels: string[] | undefined;
+  if (rawSwarmSuggested !== undefined) {
+    const checked = validateRoleIdList(rawSwarmSuggested, 'swarmSuggestedModels');
+    if (!checked.valid) return { valid: false, error: checked.error };
+    validatedSwarmSuggestedModels = checked.value;
+  }
+  const rawDefaultWorker = fields.get('swarmDefaultWorkerModel');
   let swarmDefaultWorkerModel: string | undefined;
-  if (cfg.swarmDefaultWorkerModel !== undefined) {
-    if (typeof cfg.swarmDefaultWorkerModel !== 'string' || /[\x00-\x1f\x7f]/.test(cfg.swarmDefaultWorkerModel)) {
+  if (rawDefaultWorker !== undefined) {
+    if (typeof rawDefaultWorker !== 'string' || /[\x00-\x1f\x7f]/.test(rawDefaultWorker)) {
       return { valid: false, error: 'swarmDefaultWorkerModel must be a printable string' };
     }
-    const trimmed = cfg.swarmDefaultWorkerModel.trim();
+    const trimmed = rawDefaultWorker.trim();
     if (trimmed.length > MAX_ROLE_ID_LENGTH) {
       return {
         valid: false,
@@ -745,15 +801,32 @@ export function validateOrchestratorRolesConfig(raw: unknown): ValidationResult 
     if (trimmed) swarmDefaultWorkerModel = trimmed;
   }
 
+  let swarmSuggestionFields: Pick<
+    OrchestratorRolesConfig,
+    'includeCustomInSwarmSuggestedModels' | 'swarmSuggestedModels'
+  > = {};
+  if (includeCustom === false) {
+    swarmSuggestionFields = {};
+  } else if (validatedSwarmSuggestedModels !== undefined) {
+    if (validatedSwarmSuggestedModels.length > 0) {
+      swarmSuggestionFields = {
+        includeCustomInSwarmSuggestedModels: true,
+        swarmSuggestedModels: validatedSwarmSuggestedModels,
+      };
+    }
+  } else if (includeCustom === true) {
+    swarmSuggestionFields = { includeCustomInSwarmSuggestedModels: true };
+  }
+
   const normalized: OrchestratorRolesConfig = {
     schemaVersion: 1,
-    fallbackSynthesis: (cfg.fallbackSynthesis as OrchestratorRolesFallbackMode | undefined) ?? 'auto',
-    mode: (cfg.mode as OrchestratorRolesMergeMode | undefined) ?? 'merge',
-    customPlacement: (cfg.customPlacement as OrchestratorRolesPlacement | undefined) ?? 'append',
-    filterByUpstreamCatalog: typeof cfg.filterByUpstreamCatalog === 'boolean' ? cfg.filterByUpstreamCatalog : true,
-    roleIdMode: (cfg.roleIdMode as OrchestratorRoleIdMode | undefined) ?? 'exact',
+    fallbackSynthesis,
+    mode,
+    customPlacement,
+    filterByUpstreamCatalog,
+    roleIdMode,
     ...(swarmDefaultWorkerModel ? { swarmDefaultWorkerModel } : {}),
-    ...(cfg.includeCustomInSwarmSuggestedModels === true ? { includeCustomInSwarmSuggestedModels: true } : {}),
+    ...swarmSuggestionFields,
   };
 
   for (const [fieldName, keepEmpty] of [
@@ -761,8 +834,9 @@ export function validateOrchestratorRolesConfig(raw: unknown): ValidationResult 
     ['pinned', false],
     ['exclude', false],
   ] as const) {
-    if (cfg[fieldName] === undefined) continue;
-    const checked = validateRoleListPair(cfg[fieldName], fieldName, keepEmpty);
+    const rawPair = fields.get(fieldName);
+    if (rawPair === undefined) continue;
+    const checked = validateRoleListPair(rawPair, fieldName, keepEmpty);
     if (!checked.valid) return { valid: false, error: checked.error };
     if (checked.value) normalized[fieldName] = checked.value;
   }

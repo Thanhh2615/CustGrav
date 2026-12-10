@@ -21,12 +21,20 @@ import { getContextInformation } from '../engine/chat-context';
 import { deriveEffectiveReasoningEfforts } from '../engine/request-options';
 import type { CustomModel } from '../engine/server';
 import { collectOptedInOrchestratorRoleIds } from '../engine/catalog-injector';
-import { previewEffectiveOrchestratorRoles, type OrchestratorRolesPolicy } from '../engine/model-catalog';
 import {
+  previewEffectiveOrchestratorRoles,
+  resolveEffectiveSwarmConfig,
+  type EffectiveSwarmSummary,
+  type OrchestratorRolesPolicy,
+} from '../engine/model-catalog';
+import { lookupConfiguredSubagentModel } from '../engine/subagent-models';
+import {
+  computeOrchestratorRolesRevision,
   getDefaultOrchestratorRolesConfig,
   loadOrchestratorRolesConfigState,
   resetOrchestratorRolesConfigAsync,
   saveOrchestratorRolesConfigAsync,
+  statusError,
   type OrchestratorRolesConfig,
 } from '../vault/model-store';
 
@@ -94,21 +102,38 @@ function buildOrchestratorRolesPayload(
   config: OrchestratorRolesConfig,
   configSource: 'default' | 'file' | 'corrupt-fallback',
   nativeModelCapacity?: number,
+  options?: { includeSwarm?: boolean },
 ) {
   const models = manager.store.list();
   const identityOptions = nativeModelCapacity !== undefined ? { capacity: nativeModelCapacity } : undefined;
-  const resolveIdentities = (targetModels: typeof models) => {
-    try {
-      const allocated = allocateModelIdentities(dataDir, targetModels, undefined, identityOptions);
-      return new Map(allocated.map((entry) => [entry.name, entry]));
-    } catch {
-      const snapshot = readModelIdentitiesSnapshot(dataDir, targetModels);
-      return new Map(snapshot.map((entry) => [entry.name, entry]));
+  // Allocate once per payload and only on first use; duplicate saved names keep their first occurrence.
+  let identityMap: Map<string, { name: string; catalogId: string; placeholderId?: string }> | undefined;
+  const getIdentityMap = () => {
+    if (identityMap) return identityMap;
+    const unique: typeof models = [];
+    const seen = new Set<string>();
+    for (const model of models) {
+      if (typeof model.name === 'string' && model.name && !seen.has(model.name)) {
+        seen.add(model.name);
+        unique.push(model);
+      }
     }
+    try {
+      identityMap = new Map(
+        allocateModelIdentities(dataDir, unique, undefined, identityOptions).map((e) => [e.name, e]),
+      );
+    } catch {
+      try {
+        identityMap = new Map(readModelIdentitiesSnapshot(dataDir, unique).map((e) => [e.name, e]));
+      } catch {
+        identityMap = new Map();
+      }
+    }
+    return identityMap;
   };
   const roleIds = collectOptedInOrchestratorRoleIds(
     models as unknown as Parameters<typeof collectOptedInOrchestratorRoleIds>[0],
-    resolveIdentities as unknown as Parameters<typeof collectOptedInOrchestratorRoleIds>[1],
+    getIdentityMap as unknown as Parameters<typeof collectOptedInOrchestratorRoleIds>[1],
     { roleIdMode: config.roleIdMode },
   );
   const policy: OrchestratorRolesPolicy = {
@@ -121,11 +146,61 @@ function buildOrchestratorRolesPayload(
     ...(config.pinned ? { pinned: config.pinned } : {}),
     ...(config.exclude ? { exclude: config.exclude } : {}),
   };
+  const effectiveSwarm: EffectiveSwarmSummary | undefined =
+    options?.includeSwarm === false
+      ? undefined
+      : resolveEffectiveSwarmConfig(
+          models,
+          config,
+          (model) => getIdentityMap().get(model.name),
+          lookupConfiguredSubagentModel,
+        );
   return {
     config,
     defaults: getDefaultOrchestratorRolesConfig(),
     effectiveRoles: previewEffectiveOrchestratorRoles(roleIds, policy),
+    ...(effectiveSwarm ? { effectiveSwarm } : {}),
     configSource,
+    revision: computeOrchestratorRolesRevision(configSource, config),
+  };
+}
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
+const SET_NATIVE_ROLES_KEYS = ['action', 'expectedNativeRoles', 'name', 'nativeRoles'];
+
+/** Returns the guarded role request only for own `action: 'set-native-roles'` payloads; throws on malformed ones. */
+function parseSetNativeRolesRequest(payload: unknown) {
+  if (!payload || typeof payload !== 'object') return undefined;
+  const actionDescriptor = Object.getOwnPropertyDescriptor(payload, 'action');
+  if (!actionDescriptor) return undefined;
+  if (!('value' in actionDescriptor)) throw statusError(400, 'Invalid set-native-roles request');
+  if (actionDescriptor.value !== 'set-native-roles') return undefined;
+  if (!isPlainRecord(payload)) throw statusError(400, 'Invalid set-native-roles request');
+  const keys = Object.getOwnPropertyNames(payload).sort();
+  if (
+    Object.getOwnPropertySymbols(payload).length > 0 ||
+    keys.length !== SET_NATIVE_ROLES_KEYS.length ||
+    keys.some((key, index) => key !== SET_NATIVE_ROLES_KEYS[index])
+  ) {
+    throw statusError(400, 'Invalid set-native-roles request');
+  }
+  const values = Object.fromEntries(keys.map((key) => [key, Object.getOwnPropertyDescriptor(payload, key)?.value]));
+  if (
+    typeof values.name !== 'string' ||
+    !Array.isArray(values.nativeRoles) ||
+    !Array.isArray(values.expectedNativeRoles)
+  ) {
+    throw statusError(400, 'Invalid set-native-roles request');
+  }
+  return {
+    name: values.name,
+    nativeRoles: values.nativeRoles as ('orchestrator' | 'executor')[],
+    expectedNativeRoles: values.expectedNativeRoles as ('orchestrator' | 'executor')[],
   };
 }
 
@@ -208,10 +283,20 @@ export function createModelActions(
         })
         .sort((a, b) => rank(a.name) - rank(b.name));
     },
-    'storage:save-custom-model': (model: unknown) =>
-      typeof manager.saveModelAsync === 'function'
+    'storage:save-custom-model': (model: unknown) => {
+      const guarded = parseSetNativeRolesRequest(model);
+      if (guarded) {
+        if (typeof manager.store.setModelNativeRolesAsync !== 'function') {
+          throw statusError(501, 'Guarded native role updates are not available');
+        }
+        return manager.store
+          .setModelNativeRolesAsync(guarded.name, guarded.nativeRoles, guarded.expectedNativeRoles)
+          .then(() => ({ success: true }));
+      }
+      return typeof manager.saveModelAsync === 'function'
         ? manager.saveModelAsync(model as Parameters<typeof manager.saveModel>[0])
-        : manager.saveModel(model as Parameters<typeof manager.saveModel>[0]),
+        : manager.saveModel(model as Parameters<typeof manager.saveModel>[0]);
+    },
     'storage:set-model-reasoning-effort': (target: unknown, effort: unknown) => {
       if (!target || typeof target !== 'object' || Array.isArray(target)) {
         throw new Error('Invalid model target');
@@ -294,6 +379,7 @@ export function createModelActions(
         rolesConfigState.config,
         rolesConfigState.source,
         options?.nativeModelCapacity,
+        { includeSwarm: false },
       );
       return {
         ...diag,
@@ -333,17 +419,21 @@ export function createModelActions(
       const { config, source } = loadOrchestratorRolesConfigState(dataDir);
       return buildOrchestratorRolesPayload(manager, dataDir, config, source, options?.nativeModelCapacity);
     },
-    'storage:save-orchestrator-roles-config': async (payload: unknown) => {
+    'storage:save-orchestrator-roles-config': async (payload: unknown, expectedRevision?: unknown) => {
       const dataDir = path.dirname(manager.store.filename);
-      const config = await saveOrchestratorRolesConfigAsync(dataDir, payload);
+      const config = await (expectedRevision === undefined
+        ? saveOrchestratorRolesConfigAsync(dataDir, payload)
+        : saveOrchestratorRolesConfigAsync(dataDir, payload, { expectedRevision }));
       return {
         success: true,
         ...buildOrchestratorRolesPayload(manager, dataDir, config, 'file', options?.nativeModelCapacity),
       };
     },
-    'storage:reset-orchestrator-roles-config': async () => {
+    'storage:reset-orchestrator-roles-config': async (expectedRevision?: unknown) => {
       const dataDir = path.dirname(manager.store.filename);
-      const config = await resetOrchestratorRolesConfigAsync(dataDir);
+      const config = await (expectedRevision === undefined
+        ? resetOrchestratorRolesConfigAsync(dataDir)
+        : resetOrchestratorRolesConfigAsync(dataDir, { expectedRevision }));
       return {
         success: true,
         ...buildOrchestratorRolesPayload(manager, dataDir, config, 'default', options?.nativeModelCapacity),

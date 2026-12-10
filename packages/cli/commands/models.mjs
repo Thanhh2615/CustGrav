@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import os from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -48,6 +49,7 @@ export const MODELS_HELP_TEXT = [
   'Roles Set Options (opt-in Swarm defaults):',
   '  --swarm-default-worker <name|none|off|default>  Default custom worker model for /swarm add (""/none/off/default clears)',
   '  --include-swarm-suggested <true|false>          Append enabled custom models to native-swarm-suggested-models',
+  '  --swarm-models <names|all|none|off|default>     Select suggested models or disable suggestions',
 ].join('\n');
 
 const FORBIDDEN_ROLES_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -72,6 +74,43 @@ function parseSwarmDefaultWorkerFlag(raw) {
     throw new Error('--swarm-default-worker contains a forbidden identifier.');
   }
   return trimmed;
+}
+
+function parseSwarmModelsFlag(raw) {
+  if (typeof raw !== 'string' || /[\x00-\x1f\x7f]/.test(raw)) throw new Error('Invalid --swarm-models value.');
+  const value = raw.trim();
+  const keyword = value.toLowerCase();
+  if (!value || ['none', 'off', 'default'].includes(keyword)) return null;
+  if (keyword === 'all') return 'all';
+  const names = value.split(',').map((name) => name.trim());
+  if (
+    names.length > 64 ||
+    new Set(names).size !== names.length ||
+    names.some(
+      (name) =>
+        !name ||
+        name.length > MAX_ROLE_ID_LENGTH ||
+        FORBIDDEN_ROLES_KEYS.has(name) ||
+        ['all', 'none', 'off', 'default'].includes(name.toLowerCase()),
+    )
+  )
+    throw new Error('Invalid --swarm-models value.');
+  return names;
+}
+
+function validateSwarmFlags(options) {
+  const models = options.swarmModels;
+  if (models !== undefined && models !== null && models !== 'all' && !Array.isArray(models)) {
+    throw new Error('Invalid --swarm-models value.');
+  }
+  const enabled = models === 'all' || (Array.isArray(models) && models.length > 0);
+  const disabled = models === null || (Array.isArray(models) && models.length === 0);
+  if (
+    (options.includeCustomInSwarmSuggestedModels === false && enabled) ||
+    (options.includeCustomInSwarmSuggestedModels === true && disabled)
+  ) {
+    throw new Error('--swarm-models conflicts with --include-swarm-suggested.');
+  }
 }
 
 export function parseNativeRolesFlag(raw) {
@@ -160,6 +199,7 @@ export function parseModelsCliArgs(args) {
     excludeOrchestrators: undefined,
     excludeExecutors: undefined,
     swarmDefaultWorkerModel: undefined,
+    swarmModels: undefined,
     includeCustomInSwarmSuggestedModels: undefined,
   };
   let commandSet = false;
@@ -187,6 +227,7 @@ export function parseModelsCliArgs(args) {
     '--exclude-orchestrators': 'excludeOrchestrators',
     '--exclude-executors': 'excludeExecutors',
     '--swarm-default-worker': 'swarmDefaultWorkerModel',
+    '--swarm-models': 'swarmModels',
     '--include-swarm-suggested': 'includeCustomInSwarmSuggestedModels',
   };
   const csvFlags = new Set([
@@ -218,6 +259,8 @@ export function parseModelsCliArgs(args) {
           throw new Error('--include-swarm-suggested must be "true" or "false".');
         }
         options.includeCustomInSwarmSuggestedModels = value === 'true';
+      } else if (arg === '--swarm-models') {
+        options.swarmModels = parseSwarmModelsFlag(value);
       } else if (arg === '--swarm-default-worker') {
         options.swarmDefaultWorkerModel = parseSwarmDefaultWorkerFlag(value);
       } else if (csvFlags.has(arg)) {
@@ -255,7 +298,9 @@ export function parseModelsCliArgs(args) {
       throw new Error(`Unknown roles subcommand: ${options.rolesAction}. Use ${ROLES_ACTIONS.join(', ')}.`);
     }
     if (options.rolesAction === 'model' && (!options.rolesModelName || options.rolesModelValue === undefined)) {
-      throw new Error('Usage: custgrav models roles model <model-name> <none|orchestrator|executor|orchestrator,executor>');
+      throw new Error(
+        'Usage: custgrav models roles model <model-name> <none|orchestrator|executor|orchestrator,executor>',
+      );
     }
     if (options.fallbackSynthesis !== undefined && !['auto', 'never'].includes(options.fallbackSynthesis)) {
       throw new Error('--fallback must be "auto" or "never".');
@@ -283,11 +328,13 @@ export function parseModelsCliArgs(args) {
     options.excludeOrchestrators,
     options.excludeExecutors,
     options.swarmDefaultWorkerModel,
+    options.swarmModels,
     options.includeCustomInSwarmSuggestedModels,
   ].some((value) => value !== undefined);
   if (hasRolesSetFlags && (options.command !== 'roles' || options.rolesAction !== 'set')) {
     throw new Error('Roles configuration flags are only valid with `custgrav models roles set`.');
   }
+  validateSwarmFlags(options);
   return options;
 }
 
@@ -325,8 +372,7 @@ function safeModelName(provider, modelId) {
 function resolveApiKey(options) {
   if (!options.apiKeyEnv) return '';
   const value = process.env[options.apiKeyEnv];
-  if (value === undefined)
-    throw new Error(`Environment variable ${options.apiKeyEnv} is not set.`);
+  if (value === undefined) throw new Error(`Environment variable ${options.apiKeyEnv} is not set.`);
   return value;
 }
 
@@ -464,23 +510,17 @@ function runSerializedInMemoryRolesSet(key, task) {
 }
 
 function buildRolesConfigFromPatch(base, options) {
+  validateSwarmFlags(options);
   const next = {
     schemaVersion: 1,
     fallbackSynthesis: options.fallbackSynthesis ?? base.fallbackSynthesis,
     mode: options.mode ?? base.mode,
     customPlacement: options.customPlacement ?? base.customPlacement,
     filterByUpstreamCatalog:
-      options.filterByUpstreamCatalog !== undefined
-        ? options.filterByUpstreamCatalog
-        : base.filterByUpstreamCatalog,
+      options.filterByUpstreamCatalog !== undefined ? options.filterByUpstreamCatalog : base.filterByUpstreamCatalog,
     roleIdMode: options.roleIdMode ?? base.roleIdMode,
   };
-  const nativeSeeds = applyRolePairPatch(
-    base.nativeSeeds,
-    options.nativeOrchestrators,
-    options.nativeExecutors,
-    false,
-  );
+  const nativeSeeds = applyRolePairPatch(base.nativeSeeds, options.nativeOrchestrators, options.nativeExecutors, false);
   const pinned = applyRolePairPatch(base.pinned, options.pinnedOrchestrators, options.pinnedExecutors, true);
   const exclude = applyRolePairPatch(base.exclude, options.excludeOrchestrators, options.excludeExecutors, true);
   if (nativeSeeds) next.nativeSeeds = nativeSeeds;
@@ -492,13 +532,25 @@ function buildRolesConfigFromPatch(base, options) {
       : options.swarmDefaultWorkerModel !== undefined
         ? options.swarmDefaultWorkerModel
         : base.swarmDefaultWorkerModel;
-  const includeCustomInSwarmSuggestedModels =
-    options.includeCustomInSwarmSuggestedModels !== undefined
-      ? options.includeCustomInSwarmSuggestedModels
-      : base.includeCustomInSwarmSuggestedModels;
+  const clearSwarm =
+    options.includeCustomInSwarmSuggestedModels === false ||
+    options.swarmModels === null ||
+    (Array.isArray(options.swarmModels) && options.swarmModels.length === 0);
+  const includeSwarm =
+    !clearSwarm &&
+    (options.swarmModels !== undefined ||
+      options.includeCustomInSwarmSuggestedModels === true ||
+      base.includeCustomInSwarmSuggestedModels === true);
+  const selected =
+    options.swarmModels === 'all'
+      ? undefined
+      : Array.isArray(options.swarmModels)
+        ? options.swarmModels
+        : base.swarmSuggestedModels;
   if (swarmDefaultWorkerModel) next.swarmDefaultWorkerModel = swarmDefaultWorkerModel;
-  if (includeCustomInSwarmSuggestedModels === true) {
+  if (includeSwarm) {
     next.includeCustomInSwarmSuggestedModels = true;
+    if (Array.isArray(selected) && selected.length) next.swarmSuggestedModels = [...selected];
   }
   return next;
 }
@@ -524,7 +576,9 @@ async function runRolesCommand(manager, options, resolvedDeps, dataDir) {
     if (typeof updateLocked === 'function') {
       const savedConfig = await updateLocked(dataDir, (current) => buildRolesConfigFromPatch(current || {}, options));
       const payload = await actions['storage:get-orchestrator-roles-config']();
-      return { success: true, action: 'set', ...payload, config: savedConfig };
+      if (isDeepStrictEqual(payload.config, savedConfig))
+        return { success: true, action: 'set', ...payload, config: savedConfig };
+      return { success: true, action: 'set', config: savedConfig };
     }
     return runSerializedInMemoryRolesSet(dataDir, async () => {
       const current = await actions['storage:get-orchestrator-roles-config']();
@@ -567,11 +621,12 @@ async function runRolesCommand(manager, options, resolvedDeps, dataDir) {
 export async function runModelsCli(options, deps) {
   if (options?.apiKey !== undefined) throw new Error(API_KEY_FLAG_ERROR);
   const parsed = options?.command ? options : parseModelsCliArgs(options?.args || []);
+  if (parsed.swarmModels !== undefined && (parsed.command !== 'roles' || parsed.rolesAction !== 'set')) {
+    throw new Error('Roles configuration flags are only valid with `custgrav models roles set`.');
+  }
   const resolved = resolveDeps(deps);
   const dataDir = path.resolve(
-    parsed.dataDir ||
-      process.env.AGY_MODEL_STUDIO_DATA_DIR ||
-      path.join(os.homedir(), '.gemini', 'antigravity'),
+    parsed.dataDir || process.env.AGY_MODEL_STUDIO_DATA_DIR || path.join(os.homedir(), '.gemini', 'antigravity'),
   );
   resolved.codec.configureCredentialDirectory?.(dataDir);
   const manager = resolved.createModelManager(dataDir, resolved.codec, async () => {});
@@ -586,7 +641,9 @@ export async function runModelsCli(options, deps) {
 
 function formatRoleBadge(nativeRoles) {
   if (!Array.isArray(nativeRoles) || nativeRoles.length === 0) return '';
-  const labels = nativeRoles.map((role) => (role === 'orchestrator' ? 'Orchestrator' : role === 'executor' ? 'Executor' : role));
+  const labels = nativeRoles.map((role) =>
+    role === 'orchestrator' ? 'Orchestrator' : role === 'executor' ? 'Executor' : role,
+  );
   return ` [${labels.join(', ')}]`;
 }
 
@@ -625,7 +682,7 @@ export function humanOutput(command, result) {
     lines.push(`Effective orchestrators: ${(eff.orchestrators || []).join(', ') || '(none)'}`);
     lines.push(`Effective executors: ${(eff.executors || []).join(', ') || '(none)'}`);
     lines.push(
-      `Swarm defaults (opt-in): defaultWorker=${cfg.swarmDefaultWorkerModel || '(inherit)'}, includeSuggested=${cfg.includeCustomInSwarmSuggestedModels === true}`,
+      `Swarm defaults (opt-in): defaultWorker=${cfg.swarmDefaultWorkerModel || '(inherit)'}, includeSuggested=${cfg.includeCustomInSwarmSuggestedModels === true}, mode=${cfg.includeCustomInSwarmSuggestedModels !== true ? 'off' : cfg.swarmSuggestedModels?.length ? 'selected' : 'all'}${cfg.swarmSuggestedModels?.length ? `, models=${cfg.swarmSuggestedModels.join(', ')}` : ''}`,
     );
     return lines.join('\n');
   }
@@ -641,9 +698,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
       console.log(MODELS_HELP_TEXT);
     } else {
       const result = await runModelsCli(options);
-      console.log(
-        options.json ? JSON.stringify(result, null, 2) : humanOutput(options.command, result),
-      );
+      console.log(options.json ? JSON.stringify(result, null, 2) : humanOutput(options.command, result));
       process.exitCode = result?.success === false ? 1 : 0;
     }
   } catch (error) {

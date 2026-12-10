@@ -12,7 +12,6 @@ import {
   ModelManagerPanel,
   ModelMetadataRefreshResult,
   NORMAL_REASONING_EFFORTS,
-  OrchestratorRolesConfigEntry,
   OrchestratorRolesPayload,
   PendingApplyScope,
   PreloadState,
@@ -20,6 +19,7 @@ import {
   assertIpcArray,
   assertIpcValue,
   formatErrorMessage,
+  nonBlankText,
   requireSuccess,
   storageAPI,
 } from './types';
@@ -46,11 +46,11 @@ import {
   readJson,
   readNumber,
   readUiPrefs,
-  reasoningEffortLabel,
   reasoningEffortLevels,
-  reasoningOptions,
+  reasoningEffortMessage,
+  reasoningUiOptions,
   resolveModelApiFormat,
-  savedEffortLabel,
+  savedEffortMessage,
   selectField,
   setStatus,
   statusNode,
@@ -60,10 +60,31 @@ import {
   validUrl,
   writeUiPrefs,
 } from './theme-and-dom';
+import {
+  UiError,
+  UiFormattedNumber,
+  UiMessage,
+  UiText,
+  bindUiAttribute,
+  bindUiTimestamp,
+  formatUiMessage,
+  isUiError,
+  isUiMessage,
+  message,
+  setUiElementText,
+  uiNumber,
+} from './i18n';
 import { createGoogleAccountPanel } from './google-fleet-panel';
+import {
+  beginRolesConfigGeneration,
+  computeNextSwarmConfigForToggle,
+  isModelInSwarm,
+  openRolesSwarmModal,
+  publishRolesConfigIfCurrent,
+} from './roles-swarm-modal';
 
-function pluralModels(count: number): string {
-  return `${count} model${count === 1 ? '' : 's'}`;
+function pluralModelsMessage(count: number): UiMessage {
+  return message(count === 1 ? 'common.countModelsOne' : 'common.countModelsMany', { count });
 }
 
 function hasRolesOrCompaction(entry: Partial<CustomModelEntry>): boolean {
@@ -110,6 +131,19 @@ function classifyModelSaveScope(
 
 export function createModelManagerPanel(state: PreloadState, googleFleet: GoogleFleetPanel): ModelManagerPanel {
   let renderVersion = 0;
+  let swarmToggleQueue: Promise<void> = Promise.resolve();
+
+  function readActionError(error: unknown, fallback: UiText): UiText {
+    if (isUiError(error)) return error.uiMessage;
+    if (error && typeof error === 'object' && 'message' in error) {
+      const msg = (error as { message?: unknown }).message;
+      if (typeof msg === 'string') {
+        const cleaned = msg.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '').trim();
+        return cleaned || fallback;
+      }
+    }
+    return formatErrorMessage(error, '') || fallback;
+  }
 
   function stripTransientNativeFields(entry: Partial<CustomModelEntry>): Record<string, unknown> {
     const copy = { ...entry };
@@ -126,11 +160,62 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
     return copy;
   }
 
-  function setRowStatusAfterRender(modelName: string, message: string, error = false): void {
+  function setRowStatusAfterRender(modelName: string, statusText: UiText, error = false): boolean {
     const rows = Array.from(document.querySelectorAll<HTMLElement>('#agy-custom-models-content [data-model-name]'));
     const row = rows.find((item) => item.dataset.modelName === modelName);
     const target = row?.querySelector<HTMLElement>('.agy-status');
-    if (target) setStatus(target, message, error);
+    if (!target) return false;
+    setStatus(target, statusText, error);
+    return true;
+  }
+
+  function enqueueSwarmToggle(modelName: string, rowStatus: HTMLElement): Promise<void> {
+    const reportRowFailure = (errText: UiText) => {
+      if (rowStatus.isConnected) {
+        setStatus(rowStatus, errText, true);
+      } else if (!setRowStatusAfterRender(modelName, errText, true)) {
+        const mainStatus = document.getElementById('agy-main-status');
+        if (mainStatus) setStatus(mainStatus, errText, true);
+      }
+    };
+    const run = swarmToggleQueue.then(async () => {
+      const opGen = beginRolesConfigGeneration(state);
+      try {
+        const [rolesRaw, modelsRaw] = await Promise.all([
+          storageAPI.getOrchestratorRolesConfig(),
+          storageAPI.getCustomModels(),
+        ]);
+        const payload = assertIpcValue<OrchestratorRolesPayload>(rolesRaw, message('roles.loadConfigError'));
+        const freshModels = assertIpcArray<CustomModelEntry>(modelsRaw, message('models.loadError'));
+        if (!payload || typeof payload !== 'object' || !payload.config || typeof payload.config !== 'object') {
+          throw new UiError(message('roles.configUnavailable'));
+        }
+        if (payload.configSource === 'corrupt-fallback') {
+          throw new UiError(message('models.swarmCorruptConfig'));
+        }
+        if (typeof payload.revision !== 'string' || !payload.revision.trim()) {
+          throw new UiError(message('models.swarmRevisionRequired'));
+        }
+        const nextConfig = computeNextSwarmConfigForToggle(payload.config, freshModels, modelName);
+        const saved = requireSuccess(
+          assertIpcValue<ActionResult & OrchestratorRolesPayload>(
+            await storageAPI.saveOrchestratorRolesConfig(nextConfig, payload.revision),
+            message('models.swarmToggleError'),
+          ),
+          message('models.swarmToggleError'),
+        );
+        publishRolesConfigIfCurrent(state, opGen, saved);
+        state.onNotifyConfigChange('restart-required', message('models.swarmUpdatedNotice', { name: modelName }));
+        await modelsChanged();
+      } catch (error) {
+        reportRowFailure(readActionError(error, message('models.swarmToggleError')));
+      }
+    });
+    swarmToggleQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   async function modelsChanged(): Promise<void> {
@@ -148,14 +233,14 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
     return name;
   }
   function openDeleteModelModal(model: CustomModelEntry): void {
-    const { body, status, close } = openModal(state, 'Delete model');
+    const { body, status, close } = openModal(state, message('models.deleteModalTitle'));
     body.append(
-      element('p', '', `Delete “${model.displayName || model.name}”?`),
-      element('p', 'agy-muted', 'This removes the saved model configuration from this app.'),
+      element('p', '', message('models.deleteModalPrompt', { name: model.displayName || model.name })),
+      element('p', 'agy-muted', message('models.deleteModalDetail')),
     );
     const actions = element('div', 'agy-actions');
     const confirmDeleteBtn = button(
-      'Delete model',
+      message('models.deleteModalConfirm'),
       async () => {
         const visibleRows = Array.from(
           document.querySelectorAll<HTMLElement>('#agy-custom-models-content [data-model-name]'),
@@ -165,9 +250,12 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           ...visibleRows.slice(deletedIndex + 1),
           ...visibleRows.slice(0, deletedIndex).reverse(),
         ].map((row) => row.dataset.modelName);
-        setStatus(status, 'Deleting model…');
+        setStatus(status, message('models.deletingStatus'));
         requireSuccess(await storageAPI.deleteCustomModel(model.name));
-        state.onNotifyConfigChange('new-session', `Deleted model "${model.displayName || model.name}".`);
+        state.onNotifyConfigChange(
+          'new-session',
+          message('models.deletedNotice', { name: model.displayName || model.name }),
+        );
         // The user may have closed this dialog while storage was updating.
         const dialogStillOpen = body.isConnected;
         if (dialogStillOpen) close();
@@ -185,9 +273,8 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
             .map((name) => remainingRows.find((row) => row.dataset.modelName === name))
             .find(Boolean);
           const nextFocus =
-            Array.from(adjacentRow?.querySelectorAll<HTMLButtonElement>('button') || []).find(
-              (button) => button.textContent === 'Delete',
-            ) || document.getElementById('agy-add-model');
+            adjacentRow?.querySelector<HTMLButtonElement>('button[data-custgrav-action="delete-model"]') ||
+            document.getElementById('agy-add-model');
           nextFocus?.focus({ preventScroll: true });
         }
       },
@@ -195,7 +282,10 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       false,
     );
     confirmDeleteBtn.classList.add('agy-btn-danger');
-    actions.append(button('Cancel', close, undefined, false, 'sm', { bypassBusyGuard: true }), confirmDeleteBtn);
+    actions.append(
+      button(message('common.cancel'), close, undefined, false, 'sm', { bypassBusyGuard: true }),
+      confirmDeleteBtn,
+    );
     body.append(actions);
   }
 
@@ -204,14 +294,25 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
     const target = document.getElementById('agy-custom-models-content');
     if (!target) return;
     const version = ++renderVersion;
+    const loadGen = beginRolesConfigGeneration(state);
     try {
-      const models = assertIpcArray<CustomModelEntry>(
-        await storageAPI.getCustomModels(),
-        'Could not load custom models.',
-      );
+      const [modelsRaw, rolesConfig] = await Promise.all([
+        storageAPI.getCustomModels(),
+        storageAPI
+          .getOrchestratorRolesConfig()
+          .then((raw) => {
+            const parsed = assertIpcValue<OrchestratorRolesPayload>(raw, message('roles.loadConfigError'));
+            return parsed && typeof parsed === 'object' && parsed.config && typeof parsed.config === 'object'
+              ? parsed
+              : null;
+          })
+          .catch(() => null),
+      ]);
+      const models = assertIpcArray<CustomModelEntry>(modelsRaw, message('models.loadError'));
       if (version !== renderVersion || !target.isConnected) return;
       const restoreScroll = captureScrollPosition(target);
       state.modelList = models;
+      publishRolesConfigIfCurrent(state, loadGen, rolesConfig);
       syncPickerCache(state, models);
       googleFleet.renderGoogleFleet();
       void googleFleet.refreshFleetQuotas();
@@ -244,10 +345,12 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
 
       const disabledDesc = document.getElementById('agy-toggle-disabled-desc');
       if (disabledDesc) {
-        disabledDesc.textContent =
+        setUiElementText(
+          disabledDesc,
           !prefs.showDisabled && hiddenDisabledCount > 0
-            ? `Display disabled presets and inactive provider groups · ${hiddenDisabledCount} hidden`
-            : 'Display disabled presets and inactive provider groups';
+            ? message('settings.showDisabledHiddenDesc', { count: hiddenDisabledCount })
+            : message('settings.showDisabledDesc'),
+        );
       }
 
       if (!groups.size) {
@@ -258,10 +361,12 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
             element(
               'p',
               'agy-muted',
-              `${hiddenDisabledCount} disabled model${hiddenDisabledCount === 1 ? '' : 's'} hidden.`,
+              message(hiddenDisabledCount === 1 ? 'models.hiddenDisabledOne' : 'models.hiddenDisabledMany', {
+                count: hiddenDisabledCount,
+              }),
             ),
             button(
-              'Show all models',
+              message('models.showAllModels'),
               () => {
                 const nextPrefs = { ...readUiPrefs(), showDisabled: true };
                 writeUiPrefs(nextPrefs);
@@ -280,9 +385,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
             element(
               'p',
               'agy-muted',
-              matchingCount || models.length
-                ? 'No models match this search.'
-                : 'Add a provider model, discover a local server, or import a configuration to get started.',
+              matchingCount || models.length ? message('models.noSearchMatch') : message('models.emptyHint'),
             ),
           );
         }
@@ -318,8 +421,12 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           'span',
           'agy-badge agy-group-count',
           isGroupFiltered
-            ? `${enabledCount}/${totalGroupModels.length} enabled · ${groupModels.length} shown`
-            : `${enabledCount}/${totalGroupModels.length} enabled`,
+            ? message('models.groupCountFiltered', {
+                enabled: enabledCount,
+                total: totalGroupModels.length,
+                shown: groupModels.length,
+              })
+            : message('models.groupCount', { enabled: enabledCount, total: totalGroupModels.length }),
         );
         toggleBtn.append(chevron, groupTitle, groupCount);
         titleLine.append(toggleBtn);
@@ -330,25 +437,25 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         actions.hidden = !prefs.showConfig;
         actions.append(
           attachTooltip(
-            button('Discover models', () => openModelModal(first, 'discover'), groupStatus, false, 'xs'),
-            'Fetch and add models from this provider endpoint',
+            button(message('models.discoverModels'), () => openModelModal(first, 'discover'), groupStatus, false, 'xs'),
+            message('models.discoverModelsTooltip'),
           ),
         );
         const allEnabled = groupModels.every((model) => model.enabled !== false);
         const toggleGroupLabel = isGroupFiltered
           ? allEnabled
-            ? 'Disable visible'
-            : 'Enable visible'
+            ? message('models.disableVisible')
+            : message('models.enableVisible')
           : allEnabled
-            ? 'Disable group'
-            : 'Enable group';
+            ? message('models.disableGroup')
+            : message('models.enableGroup');
         const toggleGroupTip = isGroupFiltered
           ? allEnabled
-            ? 'Disable the visible models in this provider group without deleting credentials'
-            : 'Enable the visible models in this provider group'
+            ? message('models.disableVisibleTip')
+            : message('models.enableVisibleTip')
           : allEnabled
-            ? 'Disable every model in this provider group without deleting credentials'
-            : 'Enable every model in this provider group';
+            ? message('models.disableGroupTip')
+            : message('models.enableGroupTip');
         actions.append(
           attachTooltip(
             button(
@@ -359,7 +466,10 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
                 try {
                   for (const model of groupModels) {
                     const latest = state.modelList.find((entry) => entry.name === model.name) || model;
-                    requireSuccess(await storageAPI.saveCustomModel({ ...latest, enabled: !allEnabled }));
+                    requireSuccess(
+                      await storageAPI.saveCustomModel({ ...latest, enabled: !allEnabled }),
+                      message('models.saveFailed'),
+                    );
                     savedCount++;
                   }
                 } catch (error) {
@@ -369,16 +479,22 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
                     await modelsChanged();
                     state.onNotifyConfigChange(
                       'new-session',
-                      `${allEnabled ? 'Disabled' : 'Enabled'} ${pluralModels(savedCount)}.`,
+                      message(allEnabled ? 'models.groupDisabledNotice' : 'models.groupEnabledNotice', {
+                        count: pluralModelsMessage(savedCount),
+                      }),
                     );
                   }
                 }
                 if (failure !== undefined) {
-                  const verb = allEnabled ? 'Disabled' : 'Enabled';
-                  const msg =
+                  const errDetail: UiText = formatErrorMessage(failure, '') || message('models.saveFailed');
+                  const msg: UiText =
                     savedCount > 0
-                      ? `${verb} ${savedCount} of ${pluralModels(groupModels.length)} before error: ${formatErrorMessage(failure, 'Save failed.')}`
-                      : formatErrorMessage(failure, 'Save failed.');
+                      ? message(allEnabled ? 'models.partialGroupDisableError' : 'models.partialGroupEnableError', {
+                          saved: savedCount,
+                          total: pluralModelsMessage(groupModels.length),
+                          error: errDetail,
+                        })
+                      : errDetail;
                   if (savedCount > 0) {
                     const liveGroup = Array.from(
                       document.querySelectorAll<HTMLElement>('#agy-custom-models-content .agy-group'),
@@ -391,6 +507,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
                       return;
                     }
                   }
+                  if (isUiMessage(msg)) throw new UiError(msg);
                   throw new Error(msg);
                 }
               },
@@ -429,44 +546,56 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           const subRow = element('div', 'agy-row-sub');
           subRow.append(element('span', 'agy-muted agy-row-id', model.externalModelName));
           const metaRow = element('span', 'agy-row-meta');
-          const statePill = element('span', 'agy-pill agy-pill-status', isEnabled ? 'Enabled' : 'Disabled');
+          const statePill = element(
+            'span',
+            'agy-pill agy-pill-status',
+            isEnabled ? message('common.enabled') : message('common.disabled'),
+          );
           statePill.dataset.enabled = String(isEnabled);
           metaRow.append(statePill);
           if (model.reasoningEffort || model.defaultReasoningEffort) {
-            metaRow.append(element('span', 'agy-pill', `Effort: ${savedEffortLabel(model)}`));
+            const effortPill = element(
+              'span',
+              'agy-pill',
+              message('models.effortPill', { effort: savedEffortMessage(model) }),
+            );
+            effortPill.dataset.custgravRole = 'effort-pill';
+            metaRow.append(effortPill);
           }
           if (Array.isArray(model.nativeRoles)) {
             if (model.nativeRoles.includes('orchestrator')) {
-              metaRow.append(element('span', 'agy-pill agy-pill-accent', 'Orchestrator'));
+              metaRow.append(element('span', 'agy-pill agy-pill-accent', message('models.roleOrchestrator')));
             }
             if (model.nativeRoles.includes('executor')) {
-              metaRow.append(element('span', 'agy-pill agy-pill-accent', 'Executor'));
+              metaRow.append(element('span', 'agy-pill agy-pill-accent', message('models.roleExecutor')));
             }
+          }
+          if (isModelInSwarm(model, state.orchestratorRolesConfig?.config)) {
+            metaRow.append(element('span', 'agy-pill agy-pill-swarm', message('models.swarm')));
           }
           subRow.append(metaRow);
           info.append(titleRow, subRow);
           if (model.nativePickerAvailable === false)
             info.append(
-              element(
-                'div',
-                'agy-muted',
-                typeof model.nativePickerError === 'string'
-                  ? model.nativePickerError
-                  : 'Not currently available in the native model picker. Direct API access remains available.',
-              ),
+              element('div', 'agy-muted', nonBlankText(model.nativePickerError) ?? message('models.notInNativePicker')),
             );
           const rowStatus = statusNode();
           info.append(rowStatus);
           const primaryActions = element('div', 'agy-actions agy-row-primary');
           const toggleEnabledBtn = button(
-            isEnabled ? 'Disable' : 'Enable',
+            isEnabled ? message('models.disable') : message('models.enable'),
             async () => {
               const latest = state.modelList.find((entry) => entry.name === model.name) || model;
               const nextEnabled = latest.enabled === false;
-              requireSuccess(await storageAPI.saveCustomModel({ ...latest, enabled: nextEnabled }));
+              requireSuccess(
+                await storageAPI.saveCustomModel({ ...latest, enabled: nextEnabled }),
+                message('models.saveFailed'),
+              );
               state.onNotifyConfigChange(
                 'new-session',
-                `${nextEnabled ? 'Enabled' : 'Disabled'} ${latest.displayName || latest.name}.`,
+                message(nextEnabled ? 'models.enabledNotice' : 'models.disabledNotice', {
+                  name: latest.displayName || latest.name,
+                }),
               );
               await modelsChanged();
             },
@@ -476,15 +605,10 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           );
           toggleEnabledBtn.setAttribute('aria-pressed', String(isEnabled));
           if (isEnabled) toggleEnabledBtn.classList.add('agy-btn-state-on');
-          attachTooltip(
-            toggleEnabledBtn,
-            isEnabled
-              ? 'Disable this model in the Antigravity picker while preserving settings'
-              : 'Enable this model in the Antigravity picker',
-          );
+          attachTooltip(toggleEnabledBtn, isEnabled ? message('models.disableTip') : message('models.enableTip'));
           const editBtn = attachTooltip(
-            button('Edit', () => openModelModal(model, 'edit'), rowStatus, false, 'xs'),
-            'Edit endpoint, credentials, limits, and advanced settings',
+            button(message('models.edit'), () => openModelModal(model, 'edit'), rowStatus, false, 'xs'),
+            message('models.editTip'),
           );
           primaryActions.append(toggleEnabledBtn, editBtn);
           rowTop.append(info, primaryActions);
@@ -504,80 +628,73 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
             }
           };
           const testBtn = button(
-            'Test',
+            message('models.test'),
             async () => {
               const latest = state.modelList.find((entry) => entry.name === model.name) || model;
-              setStatus(rowStatus, 'Testing…');
+              setStatus(rowStatus, message('models.testingStatus'));
               const raw = await runGuardedRowProbe(() => storageAPI.testModelConnection(latest));
               if (!raw) return;
               const result = requireSuccess(raw);
-              setStatus(rowStatus, result.message || 'Connection successful.');
+              setStatus(rowStatus, nonBlankText(result.message) || message('models.connectionOk'));
             },
             rowStatus,
             false,
             'xs',
           );
           testBtn.classList.add('agy-btn-ghost');
-          attachTooltip(testBtn, 'Verify endpoint authentication and model listing without running generation');
+          attachTooltip(testBtn, message('models.testTip'));
 
           const testGenBtn = button(
-            'Test generation',
+            message('models.testGeneration'),
             async () => {
               const latest = state.modelList.find((entry) => entry.name === model.name) || model;
-              setStatus(rowStatus, 'Sending a short generation test…');
+              setStatus(rowStatus, message('models.testingGenerationStatus'));
               const raw = await runGuardedRowProbe(() => storageAPI.testModelGeneration(latest));
               if (!raw) return;
               const result = requireSuccess(raw);
-              setStatus(rowStatus, result.message || 'Generation succeeded.');
+              setStatus(rowStatus, nonBlankText(result.message) || message('models.generationOk'));
             },
             rowStatus,
             false,
             'xs',
           );
           testGenBtn.classList.add('agy-btn-ghost');
-          attachTooltip(
-            testGenBtn,
-            'Sends one “Reply with OK.” request with a 1024-token output limit using saved settings. Your provider may charge for the request; no conversation content is sent',
-          );
+          attachTooltip(testGenBtn, message('models.testGenerationTip'));
 
           const testToolsBtn = button(
-            'Test tools',
+            message('models.testTools'),
             async () => {
               const latest = state.modelList.find((entry) => entry.name === model.name) || model;
-              setStatus(rowStatus, 'Testing tool calling…');
+              setStatus(rowStatus, message('models.testingToolsStatus'));
               const result = await runGuardedRowProbe(() => storageAPI.testModelTools(latest));
               if (!result) return;
               requireSuccess(result);
-              const latencySuffix = typeof result.latencyMs === 'number' ? `, ${result.latencyMs} ms` : '';
-              const fallbackSummary = result.roundTripVerified
-                ? `Tool calling verified (round-trip OK${latencySuffix}).`
-                : `Tool calling succeeded${typeof result.latencyMs === 'number' ? ` (${result.latencyMs} ms)` : ''}.`;
-              setStatus(rowStatus, result.message || fallbackSummary);
+              const fallbackSummary: UiText =
+                typeof result.latencyMs === 'number'
+                  ? message(result.roundTripVerified ? 'models.toolsRoundTripOkMs' : 'models.toolsOkMs', {
+                      ms: result.latencyMs,
+                    })
+                  : message(result.roundTripVerified ? 'models.toolsRoundTripOk' : 'models.toolsOk');
+              setStatus(rowStatus, nonBlankText(result.message) || fallbackSummary);
             },
             rowStatus,
             false,
             'xs',
           );
           testToolsBtn.classList.add('agy-btn-ghost');
-          attachTooltip(
-            testToolsBtn,
-            'Sends a synthetic, side-effect-free ping_check tool call and verifies a 2-turn tool-result round trip. Your provider may charge for the request; no conversation content is sent',
-          );
+          attachTooltip(testToolsBtn, message('models.testToolsTip'));
 
           const syncBtn = button(
-            'Sync',
+            message('models.sync'),
             async () => {
-              setStatus(rowStatus, 'Syncing model metadata…');
+              setStatus(rowStatus, message('models.syncingMetadataStatus'));
               const rawRefreshed = await runGuardedRowProbe(() => storageAPI.refreshModelMetadata(model.name));
               if (!rawRefreshed) return;
               const refreshed = requireSuccess(rawRefreshed) as ModelMetadataRefreshResult;
               const latest = state.modelList.find((entry) => entry.name === model.name);
               if (!row.isConnected || !latest) return;
               if (!refreshed.found) {
-                setStatus(
-                  rowStatus,
-                  `Model "${model.externalModelName}" was not listed by the provider; existing settings kept.`,
-                );
+                setStatus(rowStatus, message('models.notListedByProvider', { id: model.externalModelName }));
                 return;
               }
               const updated = stripTransientNativeFields(latest) as CustomModelEntry;
@@ -630,15 +747,15 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
               ) {
                 updated.maxOutputTokens = refreshed.maxOutputTokens;
               }
-              requireSuccess(await storageAPI.saveCustomModel(updated));
+              requireSuccess(await storageAPI.saveCustomModel(updated), message('models.saveFailed'));
               state.onNotifyConfigChange(
                 'new-session',
-                `Synced metadata for ${refreshed.externalModelName || model.externalModelName}.`,
+                message('models.syncedMetadataNotice', { id: refreshed.externalModelName || model.externalModelName }),
               );
               await modelsChanged();
               setRowStatusAfterRender(
                 model.name,
-                `Synced metadata for ${refreshed.externalModelName || model.externalModelName}.`,
+                message('models.syncedMetadataNotice', { id: refreshed.externalModelName || model.externalModelName }),
               );
             },
             rowStatus,
@@ -646,9 +763,9 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
             'xs',
           );
           syncBtn.classList.add('agy-btn-ghost');
-          attachTooltip(syncBtn, 'Sync supported thinking levels, vision support, and token limits from the provider');
+          attachTooltip(syncBtn, message('models.syncTip'));
 
-          const roleToggleButton = (role: 'orchestrator' | 'executor', label: string, tip: string) => {
+          const roleToggleButton = (role: 'orchestrator' | 'executor', label: UiText, tip: UiText) => {
             const active = Array.isArray(model.nativeRoles) && model.nativeRoles.includes(role);
             const roleBtn = button(
               label,
@@ -663,10 +780,13 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
                 const payload = stripTransientNativeFields(latest) as CustomModelEntry;
                 if (ordered.length > 0) payload.nativeRoles = ordered;
                 else delete payload.nativeRoles;
-                requireSuccess(await storageAPI.saveCustomModel(payload));
+                requireSuccess(await storageAPI.saveCustomModel(payload), message('models.saveFailed'));
                 state.onNotifyConfigChange(
                   'restart-required',
-                  `Updated ${role} role for ${latest.displayName || latest.name}.`,
+                  message('models.roleUpdatedNotice', {
+                    role: message(role === 'orchestrator' ? 'models.roleOrchestrator' : 'models.roleExecutor'),
+                    name: latest.displayName || latest.name,
+                  }),
                 );
                 await modelsChanged();
               },
@@ -682,21 +802,40 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           };
           const orchBtn = roleToggleButton(
             'orchestrator',
-            'Orchestrator',
-            'Toggle inclusion in the native Orchestrator role selector',
+            message('models.roleOrchestrator'),
+            message('models.roleOrchestratorTip'),
           );
           const execBtn = roleToggleButton(
             'executor',
-            'Executor',
-            'Toggle inclusion in the native Executor role selector',
+            message('models.roleExecutor'),
+            message('models.roleExecutorTip'),
           );
+          const swarmActive = isModelInSwarm(model, state.orchestratorRolesConfig?.config);
+          const swarmBtn = button(
+            message('models.swarm'),
+            () => enqueueSwarmToggle(model.name, rowStatus),
+            rowStatus,
+            false,
+            'xs',
+          );
+          swarmBtn.classList.add('agy-btn-ghost');
+          if (swarmActive) swarmBtn.classList.add('agy-btn-state-on');
+          swarmBtn.setAttribute('aria-pressed', String(swarmActive));
+          attachTooltip(swarmBtn, message('models.swarmTip'));
 
-          const dupBtn = button('Duplicate', () => openModelModal(model, 'duplicate'), rowStatus, false, 'xs');
+          const dupBtn = button(
+            message('models.duplicate'),
+            () => openModelModal(model, 'duplicate'),
+            rowStatus,
+            false,
+            'xs',
+          );
           dupBtn.classList.add('agy-btn-ghost');
-          attachTooltip(dupBtn, 'Open a pre-filled copy of this model to create another preset');
-          const deleteBtn = button('Delete', () => openDeleteModelModal(model), rowStatus, false, 'xs');
+          attachTooltip(dupBtn, message('models.duplicateTip'));
+          const deleteBtn = button(message('models.delete'), () => openDeleteModelModal(model), rowStatus, false, 'xs');
+          deleteBtn.dataset.custgravAction = 'delete-model';
           deleteBtn.classList.add('agy-btn-ghost', 'agy-btn-danger');
-          attachTooltip(deleteBtn, 'Delete this saved model configuration');
+          attachTooltip(deleteBtn, message('models.deleteTip'));
           const effortButtons =
             model.supportsThinking === false
               ? []
@@ -708,18 +847,24 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
                       supportsReasoningEffort(model, state.providersCache) &&
                       !!model.supportedReasoningEfforts?.length;
                     const effortBtn = button(
-                      'Effort variants',
+                      message('models.effortVariants'),
                       async () => {
-                        setStatus(rowStatus, 'Creating reasoning variants…');
+                        setStatus(rowStatus, message('models.creatingVariantsStatus'));
                         const result = requireSuccess(
                           await ipcRenderer.invoke('storage:create-effort-variants', model.name),
                         );
                         state.onNotifyConfigChange(
                           'new-session',
-                          `Created ${result.count ?? 3} reasoning variants for ${model.displayName || model.name}.`,
+                          message('models.createdVariantsNotice', {
+                            count: result.count ?? 3,
+                            name: model.displayName || model.name,
+                          }),
                         );
                         await modelsChanged();
-                        setRowStatusAfterRender(model.name, `Created ${result.count ?? 3} reasoning variants.`);
+                        setRowStatusAfterRender(
+                          model.name,
+                          message('models.createdVariantsRow', { count: result.count ?? 3 }),
+                        );
                       },
                       rowStatus,
                       false,
@@ -729,8 +874,8 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
                     attachTooltip(
                       effortBtn,
                       declaredOpenAi
-                        ? 'Creates up to three copies using thinking levels declared for this model. Existing models and credentials are preserved'
-                        : 'Creates three copies with low, medium and high reasoning effort. For Google and Anthropic formats the thinking budgets are 1,024 / 4,096 / 8,192 tokens; existing models and credentials are preserved',
+                        ? message('models.effortVariantsDeclaredTip')
+                        : message('models.effortVariantsDefaultTip'),
                     );
                     return effortBtn;
                   })(),
@@ -748,6 +893,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
             syncBtn,
             orchBtn,
             execBtn,
+            swarmBtn,
             actionSep(),
             dupBtn,
             ...effortButtons,
@@ -763,7 +909,9 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           element(
             'p',
             'agy-muted',
-            `${hiddenDisabledCount} disabled model${hiddenDisabledCount === 1 ? '' : 's'} hidden.`,
+            message(hiddenDisabledCount === 1 ? 'models.hiddenDisabledOne' : 'models.hiddenDisabledMany', {
+              count: hiddenDisabledCount,
+            }),
           ),
         );
       }
@@ -774,7 +922,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       const errNode = element(
         'div',
         'agy-status agy-error',
-        formatErrorMessage(error, 'Could not load custom models.'),
+        formatErrorMessage(error, '') || message('models.loadError'),
       );
       errNode.setAttribute('role', 'status');
       target.replaceChildren(errNode);
@@ -785,25 +933,25 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
     existing?: CustomModelEntry,
     mode: 'edit' | 'duplicate' | 'discover' = 'edit',
   ): Promise<void> {
-    const modalTitle =
+    const modalTitle: UiText =
       mode === 'duplicate'
-        ? 'Duplicate model'
+        ? message('models.modalTitleDuplicate')
         : mode === 'discover'
-          ? 'Discover provider models'
+          ? message('models.modalTitleDiscover')
           : existing
-            ? 'Edit model'
-            : 'Add custom model';
-    const modalSubtitle =
+            ? message('models.modalTitleEdit')
+            : message('models.modalTitleAdd');
+    const modalSubtitle: UiText =
       mode === 'discover'
-        ? 'Fetch models from this endpoint and select presets to add'
+        ? message('models.modalSubtitleDiscover')
         : existing && mode === 'edit'
           ? existing.externalModelName || existing.name
-          : 'Connect an external endpoint, set a model ID, and choose thinking effort';
+          : message('models.modalSubtitleDefault');
     const { body, status, footer, close } = openModal(state, modalTitle, { subtitle: modalSubtitle, size: 'lg' });
     try {
       const presets = assertIpcArray<ProviderPreset>(
         await storageAPI.getPresets(),
-        'Provider presets are unavailable. Close this dialog and try again.',
+        message('models.presetsUnavailable'),
       );
       if (!body.isConnected) return;
       state.providersCache = [...presets];
@@ -816,7 +964,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           apiFormat: resolveModelApiFormat(existing, presets),
           keyRequired: false,
         });
-      if (!providers.length) throw new Error('Provider presets are unavailable. Close this dialog and try again.');
+      if (!providers.length) throw new UiError(message('models.presetsUnavailable'));
       const seedModel = mode === 'discover' ? undefined : existing;
 
       // All three panels remain mounted in the DOM (inactive panels use `hidden`)
@@ -826,9 +974,9 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       const advancedPanel = element('div');
       const tabs = createSegmentedTabs(
         [
-          { id: 'model-basics', label: 'Basics', panel: basicsPanel },
-          { id: 'model-routing', label: 'Routing & limits', panel: routingPanel },
-          { id: 'model-advanced', label: 'Advanced', panel: advancedPanel },
+          { id: 'model-basics', label: message('models.tabBasics'), panel: basicsPanel },
+          { id: 'model-routing', label: message('models.tabRouting'), panel: routingPanel },
+          { id: 'model-advanced', label: message('models.tabAdvanced'), panel: advancedPanel },
         ],
         'model-basics',
       );
@@ -853,7 +1001,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           throw error;
         }
       }
-      function readNumberField(input: HTMLInputElement, title: string, minimum = 0): number | undefined {
+      function readNumberField(input: HTMLInputElement, title: UiText, minimum = 0): number | undefined {
         try {
           return readNumber(input, title, minimum);
         } catch (error) {
@@ -861,7 +1009,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           throw error;
         }
       }
-      function readJsonField(input: HTMLTextAreaElement, title: string): Record<string, unknown> | undefined {
+      function readJsonField(input: HTMLTextAreaElement, title: UiText): Record<string, unknown> | undefined {
         try {
           return readJson(input, title);
         } catch (error) {
@@ -869,29 +1017,32 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           throw error;
         }
       }
-      function failField(control: HTMLElement, message: string): never {
+      function failField(control: HTMLElement, errMsg: UiText): never {
         focusModalControl(control);
-        throw new Error(message);
+        if (isUiMessage(errMsg)) throw new UiError(errMsg);
+        throw new Error(errMsg);
       }
       let modalProbeSeq = 0;
 
-      const endpointSection = createFormSection(basicsPanel, 'Endpoint');
+      const endpointSection = createFormSection(basicsPanel, message('models.sectionEndpoint'));
       const endpointGrid = element('div', 'agy-grid');
       const provider = selectField(
         endpointGrid,
-        'Provider',
+        message('models.provider'),
         'agy-provider',
         providers.map((preset) => [preset.id, preset.label]),
         existing?.provider || providers[0].id,
       );
       const preset = () => providers.find((value) => value.id === provider.value) || providers[0];
-      const apiUrl = field(endpointGrid, 'API URL', 'agy-api-url', existing?.apiUrl || preset().defaultUrl, 'url');
-      endpointSection.append(endpointGrid);
-      const workersHint = element(
-        'p',
-        'agy-inline-note',
-        'Cloudflare: replace ACCOUNT_ID with your 32-char Account ID and use the Workers AI API token template.',
+      const apiUrl = field(
+        endpointGrid,
+        message('models.apiUrl'),
+        'agy-api-url',
+        existing?.apiUrl || preset().defaultUrl,
+        'url',
       );
+      endpointSection.append(endpointGrid);
+      const workersHint = element('p', 'agy-inline-note', message('models.workersHint'));
       endpointSection.append(workersHint);
       function workersConnection(): boolean {
         if (provider.value === 'workers-ai') return true;
@@ -911,43 +1062,43 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       const authRow = element('div', 'agy-grid');
       const apiKey = field(
         authRow,
-        'API key',
+        message('models.apiKey'),
         'agy-api-key',
         existing?.apiKey === 'none' ? '' : existing?.apiKey || '',
         'password',
       );
-      apiKey.placeholder = preset().keyRequired ? 'Enter provider API key' : 'Optional for local servers';
+      bindUiAttribute(
+        apiKey,
+        'placeholder',
+        preset().keyRequired
+          ? message('models.apiKeyRequiredPlaceholder')
+          : message('models.apiKeyOptionalPlaceholder'),
+      );
       const opencodeAuth = selectField(
         authRow,
-        'OpenCode authentication',
+        message('models.opencodeAuth'),
         'agy-opencode-auth',
         [
-          ['auth', 'API key'],
-          ['noAuth', 'Keyless request'],
+          ['auth', message('models.opencodeAuthKey')],
+          ['noAuth', message('models.opencodeAuthKeyless')],
         ],
         existing?.apiKey && existing.apiKey !== 'none' ? 'auth' : 'noAuth',
       );
-      attachFieldInfo(
-        opencodeAuth,
-        'OpenCode may restrict keyless free models to its own app. Add an API key if keyless requests are rejected',
-      );
+      attachFieldInfo(opencodeAuth, message('models.opencodeAuthInfo'));
       const authMode = selectField(
         authRow,
-        'Authentication',
+        message('models.authentication'),
         'agy-auth-mode',
         [
-          ['api-key', 'API key'],
-          ['codex-local', 'Codex CLI OAuth (read-only)'],
+          ['api-key', message('models.authApiKey')],
+          ['codex-local', message('models.authCodexLocal')],
         ],
         seedModel?.authMode === 'codex-local' ||
           (seedModel?.authMode === undefined && (seedModel?.provider || provider.value) === 'openai-codex')
           ? 'codex-local'
           : 'api-key',
       );
-      attachFieldInfo(
-        authMode,
-        'Codex CLI OAuth reads ~/.codex/auth.json in read-only mode. Run `codex login` to sign in or refresh',
-      );
+      attachFieldInfo(authMode, message('models.authCodexInfo'));
       endpointSection.append(authRow);
 
       const isOpencode = () =>
@@ -984,21 +1135,30 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       apiUrl.addEventListener('input', updateOpencodeAuth);
 
       const DISCOVERY_PAGE_SIZE = 24;
-      const modelSection = createFormSection(basicsPanel, 'Model');
+      const modelSection = createFormSection(basicsPanel, message('models.sectionModel'));
       const modelSectionActions = element('div', 'agy-form-section-actions');
       modelSection.querySelector<HTMLElement>(':scope > .agy-form-section-head')?.append(modelSectionActions);
       const modelIdentityGrid = element('div', 'agy-grid');
-      const modelId = field(modelIdentityGrid, 'Model ID', 'agy-model-id', seedModel?.externalModelName || '');
-      modelId.placeholder = 'e.g. gpt-5.2 or claude-sonnet-4-5';
+      const modelId = field(
+        modelIdentityGrid,
+        message('models.modelId'),
+        'agy-model-id',
+        seedModel?.externalModelName || '',
+      );
+      bindUiAttribute(modelId, 'placeholder', message('models.modelIdPlaceholder'));
       const displayName = field(
         modelIdentityGrid,
-        'Display name',
+        message('models.displayName'),
         'agy-display-name',
         mode === 'duplicate'
-          ? `${existing?.displayName || existing?.externalModelName || ''} copy`
+          ? formatUiMessage(
+              message('models.duplicateCopyName', {
+                name: existing?.displayName || existing?.externalModelName || '',
+              }),
+            )
           : seedModel?.displayName || '',
       );
-      displayName.placeholder = 'Shown in model pickers';
+      bindUiAttribute(displayName, 'placeholder', message('models.displayNamePlaceholder'));
       const discoveryPanel = element('div', 'agy-discovery-panel');
       discoveryPanel.id = 'agy-discovery-panel';
       discoveryPanel.hidden = true;
@@ -1006,22 +1166,22 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       const initialResolvedFormat = existing ? resolveModelApiFormat(existing, providers) : preset().apiFormat;
       const effort = selectField(
         modelOptionsGrid,
-        'Thinking effort',
+        message('models.thinkingEffort'),
         'agy-reasoning-effort',
-        reasoningOptions(
+        reasoningUiOptions(
           seedModel || { provider: provider.value, apiUrl: apiUrl.value.trim(), apiFormat: initialResolvedFormat },
           providers,
         ),
         String(seedModel?.reasoningEffort || ''),
       );
-      attachFieldInfo(effort, 'Default effort level sent for this model. Can also be switched from any model picker');
+      attachFieldInfo(effort, message('models.thinkingEffortInfo'));
       const enabled = selectField(
         modelOptionsGrid,
-        'Status',
+        message('models.status'),
         'agy-enabled',
         [
-          ['true', 'Enabled'],
-          ['false', 'Disabled'],
+          ['true', message('common.enabled')],
+          ['false', message('common.disabled')],
         ],
         String(seedModel?.enabled !== false),
       );
@@ -1031,7 +1191,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       googleConfig.id = 'agy-google-account-config';
       const googleProject = field(
         googleConfig,
-        'Default Cloud Code project (optional)',
+        message('models.googleDefaultProject'),
         'agy-google-project',
         String(existing?.googleProject || ''),
       );
@@ -1047,44 +1207,41 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       const poolGrid = element('div', 'agy-grid');
       const poolStrategy = selectField(
         poolGrid,
-        'Account selection',
+        message('models.poolStrategy'),
         'agy-google-pool-strategy',
         [
-          ['round-robin', 'Round robin'],
-          ['least-loaded', 'Least loaded'],
-          ['quota', 'Remaining quota'],
-          ['adaptive', 'Adaptive health and load'],
+          ['round-robin', message('models.poolRoundRobin')],
+          ['least-loaded', message('models.poolLeastLoaded')],
+          ['quota', message('models.poolQuota')],
+          ['adaptive', message('models.poolAdaptive')],
         ],
         initialPool?.strategy || 'least-loaded',
       );
       const poolConcurrency = field(
         poolGrid,
-        'Max requests per account',
+        message('models.poolConcurrency'),
         'agy-google-pool-concurrency',
         String(initialPool?.maxConcurrency || 2),
         'number',
       );
       const poolCooldown = field(
         poolGrid,
-        'Cooldown (ms)',
+        message('models.poolCooldown'),
         'agy-google-pool-cooldown',
         String(initialPool?.cooldownMs || 60000),
         'number',
       );
       const nativeFailover = selectField(
         poolGrid,
-        'Native request fallback',
+        message('models.nativeFallback'),
         'agy-google-native-failover',
         [
-          ['false', 'Off'],
-          ['true', 'Use pool on native failure'],
+          ['false', message('models.nativeFallbackOff')],
+          ['true', message('models.nativeFallbackOn')],
         ],
         String(initialPool?.nativeFailoverEnabled === true),
       );
-      attachFieldInfo(
-        nativeFailover,
-        'Uses this Google account pool only when a native request for the exact model fails; never changes your IDE sign-in',
-      );
+      attachFieldInfo(nativeFailover, message('models.nativeFallbackInfo'));
       googleConfig.append(poolGrid);
       const readAccounts = createGoogleAccountPanel(
         state,
@@ -1095,17 +1252,17 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       basicsPanel.append(googleConfig);
 
       // Tab 2: Routing & limits
-      const protocolSection = createFormSection(routingPanel, 'Protocol & roles');
+      const protocolSection = createFormSection(routingPanel, message('models.sectionProtocolRoles'));
       const protocolGrid = element('div', 'agy-grid');
       const apiFormat = selectField(
         protocolGrid,
-        'API format',
+        message('models.apiFormat'),
         'agy-api-format',
         [
-          ['openai', 'OpenAI compatible'],
-          ['openai-responses', 'OpenAI Responses (/v1/responses)'],
-          ['anthropic', 'Anthropic Messages'],
-          ['google', 'Google Gemini'],
+          ['openai', message('models.apiFormatOpenAi')],
+          ['openai-responses', message('models.apiFormatResponses')],
+          ['anthropic', message('models.apiFormatAnthropic')],
+          ['google', message('models.apiFormatGoogle')],
         ],
         initialResolvedFormat,
       );
@@ -1114,13 +1271,13 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       const initialHasExec = initialNativeRoles.includes('executor');
       const nativeRoles = selectField(
         protocolGrid,
-        'Role pickers',
+        message('models.rolePickers'),
         'agy-native-roles',
         [
-          ['', 'Off (default)'],
-          ['orchestrator', 'Orchestrator only'],
-          ['executor', 'Executor only'],
-          ['orchestrator,executor', 'Orchestrator and Executor'],
+          ['', message('models.rolePickersOff')],
+          ['orchestrator', message('models.rolePickersOrch')],
+          ['executor', message('models.rolePickersExec')],
+          ['orchestrator,executor', message('models.rolePickersBoth')],
         ],
         initialHasOrch && initialHasExec
           ? 'orchestrator,executor'
@@ -1130,48 +1287,38 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
               ? 'executor'
               : '',
       );
-      attachFieldInfo(
-        nativeRoles,
-        'Advertise this model in native Orchestrator and Executor dropdowns for CCPA and AICode Mendel accounts (AICODE_ENDPOINT_URL is wired automatically via custgrav up)',
-      );
-      protocolSection.append(
-        protocolGrid,
-        element(
-          'p',
-          'agy-inline-note',
-          'Supports CCPA and AICode Mendel dropdowns (AICODE_ENDPOINT_URL wired via custgrav up).',
-        ),
-      );
+      attachFieldInfo(nativeRoles, message('models.rolePickersInfo'));
+      protocolSection.append(protocolGrid, element('p', 'agy-inline-note', message('models.rolePickersNote')));
       const fallbacks = field(
         protocolSection,
-        'Fallback models',
+        message('models.fallbackModels'),
         'agy-fallback-models',
         Array.isArray(seedModel?.fallbackModels) ? seedModel.fallbackModels.join(', ') : '',
       );
-      fallbacks.placeholder = 'Comma-separated configuration names';
-      attachFieldInfo(fallbacks, 'Ordered fallback configuration names tried automatically if this endpoint fails');
+      bindUiAttribute(fallbacks, 'placeholder', message('models.fallbackModelsPlaceholder'));
+      attachFieldInfo(fallbacks, message('models.fallbackModelsInfo'));
 
-      const capSection = createFormSection(routingPanel, 'Capabilities & limits');
+      const capSection = createFormSection(routingPanel, message('models.sectionCapabilities'));
       const capGrid = element('div', 'agy-grid');
       const thinkingSupport = selectField(
         capGrid,
-        'Reasoning / thinking',
+        message('models.reasoningThinking'),
         'agy-supports-thinking',
         [
-          ['', 'Auto detect'],
-          ['true', 'Supported'],
-          ['false', 'Unsupported'],
+          ['', message('models.autoDetect')],
+          ['true', message('models.supported')],
+          ['false', message('models.unsupported')],
         ],
         seedModel?.supportsThinking == null ? '' : String(seedModel.supportsThinking),
       );
       const vision = selectField(
         capGrid,
-        'Image input',
+        message('models.imageInput'),
         'agy-vision',
         [
-          ['', 'Auto detect'],
-          ['true', 'Supported'],
-          ['false', 'Unsupported'],
+          ['', message('models.autoDetect')],
+          ['true', message('models.supported')],
+          ['false', message('models.unsupported')],
         ],
         seedModel?.supportsVision == null ? '' : String(seedModel.supportsVision),
       );
@@ -1180,28 +1327,28 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       const limitsGrid = element('div', 'agy-grid-3');
       const context = field(
         limitsGrid,
-        'Context window',
+        message('models.contextWindow'),
         'agy-context-window',
         seedModel?.contextWindow != null ? String(seedModel.contextWindow) : '',
         'number',
       );
-      context.placeholder = 'Tokens';
+      bindUiAttribute(context, 'placeholder', message('models.tokensPlaceholder'));
       const maxOutput = field(
         limitsGrid,
-        'Max output',
+        message('models.maxOutput'),
         'agy-max-output',
         seedModel?.maxOutputTokens != null ? String(seedModel.maxOutputTokens) : '',
         'number',
       );
-      maxOutput.placeholder = 'Tokens';
+      bindUiAttribute(maxOutput, 'placeholder', message('models.tokensPlaceholder'));
       const thinking = field(
         limitsGrid,
-        'Thinking budget',
+        message('models.thinkingBudget'),
         'agy-thinking-budget',
         seedModel?.thinkingBudget != null ? String(seedModel.thinkingBudget) : '',
         'number',
       );
-      thinking.placeholder = 'Tokens';
+      bindUiAttribute(thinking, 'placeholder', message('models.tokensPlaceholder'));
       capSection.append(limitsGrid);
 
       const updateGoogleVisibility = () => {
@@ -1214,72 +1361,71 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       updateOpencodeAuth();
 
       // Tab 3: Advanced (identity & defaults declared before syncMetadataButton snapshot)
-      const identitySection = createFormSection(advancedPanel, 'Identity');
+      const identitySection = createFormSection(advancedPanel, message('models.sectionIdentity'));
       const identityGrid = element('div', 'agy-grid');
       const name = field(
         identityGrid,
-        'Config ID',
+        message('models.configId'),
         'agy-model-name',
         mode === 'duplicate' ? uniqueName(`${existing?.name}-copy`) : seedModel?.name || '',
       );
-      name.placeholder = 'Auto-generated if blank';
-      attachFieldInfo(name, 'Unique internal configuration identifier (e.g. models/openai/gpt-5.2)');
-      const description = field(identityGrid, 'Description', 'agy-description', String(seedModel?.description || ''));
-      description.placeholder = 'Optional internal note';
+      bindUiAttribute(name, 'placeholder', message('models.configIdPlaceholder'));
+      attachFieldInfo(name, message('models.configIdInfo'));
+      const description = field(
+        identityGrid,
+        message('models.description'),
+        'agy-description',
+        String(seedModel?.description || ''),
+      );
+      bindUiAttribute(description, 'placeholder', message('models.descriptionPlaceholder'));
       identitySection.append(identityGrid);
 
-      const compactionSection = createFormSection(advancedPanel, 'Compaction & defaults');
+      const compactionSection = createFormSection(advancedPanel, message('models.sectionCompaction'));
       const compactionGrid = element('div', 'agy-grid-3');
       const defaultEffort = selectField(
         compactionGrid,
-        'Default effort',
+        message('models.defaultEffort'),
         'agy-default-reasoning-effort',
         [
-          ['', 'Provider default'],
+          ['', message('common.effortProviderDefault')],
           ...reasoningEffortLevels(
             seedModel || { provider: provider.value, apiUrl: apiUrl.value.trim(), apiFormat: apiFormat.value },
             providers,
-          ).map((value): [string, string] => [value, reasoningEffortLabel(value)]),
+          ).map((value): [string, UiText] => [value, reasoningEffortMessage(value)]),
         ],
         String(seedModel?.defaultReasoningEffort || ''),
       );
       const compactionEffort = selectField(
         compactionGrid,
-        'Compaction effort',
+        message('models.compactionEffort'),
         'agy-compaction-effort',
-        ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh'].map((value) => [
+        ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh'].map((value): [string, UiText] => [
           value,
-          value ? reasoningEffortLabel(value) : 'Model default',
+          value ? reasoningEffortMessage(value) : message('common.effortModelDefault'),
         ]),
         String(seedModel?.compactionReasoningEffort || ''),
       );
-      attachFieldInfo(
-        compactionEffort,
-        'Applied only to recognized IDE continuation summaries. Pick Low for faster summaries or None when supported; restart IDE after changing',
-      );
+      attachFieldInfo(compactionEffort, message('models.compactionEffortInfo'));
       const compactionThreshold = field(
         compactionGrid,
-        'Compaction threshold (%)',
+        message('models.compactionThreshold'),
         'agy-compaction-threshold',
         seedModel?.compactionThresholdPercent != null ? String(seedModel.compactionThresholdPercent) : '',
         'number',
       );
       compactionThreshold.min = '10';
       compactionThreshold.max = '90';
-      compactionThreshold.placeholder = '10–90 (default)';
-      attachFieldInfo(
-        compactionThreshold,
-        'Optional 10–90% of actual context window since last checkpoint (start around 50% with many tools). Reserves max output + 1,024 tokens; restart IDE after changing',
-      );
+      bindUiAttribute(compactionThreshold, 'placeholder', message('models.compactionThresholdPlaceholder'));
+      attachFieldInfo(compactionThreshold, message('models.compactionThresholdInfo'));
       compactionSection.append(compactionGrid);
 
       const supportedEffortsSection = createFormSection(
         routingPanel,
-        'Supported thinking efforts',
-        'Restrict options shown in the model picker Thinking effort menu. Leave all unchecked to use provider defaults',
+        message('models.sectionSupportedEfforts'),
+        message('models.sectionSupportedEffortsInfo'),
       );
       const supportedEffortsField = element('div', 'agy-effort-field');
-      const supportedEffortsLabel = element('span', 'agy-muted', 'Unchecked uses provider defaults');
+      const supportedEffortsLabel = element('span', 'agy-muted', message('models.uncheckedUsesDefaults'));
       supportedEffortsLabel.id = 'agy-supported-reasoning-efforts-label';
       const supportedEffortsBox = element('div', 'agy-effort-checks');
       supportedEffortsBox.id = 'agy-supported-reasoning-efforts';
@@ -1296,7 +1442,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         checkbox.id = `agy-supported-effort-${level}`;
         checkbox.value = level;
         checkbox.checked = initialSupported.has(level);
-        choice.append(checkbox, element('span', '', reasoningEffortLabel(level)));
+        choice.append(checkbox, element('span', '', reasoningEffortMessage(level)));
         supportedEffortsBox.append(choice);
         supportedCheckboxes.push(checkbox);
       }
@@ -1328,12 +1474,12 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           provider.value === 'google-cloudcode' ? readAccounts() : [],
         ]);
       const syncMetadataButton = button(
-        'Sync from provider',
+        message('models.syncFromProvider'),
         async () => {
           const rawId = modelId.value.trim().replace(/^models\//, '');
-          if (!rawId) failField(modelId, 'Enter the provider model ID before syncing metadata.');
+          if (!rawId) failField(modelId, message('models.enterModelIdBeforeSync'));
           modalProbeSeq++;
-          setStatus(status, 'Syncing model metadata…');
+          setStatus(status, message('models.syncingMetadataStatus'));
           let synced: ModelChoice | ModelMetadataRefreshResult | undefined;
           const existingResolvedFormat = existing ? resolveModelApiFormat(existing, providers) : '';
           const existingAuthMode =
@@ -1345,7 +1491,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           const draftAuthMode = isCodexAuthSelected() ? 'codex-local' : 'api-key';
           const sortEntries = (record: Record<string, unknown> | undefined): [string, unknown][] =>
             Object.entries(record || {}).sort(([a], [b]) => a.localeCompare(b));
-          const draftHeaders = readJsonField(headers, 'Custom headers');
+          const draftHeaders = readJsonField(headers, message('models.customHeadersField'));
           const existingHeaders =
             existing?.customHeaders &&
             typeof existing.customHeaders === 'object' &&
@@ -1411,10 +1557,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
               existingHasStoredKey &&
               (!trimmedKey || isMaskedSecret(trimmedKey))
             ) {
-              failField(
-                apiKey,
-                'Enter fresh credentials when changing the provider, API URL, or authentication mode before syncing metadata.',
-              );
+              failField(apiKey, message('models.enterFreshCredentialsBeforeSync'));
             }
             if (
               provider.value !== 'google-cloudcode' &&
@@ -1423,7 +1566,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
               !draftIsKeyless &&
               (!trimmedKey || trimmedKey === 'none' || (isMaskedSecret(trimmedKey) && !existingHasStoredKey))
             ) {
-              failField(opencodeAuth, 'Enter an API key for OpenCode authentication or switch to Keyless request.');
+              failField(opencodeAuth, message('models.enterOpencodeKeyOrKeyless'));
             }
             if (
               provider.value !== 'google-cloudcode' &&
@@ -1433,7 +1576,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
               !trimmedKey &&
               !workersConnection()
             ) {
-              failField(apiKey, 'Enter an API key for this provider.');
+              failField(apiKey, message('models.enterApiKey'));
             }
             if (draftHeaders) {
               for (const [hKey, hVal] of Object.entries(draftHeaders)) {
@@ -1442,7 +1585,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
                     ? existingHeaders[hKey] === hVal
                     : false;
                 if (isMaskedSecret(hVal) && (targetRouteChanged || mode !== 'edit' || !storedMatches)) {
-                  failField(headers, `Enter a fresh value for custom header "${hKey}" before syncing metadata.`);
+                  failField(headers, message('models.enterFreshHeaderValue', { header: hKey }));
                 }
               }
             }
@@ -1463,11 +1606,11 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           }
           if (isStaleSync()) return;
           if (!synced) {
-            setStatus(status, `Model "${rawId}" was not listed by the provider; existing settings kept.`);
+            setStatus(status, message('models.notListedByProvider', { id: rawId }));
             return;
           }
           applyDiscoveredMetadata(synced, false);
-          setStatus(status, `Synced metadata for ${rawId}. Save model to apply changes.`);
+          setStatus(status, message('models.syncedMetadataSaveHint', { id: rawId }));
         },
         status,
         false,
@@ -1596,11 +1739,11 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           reasoningEffort: isExistingTarget(modelId.value) ? seedModel?.reasoningEffort : undefined,
         };
         const levels = reasoningEffortLevels(currentTarget, providers);
-        const defaultChoices: [string, string][] = [
-          ['', 'Provider default'],
-          ...levels.map((value): [string, string] => [
+        const defaultChoices: [string, UiText][] = [
+          ['', message('common.effortProviderDefault')],
+          ...levels.map((value): [string, UiText] => [
             value,
-            value === 'none' && declared?.length ? 'Off' : reasoningEffortLabel(value),
+            value === 'none' && declared?.length ? message('common.effortOff') : reasoningEffortMessage(value),
           ]),
         ];
         const previousDefault = defaultEffort.value;
@@ -1614,7 +1757,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         defaultEffort.value = defaultChoices.some(([value]) => value === previousDefault) ? previousDefault : '';
 
         const previousEffort = effort.value;
-        const effortChoices = reasoningOptions(
+        const effortChoices = reasoningUiOptions(
           { ...currentTarget, defaultReasoningEffort: defaultEffort.value || undefined },
           providers,
         );
@@ -1632,18 +1775,18 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         controlInput.addEventListener('input', () => updateEffortOptions());
         controlInput.addEventListener('change', () => updateEffortOptions());
       }
-      const networkSection = createFormSection(advancedPanel, 'Network & guardrails');
+      const networkSection = createFormSection(advancedPanel, message('models.sectionNetwork'));
       const networkGrid = element('div', 'agy-grid');
       const timeout = field(
         networkGrid,
-        'Timeout (ms)',
+        message('models.timeout'),
         'agy-timeout',
         seedModel?.timeout != null ? String(seedModel.timeout) : '',
         'number',
       );
       const retries = field(
         networkGrid,
-        'Max retries (0–5)',
+        message('models.maxRetries'),
         'agy-max-retries',
         seedModel?.maxRetries != null ? String(seedModel.maxRetries) : '',
         'number',
@@ -1652,21 +1795,21 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       retries.max = '5';
       const rawUrl = selectField(
         networkGrid,
-        'Endpoint path',
+        message('models.endpointPath'),
         'agy-raw-url',
         [
-          ['false', 'Normalize for provider'],
-          ['true', 'Use exact URL'],
+          ['false', message('models.normalizeUrl')],
+          ['true', message('models.exactUrl')],
         ],
         String(existing?.rawUrl === true),
       );
       const tls = selectField(
         networkGrid,
-        'TLS certificates',
+        message('models.tlsCertificates'),
         'agy-tls',
         [
-          ['false', 'Verify certificates'],
-          ['true', 'Allow self-signed'],
+          ['false', message('models.tlsVerify')],
+          ['true', message('models.tlsAllowSelfSigned')],
         ],
         String(existing?.allowUnauthorized === true),
       );
@@ -1674,26 +1817,23 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         { enabled?: boolean; effort?: string; maxApproxTokens?: number } | undefined;
       const backgroundGuardEffort = selectField(
         networkGrid,
-        'Short-prompt effort cap',
+        message('models.shortPromptCap'),
         'agy-background-guard',
         [
-          ['', 'Off (default)'],
-          ['low', 'Cap at Low'],
-          ['minimal', 'Cap at Minimal'],
-          ['medium', 'Cap at Medium'],
+          ['', message('models.shortPromptCapOff')],
+          ['low', message('models.shortPromptCapLow')],
+          ['minimal', message('models.shortPromptCapMinimal')],
+          ['medium', message('models.shortPromptCapMedium')],
         ],
         initialBackgroundGuard?.enabled &&
           ['minimal', 'low', 'medium'].includes(String(initialBackgroundGuard.effort || 'low'))
           ? (initialBackgroundGuard.effort as string) || 'low'
           : '',
       );
-      attachFieldInfo(
-        backgroundGuardEffort,
-        'Caps effort on short tool-less, media-less OpenAI Responses requests (excludes compaction and MCP delegation)',
-      );
+      attachFieldInfo(backgroundGuardEffort, message('models.shortPromptCapInfo'));
       const backgroundGuardMaxTokens = field(
         networkGrid,
-        'Max approx tokens',
+        message('models.maxApproxTokens'),
         'agy-background-guard-max-tokens',
         initialBackgroundGuard?.maxApproxTokens != null ? String(initialBackgroundGuard.maxApproxTokens) : '',
         'number',
@@ -1747,29 +1887,29 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
 
       const breaker = seedModel?.circuitBreaker as
         { enabled?: boolean; failureThreshold?: number; cooldownMs?: number } | undefined;
-      const breakerSection = createFormSection(advancedPanel, 'Circuit breaker');
+      const breakerSection = createFormSection(advancedPanel, message('models.sectionCircuitBreaker'));
       const breakerGrid = element('div', 'agy-grid-3');
       const breakerEnabled = selectField(
         breakerGrid,
-        'State',
+        message('models.breakerState'),
         'agy-breaker-enabled',
         [
-          ['', 'Default'],
-          ['true', 'Enabled'],
-          ['false', 'Disabled'],
+          ['', message('common.effortDefault')],
+          ['true', message('common.enabled')],
+          ['false', message('common.disabled')],
         ],
         breaker?.enabled == null ? '' : String(breaker.enabled),
       );
       const breakerThreshold = field(
         breakerGrid,
-        'Failure threshold',
+        message('models.failureThreshold'),
         'agy-breaker-threshold',
         breaker?.failureThreshold != null ? String(breaker.failureThreshold) : '',
         'number',
       );
       const breakerCooldown = field(
         breakerGrid,
-        'Cooldown (ms)',
+        message('models.cooldownMs'),
         'agy-breaker-cooldown',
         breaker?.cooldownMs != null ? String(breaker.cooldownMs) : '',
         'number',
@@ -1778,39 +1918,43 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
 
       const payloadsDetails = element('details');
       payloadsDetails.open = Boolean(existing?.customHeaders || seedModel?.extraBody || seedModel?.systemPrompt);
-      payloadsDetails.append(element('summary', '', 'System prompt & raw JSON payloads'));
+      payloadsDetails.append(element('summary', '', message('models.payloadsSummary')));
       const systemPrompt = textAreaField(
         payloadsDetails,
-        'System prompt',
+        message('models.systemPrompt'),
         'agy-system-prompt',
         seedModel?.systemPrompt,
-        'Appended after Antigravity instructions (optional)',
+        message('models.systemPromptPlaceholder'),
       );
       const headers = jsonField(
         payloadsDetails,
-        'Custom headers (JSON)',
+        message('models.customHeadersJson'),
         'agy-custom-headers',
         existing?.customHeaders,
       );
       const extraBody = jsonField(
         payloadsDetails,
-        'Extra request fields (JSON)',
+        message('models.extraBodyJson'),
         'agy-extra-body',
         seedModel?.extraBody,
       );
       advancedPanel.append(payloadsDetails);
 
       const discoveryHead = element('div', 'agy-discovery-head');
-      const discoveryTitle = element('span', 'agy-discovery-title', 'Provider models');
+      const discoveryTitle = element('span', 'agy-discovery-title', message('models.providerModelsTitle'));
       const discoveryTotal = element('span', 'agy-discovery-total');
       discoveryTitle.append(discoveryTotal);
-      const hideDiscoveryBtn = element('button', 'agy-btn agy-button agy-button-xs agy-btn-ghost', 'Hide');
+      const hideDiscoveryBtn = element(
+        'button',
+        'agy-btn agy-button agy-button-xs agy-btn-ghost',
+        message('common.hide'),
+      );
       hideDiscoveryBtn.type = 'button';
       discoveryHead.append(discoveryTitle, hideDiscoveryBtn);
       const discovery = element('div', 'agy-discovery');
       const discoveryFilter = element('div', 'agy-discovery-search-wrap');
       discoveryFilter.hidden = true;
-      const discoverySearchLabel = element('label', 'agy-sr-only', 'Search fetched models');
+      const discoverySearchLabel = element('label', 'agy-sr-only', message('models.searchFetchedModels'));
       discoverySearchLabel.htmlFor = 'agy-discovery-search';
       const discoverySearchIcon = element('span', 'agy-discovery-search-icon');
       discoverySearchIcon.setAttribute('aria-hidden', 'true');
@@ -1819,11 +1963,11 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       discoverySearch.id = 'agy-discovery-search';
       discoverySearch.type = 'search';
       discoverySearch.autocomplete = 'off';
-      discoverySearch.placeholder = 'Search by model ID or display name';
+      bindUiAttribute(discoverySearch, 'placeholder', message('models.discoverySearchPlaceholder'));
       const discoverySearchClear = element('button', 'agy-discovery-search-clear', '×');
       discoverySearchClear.type = 'button';
       discoverySearchClear.hidden = true;
-      discoverySearchClear.setAttribute('aria-label', 'Clear model search');
+      bindUiAttribute(discoverySearchClear, 'aria-label', message('models.clearModelSearch'));
       discoveryFilter.append(discoverySearchLabel, discoverySearchIcon, discoverySearch, discoverySearchClear);
       let choices: ModelChoice[] = [];
       const selected = new Set<string>();
@@ -1875,18 +2019,16 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       }
       function connection(): Partial<CustomModelEntry> {
         const endpoint = readUrlField(apiUrl);
-        const customHeaders = readJsonField(headers, 'Custom headers');
+        const customHeaders = readJsonField(headers, message('models.customHeadersField'));
         if (workersConnection()) {
           if (
             !/^\/client\/v4\/accounts\/[a-f0-9]{32}\/ai\/v1(?:\/chat\/completions)?\/?$/i.test(
               new URL(endpoint).pathname,
             )
           )
-            failField(apiUrl, 'Replace ACCOUNT_ID in the Cloudflare API URL with your 32-character Account ID.');
-          if (apiFormat.value !== 'openai')
-            failField(apiFormat, 'Cloudflare Workers AI requires the OpenAI compatible API format.');
-          if (!hasWorkersAuthentication(customHeaders))
-            failField(apiKey, 'Enter a Cloudflare Workers AI API token or authentication headers.');
+            failField(apiUrl, message('models.workersInvalidAccountId'));
+          if (apiFormat.value !== 'openai') failField(apiFormat, message('models.workersRequireOpenAi'));
+          if (!hasWorkersAuthentication(customHeaders)) failField(apiKey, message('models.workersRequireAuth'));
         }
         const codexActive = isCodexAuthSelected();
         return {
@@ -1915,8 +2057,8 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
                     : undefined,
                   strategy: poolStrategy.value,
                   nativeFailoverEnabled: nativeFailover.value === 'true',
-                  maxConcurrency: readNumberField(poolConcurrency, 'Account concurrency', 1),
-                  cooldownMs: readNumberField(poolCooldown, 'Account cooldown', 1),
+                  maxConcurrency: readNumberField(poolConcurrency, message('models.poolConcurrencyField'), 1),
+                  cooldownMs: readNumberField(poolCooldown, message('models.poolCooldownField'), 1),
                 },
               }
             : {}),
@@ -1930,37 +2072,38 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           !apiKey.value.trim() &&
           !workersConnection()
         )
-          failField(isOpencode() ? opencodeAuth : apiKey, 'Enter an API key for this provider.');
+          failField(isOpencode() ? opencodeAuth : apiKey, message('models.enterApiKey'));
         if (
           provider.value === 'google-cloudcode' &&
           enabled.value !== 'false' &&
           !readAccounts().some((account) => account.enabled !== false)
         )
-          failField(
-            googleConfig.querySelector('button') || googleProject,
-            'Add and enable at least one Google account.',
-          );
-        const maxRetries = readNumberField(retries, 'Maximum retries');
-        if (maxRetries != null && maxRetries > 5) failField(retries, 'Maximum retries cannot exceed 5.');
-        const compactionThresholdPercent = readNumberField(compactionThreshold, 'IDE compaction threshold', 10);
+          failField(googleConfig.querySelector('button') || googleProject, message('models.requireGoogleAccount'));
+        const maxRetries = readNumberField(retries, message('models.maxRetriesField'));
+        if (maxRetries != null && maxRetries > 5) failField(retries, message('models.maxRetriesMax'));
+        const compactionThresholdPercent = readNumberField(
+          compactionThreshold,
+          message('models.compactionThresholdField'),
+          10,
+        );
         if (compactionThresholdPercent != null && compactionThresholdPercent > 90)
-          failField(compactionThreshold, 'IDE compaction threshold cannot exceed 90%.');
+          failField(compactionThreshold, message('models.compactionThresholdMax'));
         if (compactionThresholdPercent != null && !context.value.trim())
-          failField(context, 'Set the actual context window before configuring the IDE compaction threshold.');
-        const customHeaders = readJsonField(headers, 'Custom headers');
+          failField(context, message('models.compactionRequireContext'));
+        const customHeaders = readJsonField(headers, message('models.customHeadersField'));
         if (customHeaders && Object.values(customHeaders).some((value) => typeof value !== 'string'))
-          failField(headers, 'Custom header values must be strings.');
+          failField(headers, message('models.headersMustBeStrings'));
         const backgroundGuardMaxTokensNum =
           apiFormat.value === 'openai-responses' && backgroundGuardEffort.value
-            ? readNumberField(backgroundGuardMaxTokens, 'Short text-only max tokens', 64)
+            ? readNumberField(backgroundGuardMaxTokens, message('models.shortTokensField'), 64)
             : undefined;
         if (backgroundGuardMaxTokensNum != null && backgroundGuardMaxTokensNum > 64_000)
-          failField(backgroundGuardMaxTokens, 'Short text-only max tokens cannot exceed 64000.');
+          failField(backgroundGuardMaxTokens, message('models.shortTokensMax'));
         return { maxRetries, compactionThresholdPercent, customHeaders, backgroundGuardMaxTokensNum };
       }
       function modelConfig(id: string, title: string, localName?: string): CustomModelEntry {
         const trimmedId = id.trim();
-        if (!trimmedId || /\s/.test(trimmedId)) failField(modelId, 'Enter a model ID without spaces.');
+        if (!trimmedId || /\s/.test(trimmedId)) failField(modelId, message('models.enterValidModelId'));
         const { maxRetries, compactionThresholdPercent, customHeaders, backgroundGuardMaxTokensNum } =
           validateModelFormInputs();
         const preservedHidden =
@@ -2005,8 +2148,8 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
                     : undefined,
                   strategy: poolStrategy.value,
                   nativeFailoverEnabled: nativeFailover.value === 'true',
-                  maxConcurrency: readNumberField(poolConcurrency, 'Account concurrency', 1),
-                  cooldownMs: readNumberField(poolCooldown, 'Account cooldown', 1),
+                  maxConcurrency: readNumberField(poolConcurrency, message('models.poolConcurrencyField'), 1),
+                  cooldownMs: readNumberField(poolCooldown, message('models.poolCooldownField'), 1),
                 }
               : undefined,
           supportsThinking: thinkingSupport.value === '' ? undefined : thinkingSupport.value === 'true',
@@ -2026,17 +2169,17 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
                     : {}),
                 }
               : undefined,
-          thinkingBudget: readNumberField(thinking, 'Thinking budget'),
-          maxOutputTokens: readNumberField(maxOutput, 'Maximum output tokens', 1),
-          contextWindow: readNumberField(context, 'Context window', 1),
-          timeout: readNumberField(timeout, 'Timeout', 1),
+          thinkingBudget: readNumberField(thinking, message('models.thinkingBudgetField')),
+          maxOutputTokens: readNumberField(maxOutput, message('models.maxOutputField'), 1),
+          contextWindow: readNumberField(context, message('models.contextWindowField'), 1),
+          timeout: readNumberField(timeout, message('models.timeoutField'), 1),
           maxRetries,
           fallbackModels: fallbacks.value
             .split(',')
             .map((value) => value.trim())
             .filter(Boolean),
           customHeaders,
-          extraBody: readJsonField(extraBody, 'Additional request fields'),
+          extraBody: readJsonField(extraBody, message('models.extraBodyField')),
           systemPrompt: systemPrompt.value.trim() || undefined,
           supportsVision: vision.value === '' ? undefined : vision.value === 'true',
           rawUrl: rawUrl.value === 'true',
@@ -2045,8 +2188,8 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
             breakerEnabled.value || breakerThreshold.value || breakerCooldown.value
               ? {
                   enabled: breakerEnabled.value !== 'false',
-                  failureThreshold: readNumberField(breakerThreshold, 'Failure threshold', 1),
-                  cooldownMs: readNumberField(breakerCooldown, 'Cooldown', 1),
+                  failureThreshold: readNumberField(breakerThreshold, message('models.failureThreshold'), 1),
+                  cooldownMs: readNumberField(breakerCooldown, message('models.cooldownField'), 1),
                 }
               : undefined,
           ...(existing?.name && mode === 'edit'
@@ -2070,7 +2213,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         snapshot?: ChoiceEndpointSnapshot,
       ): CustomModelEntry {
         const trimmedId = choice.id.trim();
-        if (!trimmedId || /\s/.test(trimmedId)) throw new Error('Enter a model ID without spaces.');
+        if (!trimmedId || /\s/.test(trimmedId)) throw new UiError(message('models.enterValidModelId'));
         const useProvider = snapshot?.provider ?? provider.value;
         const useApiUrl = snapshot?.apiUrl ?? apiUrl.value.trim();
         const useApiFormat = snapshot?.apiFormat ?? apiFormat.value;
@@ -2179,20 +2322,28 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
         return String(tokens);
       }
-      function formatChoiceSpecs(model: ModelChoice): string {
-        const specs: string[] = [];
-        const ctxLabel = formatCompactTokens(model.contextWindow);
+      function appendChoiceSpecs(target: HTMLElement, choice: ModelChoice): void {
+        const specs: UiText[] = [];
+        const ctxLabel = formatCompactTokens(choice.contextWindow);
         if (ctxLabel) specs.push(ctxLabel);
-        if (model.supportsVision) specs.push('Vision');
-        if (model.supportsThinking) specs.push('Thinking');
-        return specs.join(' · ');
+        if (choice.supportsVision) specs.push(message('models.specVision'));
+        if (choice.supportsThinking) specs.push(message('models.specThinking'));
+        for (let i = 0; i < specs.length; i++) {
+          if (i > 0) target.append(document.createTextNode(' · '));
+          const part = specs[i];
+          if (typeof part === 'string') target.append(document.createTextNode(part));
+          else target.append(element('span', '', part));
+        }
       }
       function syncDiscoveryVisibility(): void {
         const hasChoices = choices.length > 0;
         discoveryFilter.hidden = !hasChoices;
         discoveryPanel.hidden = !hasChoices || discoveryCollapsed;
         toggleDiscoveryBtn.hidden = !hasChoices || !discoveryCollapsed;
-        toggleDiscoveryBtn.textContent = hasChoices ? `Show models (${choices.length})` : '';
+        setUiElementText(
+          toggleDiscoveryBtn,
+          hasChoices ? message('models.showModelsCount', { count: choices.length }) : '',
+        );
         discoveryTotal.textContent = hasChoices ? String(choices.length) : '';
       }
       function syncPickedHighlight(): void {
@@ -2203,7 +2354,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           const pickBtn = row.querySelector<HTMLButtonElement>('.agy-choice-pick');
           if (pickBtn) pickBtn.setAttribute('aria-pressed', String(picked));
           const cue = row.querySelector<HTMLElement>('.agy-choice-cue');
-          if (cue) cue.textContent = picked ? 'Selected' : 'Use';
+          if (cue) setUiElementText(cue, message(picked ? 'common.selected' : 'common.use'));
         }
       }
       modelId.addEventListener('input', syncPickedHighlight);
@@ -2217,30 +2368,30 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         }
         applyDiscoveredMetadata(model, true);
         syncPickedHighlight();
-        setStatus(status, `Selected ${trimmedId}. Review fields and choose Save model.`);
+        setStatus(status, message('models.selectedStatus', { id: trimmedId }));
       }
       const discoveryPager = element('div', 'agy-discovery-pager');
       discoveryPager.hidden = true;
       const prevPageBtn = element(
         'button',
         'agy-btn agy-button agy-button-xs agy-btn-ghost agy-discovery-static-disabled',
-        'Previous',
+        message('models.previous'),
       );
       prevPageBtn.type = 'button';
-      prevPageBtn.setAttribute('aria-label', 'Previous page');
+      bindUiAttribute(prevPageBtn, 'aria-label', message('models.previousPageAria'));
       const pageInfo = element('span', 'agy-discovery-page-info');
       const nextPageBtn = element(
         'button',
         'agy-btn agy-button agy-button-xs agy-btn-ghost agy-discovery-static-disabled',
-        'Next',
+        message('models.next'),
       );
       nextPageBtn.type = 'button';
-      nextPageBtn.setAttribute('aria-label', 'Next page');
+      bindUiAttribute(nextPageBtn, 'aria-label', message('models.nextPageAria'));
       discoveryPager.append(prevPageBtn, pageInfo, nextPageBtn);
       const addSelectedBtn = button(
-        'Add selected',
+        message('models.addSelected'),
         async () => {
-          if (!selected.size) throw new Error('Select at least one model from the fetched list.');
+          if (!selected.size) throw new UiError(message('models.selectAtLeastOne'));
           if (mode !== 'discover') validateModelFormInputs();
           const connSnapshot = connection();
           delete connSnapshot.name;
@@ -2265,7 +2416,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
                   model.externalModelName === trimmedChoiceId,
               );
               const config = selectedChoiceConfig(choice, prior, endpointSnapshot);
-              requireSuccess(await storageAPI.saveCustomModel(config));
+              requireSuccess(await storageAPI.saveCustomModel(config), message('models.saveFailed'));
               selected.delete(choice.id);
               savedConfigs.push(config);
               savedCount++;
@@ -2273,8 +2424,12 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           } catch (error) {
             if (savedCount > 0) {
               if (body.isConnected) showChoices();
-              throw new Error(
-                `Saved ${savedCount} of ${pluralModels(toSave.length)} before error: ${formatErrorMessage(error, 'Save failed.')}`,
+              throw new UiError(
+                message('models.savedPartialBeforeError', {
+                  saved: savedCount,
+                  total: pluralModelsMessage(toSave.length),
+                  error: formatErrorMessage(error, '') || message('models.saveFailed'),
+                }),
               );
             }
             throw error;
@@ -2284,13 +2439,13 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
               const needsRestart = savedConfigs.some(hasRolesOrCompaction);
               state.onNotifyConfigChange(
                 needsRestart ? 'restart-required' : 'new-session',
-                `Saved ${pluralModels(savedCount)}.`,
+                message('models.savedCountNotice', { count: pluralModelsMessage(savedCount) }),
               );
             }
           }
           if (body.isConnected) {
             showChoices();
-            setStatus(status, `Saved ${pluralModels(savedCount)}.`);
+            setStatus(status, message('models.savedCountNotice', { count: pluralModelsMessage(savedCount) }));
           }
         },
         status,
@@ -2329,23 +2484,44 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         const start = (currentPage - 1) * DISCOVERY_PAGE_SIZE;
         const pageItems = visible.slice(start, start + DISCOVERY_PAGE_SIZE);
         const end = start + pageItems.length;
-        const summaryText = (): string => {
-          if (!visible.length) return `0 of ${choices.length} models · ${selected.size} selected`;
+        const summaryMessage = (): UiText => {
+          if (!visible.length) {
+            return message('models.discoveryZeroModels', { total: choices.length, selected: selected.size });
+          }
           if (hasQuery) {
             return totalPages > 1
-              ? `Showing ${start + 1}–${end} of ${visible.length} matching (${choices.length} total) · ${selected.size} selected`
-              : `${visible.length} of ${choices.length} matching · ${selected.size} selected`;
+              ? message('models.discoveryQueryPaged', {
+                  start: start + 1,
+                  end,
+                  visible: visible.length,
+                  total: choices.length,
+                  selected: selected.size,
+                })
+              : message('models.discoveryQueryShort', {
+                  visible: visible.length,
+                  total: choices.length,
+                  selected: selected.size,
+                });
           }
           return totalPages > 1
-            ? `Showing ${start + 1}–${end} of ${choices.length} models · ${selected.size} selected`
-            : `${visible.length} of ${choices.length} models · ${selected.size} selected`;
+            ? message('models.discoveryAllPaged', {
+                start: start + 1,
+                end,
+                total: choices.length,
+                selected: selected.size,
+              })
+            : message('models.discoveryAllShort', {
+                visible: visible.length,
+                total: choices.length,
+                selected: selected.size,
+              });
         };
         const toolbar = element('div', 'agy-discovery-toolbar');
-        const count = element('span', 'agy-discovery-summary', summaryText());
+        const count = element('span', 'agy-discovery-summary', summaryMessage());
         const selectVisibleBtn = element(
           'button',
           'agy-btn agy-button agy-button-xs agy-btn-ghost agy-discovery-static-disabled',
-          hasQuery ? 'Select filtered' : 'Select all',
+          hasQuery ? message('models.selectFiltered') : message('models.selectAll'),
         );
         selectVisibleBtn.type = 'button';
         selectVisibleBtn.disabled = visible.length === 0;
@@ -2356,7 +2532,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         const clearSelectionBtn = element(
           'button',
           'agy-btn agy-button agy-button-xs agy-btn-ghost agy-discovery-static-disabled',
-          'Clear selection',
+          message('models.clearSelection'),
         );
         clearSelectionBtn.type = 'button';
         clearSelectionBtn.disabled = selected.size === 0;
@@ -2372,9 +2548,9 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         const list = element('div', 'agy-discovery-list');
         if (!pageItems.length) {
           const empty = element('div', 'agy-discovery-empty');
-          empty.append(element('p', '', 'No provider models match this search.'));
+          empty.append(element('p', '', message('models.noFetchedMatch')));
           if (hasQuery) {
-            const clearSearchBtn = element('button', 'agy-btn agy-button agy-button-xs', 'Clear search');
+            const clearSearchBtn = element('button', 'agy-btn agy-button agy-button-xs', message('models.clearSearch'));
             clearSearchBtn.type = 'button';
             clearSearchBtn.addEventListener('click', () => {
               discoverySearch.value = '';
@@ -2396,11 +2572,11 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
             const checkbox = element('input', 'no-focus-ring agy-choice-check');
             checkbox.type = 'checkbox';
             checkbox.checked = selected.has(model.id);
-            checkbox.setAttribute('aria-label', `Select ${trimmedId} for batch import`);
+            bindUiAttribute(checkbox, 'aria-label', message('models.selectForBatchAria', { id: trimmedId }));
             checkbox.addEventListener('change', () => {
               if (checkbox.checked) selected.add(model.id);
               else selected.delete(model.id);
-              count.textContent = summaryText();
+              setUiElementText(count, summaryMessage());
               clearSelectionBtn.disabled = selected.size === 0;
               addSelectedBtn.classList.toggle('agy-btn-role-on', selected.size > 0);
             });
@@ -2417,9 +2593,10 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
               main.append(element('span', 'agy-choice-id agy-choice-id-only', model.id));
             }
             const meta = element('span', 'agy-choice-meta');
-            const specs = formatChoiceSpecs(model);
-            if (specs) meta.append(element('span', 'agy-choice-specs', specs));
-            meta.append(element('span', 'agy-choice-cue', isPicked ? 'Selected' : 'Use'));
+            const specsSpan = element('span', 'agy-choice-specs');
+            appendChoiceSpecs(specsSpan, model);
+            if (specsSpan.childNodes.length > 0) meta.append(specsSpan);
+            meta.append(element('span', 'agy-choice-cue', message(isPicked ? 'common.selected' : 'common.use')));
             pickBtn.append(main, meta);
             pickBtn.addEventListener('click', () => pickChoice(model));
             row.append(checkbox, pickBtn);
@@ -2432,7 +2609,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         discoveryPager.hidden = totalPages <= 1;
         prevPageBtn.disabled = currentPage <= 1;
         nextPageBtn.disabled = currentPage >= totalPages;
-        pageInfo.textContent = `Page ${currentPage} of ${totalPages}`;
+        setUiElementText(pageInfo, message('models.pageOf', { page: currentPage, total: totalPages }));
         addSelectedBtn.classList.toggle('agy-btn-role-on', selected.size > 0);
       }
       const discoveryFoot = element('div', 'agy-discovery-foot');
@@ -2454,59 +2631,59 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       };
 
       const testConnBtn = button(
-        'Test connection',
+        message('models.testConnection'),
         async () => {
           modalProbeSeq++;
           const payload = connection();
-          setStatus(status, 'Testing…');
+          setStatus(status, message('models.testingStatus'));
           const raw = await runGuardedModalProbe(() => storageAPI.testModelConnection(payload));
           if (!raw) return;
           const result = requireSuccess(raw);
-          setStatus(status, result.message || 'Connection successful.');
+          setStatus(status, nonBlankText(result.message) || message('models.connectionOk'));
         },
         status,
         false,
         'xs',
       );
       testConnBtn.classList.add('agy-btn-ghost');
-      attachTooltip(testConnBtn, 'Verify endpoint auth and list models without incurring generation charges');
+      attachTooltip(testConnBtn, message('models.testConnectionTip'));
 
       const testGenModalBtn = button(
-        'Test generation',
+        message('models.testGeneration'),
         async () => {
           modalProbeSeq++;
           const payload = connection();
-          setStatus(status, 'Sending a short generation test…');
+          setStatus(status, message('models.testingGenerationStatus'));
           const raw = await runGuardedModalProbe(() => storageAPI.testModelGeneration(payload));
           if (!raw) return;
           const result = requireSuccess(raw);
-          setStatus(status, result.message || 'Generation succeeded.');
+          setStatus(status, nonBlankText(result.message) || message('models.generationOk'));
         },
         status,
         false,
         'xs',
       );
       testGenModalBtn.classList.add('agy-btn-ghost');
-      attachTooltip(testGenModalBtn, 'Send one short prompt (may incur provider charges)');
+      attachTooltip(testGenModalBtn, message('models.testGenerationModalTip'));
 
       const testToolsModalBtn = button(
-        'Test tools',
+        message('models.testTools'),
         async () => {
           modalProbeSeq++;
           const payload = connection();
-          setStatus(status, 'Testing tool calling…');
+          setStatus(status, message('models.testingToolsStatus'));
           const raw = await runGuardedModalProbe(() => storageAPI.testModelTools(payload));
           if (!raw) return;
           const result = requireSuccess(raw);
-          setStatus(status, result.message || 'Tool calling succeeded.');
+          setStatus(status, nonBlankText(result.message) || message('models.toolsOk'));
         },
         status,
         false,
         'xs',
       );
       testToolsModalBtn.classList.add('agy-btn-ghost');
-      testToolsModalBtn.append(element('span', 'agy-sr-only', ' (may incur charges)'));
-      attachTooltip(testToolsModalBtn, 'Send a synthetic ping_check tool call round-trip (may incur provider charges)');
+      testToolsModalBtn.append(element('span', 'agy-sr-only', message('models.mayIncurChargesSuffix')));
+      attachTooltip(testToolsModalBtn, message('models.testToolsModalTip'));
 
       let lastDiscoveryApiUrl = apiUrl.value;
       function resetDiscoveryState(): void {
@@ -2524,13 +2701,13 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       }
 
       const fetchModelsBtn = button(
-        'Fetch provider models',
+        message('models.fetchProviderModels'),
         async () => {
           modalProbeSeq++;
           const seq = ++fetchSeq;
           const payload = connection();
           lastDiscoveryApiUrl = apiUrl.value;
-          setStatus(status, 'Fetching models…');
+          setStatus(status, message('models.fetchingModels'));
           let result: DiscoveryResult;
           try {
             result = await storageAPI.discoverModels(payload);
@@ -2553,8 +2730,8 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           setStatus(
             status,
             choices.length
-              ? `Loaded ${pluralModels(choices.length)}. Click a row to fill Model ID, or check multiple and choose Add selected.`
-              : 'This provider returned no models. You can enter a model ID manually.',
+              ? message('models.loadedModelsHint', { count: pluralModelsMessage(choices.length) })
+              : message('models.noModelsReturned'),
           );
         },
         status,
@@ -2565,18 +2742,17 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       modelSectionActions.append(toggleDiscoveryBtn, fetchModelsBtn);
       const footerLeft = element('div', 'agy-actions');
       footerLeft.append(testConnBtn, testGenModalBtn, testToolsModalBtn);
-      const footerNote = element(
-        'p',
-        'agy-modal-foot-note',
-        'Start a new session or restart Antigravity for catalog, role, or compaction updates',
-      );
+      const footerNote = element('p', 'agy-modal-foot-note', message('models.modalFooterNote'));
       const saveModelBtn = button(
-        'Save model',
+        message('models.saveModel'),
         async () => {
           const payload = modelConfig(modelId.value, displayName.value.trim());
-          requireSuccess(await storageAPI.saveCustomModel(payload));
+          requireSuccess(await storageAPI.saveCustomModel(payload), message('models.saveFailed'));
           const changeScope = classifyModelSaveScope(payload, existing, mode);
-          state.onNotifyConfigChange(changeScope, `Saved model "${payload.displayName || payload.name}".`);
+          state.onNotifyConfigChange(
+            changeScope,
+            message('models.savedModelNotice', { name: payload.displayName || payload.name }),
+          );
           await modelsChanged();
           close();
         },
@@ -2595,7 +2771,13 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         }
         updateEffortOptions();
         apiKey.value = '';
-        apiKey.placeholder = preset().keyRequired ? 'Enter provider API key' : 'Optional for local servers';
+        bindUiAttribute(
+          apiKey,
+          'placeholder',
+          preset().keyRequired
+            ? message('models.apiKeyRequiredPlaceholder')
+            : message('models.apiKeyOptionalPlaceholder'),
+        );
         updateWorkersHint();
         updateGoogleVisibility();
         syncBackgroundGuardFields();
@@ -2611,40 +2793,32 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       apiFormat.addEventListener('change', resetDiscoveryState);
       authMode.addEventListener('change', resetDiscoveryState);
     } catch (error) {
-      setStatus(status, formatErrorMessage(error, 'Could not open model settings.'), true);
+      setStatus(status, formatErrorMessage(error, '') || message('models.openModalError'), true);
     }
   }
 
   async function openImportExport(kind: 'import' | 'export'): Promise<void> {
-    const { body, status } = openModal(state, kind === 'export' ? 'Export models' : 'Import models');
-    body.append(
-      element(
-        'p',
-        'agy-muted',
-        kind === 'export'
-          ? 'Credentials are removed from this export. Add API keys on the destination device.'
-          : 'Paste a model configuration as JSON or an exported base64 string. Existing configurations are merged by name.',
-      ),
-    );
-    const input = jsonField(body, 'Configuration', 'agy-config-json', undefined);
+    const { body, status } = openModal(state, message(kind === 'export' ? 'models.exportTitle' : 'models.importTitle'));
+    body.append(element('p', 'agy-muted', message(kind === 'export' ? 'models.exportDesc' : 'models.importDesc')));
+    const input = jsonField(body, message('models.configurationField'), 'agy-config-json', undefined);
     input.rows = 14;
     if (kind === 'export') {
       input.readOnly = true;
       try {
         const exported = assertIpcValue<unknown>(
           await ipcRenderer.invoke('storage:export-custom-models'),
-          'Could not export custom models.',
+          message('models.exportError'),
         );
         if (!body.isConnected) return;
         input.value = JSON.stringify(exported, null, 2);
       } catch (error) {
         if (!body.isConnected) return;
-        setStatus(status, formatErrorMessage(error, 'Could not export custom models.'), true);
+        setStatus(status, formatErrorMessage(error, '') || message('models.exportError'), true);
       }
       const actions = element('div', 'agy-actions');
       actions.append(
         button(
-          'Select all',
+          message('models.selectAll'),
           () => {
             input.focus();
             input.select();
@@ -2652,40 +2826,41 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
           status,
         ),
         button(
-          'Copy JSON',
+          message('models.copyJson'),
           async () => {
-            if (!input.value.trim()) throw new Error('Nothing to copy yet.');
+            if (!input.value.trim()) throw new UiError(message('models.nothingToCopy'));
             await navigator.clipboard.writeText(input.value);
-            setStatus(status, 'Configuration copied.');
+            setStatus(status, message('models.configCopied'));
           },
           status,
         ),
       );
       body.append(actions);
     } else {
-      const file = field(body, 'Or choose a JSON file', 'agy-import-file', '', 'file');
+      const file = field(body, message('models.chooseJsonFile'), 'agy-import-file', '', 'file');
       file.accept = '.json,application/json';
       file.addEventListener('change', async () => {
         try {
           const selected = file.files?.[0];
           if (!selected) return;
-          if (selected.size > 2 * 1024 * 1024) throw new Error('Configuration files must be smaller than 2 MB.');
+          if (selected.size > 2 * 1024 * 1024) throw new UiError(message('models.fileTooLarge2Mb'));
           input.value = await selected.text();
         } catch (error) {
-          setStatus(status, formatErrorMessage(error, 'Could not read configuration file.'), true);
+          setStatus(status, formatErrorMessage(error, '') || message('models.readFileError'), true);
         }
       });
       body.append(
         button(
-          'Import configuration',
+          message('models.importConfigurationBtn'),
           async () => {
-            if (!input.value.trim()) throw new Error('Paste a configuration or choose a file first.');
+            if (!input.value.trim()) throw new UiError(message('models.importEmptyError'));
             const previousModels = new Map(state.modelList.map((entry) => [entry.name, entry]));
             const result = requireSuccess(
               assertIpcValue<ActionResult>(
                 await ipcRenderer.invoke('storage:import-custom-models', input.value.trim()),
-                'Could not import configuration.',
+                message('models.importError'),
               ),
+              message('models.importError'),
             );
             await modelsChanged();
             const importedCount = result.count ?? 0;
@@ -2701,10 +2876,10 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
               });
               state.onNotifyConfigChange(
                 needsRestart ? 'restart-required' : 'new-session',
-                `Imported ${pluralModels(importedCount)}.`,
+                message('models.importedNotice', { count: pluralModelsMessage(importedCount) }),
               );
             }
-            setStatus(status, `Imported ${pluralModels(importedCount)}. Add any missing API keys before use.`);
+            setStatus(status, message('models.importedStatus', { count: pluralModelsMessage(importedCount) }));
           },
           status,
           true,
@@ -2714,19 +2889,21 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
   }
   async function discoverLocal(): Promise<void> {
     const mainStatus = document.getElementById('agy-main-status');
-    if (mainStatus) setStatus(mainStatus, 'Scanning for local model servers on this computer…');
+    if (mainStatus) setStatus(mainStatus, message('models.scanningLocal'));
     try {
-      const result = assertIpcValue<
-        ActionResult & {
-          servers?: { provider: string; apiUrl: string; models: ModelChoice[] }[];
-        }
-      >(await ipcRenderer.invoke('storage:discover-local'), 'Could not discover local model servers.');
-      requireSuccess(result);
+      const result = requireSuccess(
+        assertIpcValue<
+          ActionResult & {
+            servers?: { provider: string; apiUrl: string; models: ModelChoice[] }[];
+          }
+        >(await ipcRenderer.invoke('storage:discover-local'), message('models.discoverLocalError')),
+        message('models.discoverLocalError'),
+      );
       const servers = Array.isArray(result.servers) ? result.servers : [];
       const liveMainStatus = mainStatus?.isConnected ? mainStatus : document.getElementById('agy-main-status');
       if (!servers.length) {
         if (liveMainStatus?.isConnected) {
-          setStatus(liveMainStatus, 'No local model servers were found. Start a server or add its URL manually.');
+          setStatus(liveMainStatus, message('models.noLocalServers'));
         }
         return;
       }
@@ -2734,22 +2911,29 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         if (liveMainStatus?.isConnected) {
           setStatus(
             liveMainStatus,
-            `Found ${servers.length} local model server${servers.length === 1 ? '' : 's'}. Close the active dialog and run Discover local again to configure them.`,
+            message(servers.length === 1 ? 'models.foundServersBusyOne' : 'models.foundServersBusyMany', {
+              count: servers.length,
+            }),
           );
         }
         return;
       }
       if (liveMainStatus?.isConnected) setStatus(liveMainStatus, '');
-      const { body, status } = openModal(state, 'Local model servers');
+      const { body, status } = openModal(state, message('models.localServersTitle'));
       if (!body.isConnected) return;
-      setStatus(status, 'Choose a server to configure its models.');
+      setStatus(status, message('models.chooseServerStatus'));
       for (const server of servers) {
         const row = element('div', 'agy-row');
+        const labelSpan = element('span', '');
+        labelSpan.append(
+          document.createTextNode(`${formatProviderDisplayName(server.provider)} · `),
+          element('span', '', pluralModelsMessage(server.models.length)),
+        );
         row.append(
-          element('span', '', `${formatProviderDisplayName(server.provider)} · ${pluralModels(server.models.length)}`),
+          labelSpan,
           element('div', 'agy-muted', server.apiUrl),
           button(
-            'Configure',
+            message('models.configure'),
             () =>
               openModelModal(
                 {
@@ -2768,21 +2952,21 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         body.append(row);
       }
     } catch (error) {
-      const message = formatErrorMessage(error, 'Could not discover local model servers.');
+      const errMsg: UiText = formatErrorMessage(error, '') || message('models.discoverLocalError');
       const liveMainStatus = mainStatus?.isConnected ? mainStatus : document.getElementById('agy-main-status');
-      if (liveMainStatus?.isConnected) setStatus(liveMainStatus, message, true);
+      if (liveMainStatus?.isConnected) setStatus(liveMainStatus, errMsg, true);
     }
   }
 
   async function openDiagnostics(): Promise<void> {
-    const { body, status, footer } = openModal(state, 'Proxy diagnostics', {
-      subtitle: 'In-memory metrics for this process (last 200 requests; prompts and secrets are never recorded)',
+    const { body, status, footer } = openModal(state, message('diagnostics.title'), {
+      subtitle: message('diagnostics.subtitle'),
       size: 'lg',
     });
     const summary = element('div');
     summary.id = 'agy-diagnostics-summary';
-    const search = field(body, 'Filter by model or provider', 'agy-diagnostics-search');
-    search.placeholder = 'Model or provider name';
+    const search = field(body, message('diagnostics.filterLabel'), 'agy-diagnostics-search');
+    bindUiAttribute(search, 'placeholder', message('diagnostics.filterPlaceholder'));
     const recent = element('div');
     const list = element('div');
     list.id = 'agy-diagnostics-requests';
@@ -2791,121 +2975,208 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
     output.readOnly = true;
     output.rows = 8;
     output.hidden = true;
-    output.setAttribute('aria-label', 'Exported diagnostic metadata');
+    bindUiAttribute(output, 'aria-label', message('diagnostics.exportAria'));
     let snapshot: DiagnosticsSnapshot | undefined;
-    const token = (value: unknown) => (typeof value === 'number' ? value.toLocaleString() : 'unknown');
+    const tokenArg = (value: unknown): UiMessage | UiFormattedNumber =>
+      typeof value === 'number' ? uiNumber(value) : message('common.unknown');
     const render = () => {
       if (!snapshot) return;
       const s = snapshot.summary;
       const statGrid = element('div', 'agy-stat-grid');
-      const addStat = (label: string, val: string) => {
+      const addStat = (label: UiText, val: string) => {
         const card = element('div', 'agy-stat-card');
         card.append(element('span', 'agy-stat-label', label), element('span', 'agy-stat-value', val));
         statGrid.append(card);
       };
-      addStat('Completed', String(s.requests));
-      addStat('Active', String(snapshot.active));
-      addStat('Succeeded', String(s.succeeded));
-      addStat('Failed', String(s.failed));
+      addStat(message('diagnostics.statCompleted'), String(s.requests));
+      addStat(message('diagnostics.statActive'), String(snapshot.active));
+      addStat(message('diagnostics.statSucceeded'), String(s.succeeded));
+      addStat(message('diagnostics.statFailed'), String(s.failed));
       summary.replaceChildren(
         statGrid,
         element(
           'p',
           'agy-muted agy-sr-only',
-          `${s.requests} completed · ${snapshot.active} active · ${s.succeeded} succeeded · ${s.failed} failed · ${s.cancelled} cancelled`,
+          message('diagnostics.srSummary', {
+            requests: s.requests,
+            active: snapshot.active,
+            succeeded: s.succeeded,
+            failed: s.failed,
+            cancelled: s.cancelled,
+          }),
         ),
       );
-      const cacheCreateSummary =
-        (s.measuredCacheCreateRequests ?? 0) > 0 ? ` · ${token(s.cacheCreateTokens)} cache create` : '';
-      const unknownCacheSummary = (s.cacheUnknownRequests ?? 0) > 0 ? ` (${s.cacheUnknownRequests} unknown cache)` : '';
+      const cacheCreateSummary: UiMessage | '' =
+        (s.measuredCacheCreateRequests ?? 0) > 0
+          ? message('diagnostics.cacheCreate', { count: tokenArg(s.cacheCreateTokens) })
+          : '';
+      const unknownCacheSummary: UiMessage | '' =
+        (s.cacheUnknownRequests ?? 0) > 0
+          ? message('diagnostics.unknownCache', { count: s.cacheUnknownRequests ?? 0 })
+          : '';
       summary.append(
         element(
           'p',
           'agy-muted',
           s.measuredRequests
-            ? `Tokens: ${token(s.measuredInputRequests ? s.inputTokens : undefined)} input · ${token(s.measuredOutputRequests ? s.outputTokens : undefined)} output · ${token(s.measuredCachedRequests ? s.cachedTokens : undefined)} cached${cacheCreateSummary}${unknownCacheSummary} (${s.measuredRequests}/${s.requests} measured)`
-            : `Token usage: unknown${unknownCacheSummary}`,
+            ? message('diagnostics.tokensMeasured', {
+                input: tokenArg(s.measuredInputRequests ? s.inputTokens : undefined),
+                output: tokenArg(s.measuredOutputRequests ? s.outputTokens : undefined),
+                cached: tokenArg(s.measuredCachedRequests ? s.cachedTokens : undefined),
+                cacheCreate: cacheCreateSummary,
+                unknownCache: unknownCacheSummary,
+                measured: s.measuredRequests,
+                requests: s.requests,
+              })
+            : message('diagnostics.tokensUnknown', { unknownCache: unknownCacheSummary }),
         ),
       );
-      const analyticsParts: string[] = [];
-      if (typeof s.avgTtftMs === 'number') analyticsParts.push(`Avg TTFT ${s.avgTtftMs} ms`);
-      if (typeof s.avgLatencyMs === 'number') analyticsParts.push(`Avg latency ${s.avgLatencyMs} ms`);
-      if (typeof s.cacheHitRatePct === 'number') analyticsParts.push(`Cache hit ${s.cacheHitRatePct}%`);
-      if (s.cancelled > 0) analyticsParts.push(`${s.cancelled} cancelled`);
+      const analyticsParts: UiText[] = [];
+      if (typeof s.avgTtftMs === 'number') analyticsParts.push(message('diagnostics.avgTtft', { ms: s.avgTtftMs }));
+      if (typeof s.avgLatencyMs === 'number')
+        analyticsParts.push(message('diagnostics.avgLatency', { ms: s.avgLatencyMs }));
+      if (typeof s.cacheHitRatePct === 'number')
+        analyticsParts.push(message('diagnostics.cacheHitRate', { pct: s.cacheHitRatePct }));
+      if (s.cancelled > 0) analyticsParts.push(message('diagnostics.cancelledCount', { count: s.cancelled }));
       if (analyticsParts.length) {
-        summary.append(element('p', 'agy-muted', analyticsParts.join(' · ')));
+        const analyticsLine = element('p', 'agy-muted');
+        for (let i = 0; i < analyticsParts.length; i++) {
+          if (i > 0) analyticsLine.append(document.createTextNode(' · '));
+          analyticsLine.append(element('span', '', analyticsParts[i]));
+        }
+        summary.append(analyticsLine);
       }
       if (snapshot.orchestratorRoles) {
         const roles = snapshot.orchestratorRoles;
         const routeMode = roles.aicodeMendelActive ? 'AICode Mendel' : 'CCPA';
-        const fetchConfigSeen = roles.aicodeFetchConfigSeen ? 'yes' : 'no';
-        const seedDrift = roles.seedDrift ? 'detected' : 'none';
-        const countsParts: string[] = [];
+        const fetchConfigSeen = message(roles.aicodeFetchConfigSeen ? 'common.yes' : 'common.no');
+        const seedDrift = message(roles.seedDrift ? 'common.detected' : 'common.none');
+        const rolesSummary = element('p', 'agy-muted');
+        rolesSummary.id = 'agy-diagnostics-roles';
+        rolesSummary.append(
+          element(
+            'span',
+            '',
+            message('diagnostics.rolesSummary', {
+              routeMode,
+              fetchConfigSeen,
+              seedDrift,
+              counts: '',
+            }),
+          ),
+        );
         if (typeof roles.orchestratorCount === 'number' || typeof roles.executorCount === 'number') {
-          countsParts.push(`${roles.orchestratorCount ?? 0} orchestrators, ${roles.executorCount ?? 0} executors`);
-        }
-        if (roles.counters) {
-          countsParts.push(
-            `ccpa=${roles.counters.cloudCodeMerged}, aicode=${roles.counters.aicodeMerged}, synth=${roles.counters.synthesized}, drift=${roles.counters.seedDrift}, warn=${roles.counters.parseWarnings}`,
+          rolesSummary.append(
+            document.createTextNode(' · '),
+            element(
+              'span',
+              '',
+              message('diagnostics.rolesCounts', {
+                orch: roles.orchestratorCount ?? 0,
+                exec: roles.executorCount ?? 0,
+              }),
+            ),
           );
         }
-        const rolesSummary = element(
-          'p',
-          'agy-muted',
-          `Orchestrator roles / Mendel: ${routeMode} · :fetchConfig seen: ${fetchConfigSeen} · seedDrift: ${seedDrift}${countsParts.length ? ` · ${countsParts.join(' · ')}` : ''}`,
-        );
-        rolesSummary.id = 'agy-diagnostics-roles';
+        if (roles.counters) {
+          rolesSummary.append(
+            document.createTextNode(' · '),
+            element(
+              'span',
+              '',
+              message('diagnostics.rolesCounters', {
+                ccpa: roles.counters.cloudCodeMerged,
+                aicode: roles.counters.aicodeMerged,
+                synth: roles.counters.synthesized,
+                drift: roles.counters.seedDrift,
+                warn: roles.counters.parseWarnings,
+              }),
+            ),
+          );
+        }
         summary.append(rolesSummary);
       }
       recent.replaceChildren();
-      if (snapshot.recentModels.length)
-        recent.append(element('p', 'agy-muted', `Recent: ${snapshot.recentModels.join(' · ')}`));
+      if (snapshot.recentModels.length) {
+        recent.append(
+          element('p', 'agy-muted', message('diagnostics.recent', { models: snapshot.recentModels.join(' · ') })),
+        );
+      }
       list.replaceChildren();
       const query = search.value.trim().toLowerCase();
       const rows = snapshot.requests.filter((r) => `${r.model} ${r.provider}`.toLowerCase().includes(query));
-      if (!rows.length) list.append(element('p', 'agy-muted', 'No matching requests recorded.'));
+      if (!rows.length) list.append(element('p', 'agy-muted', message('diagnostics.noMatchingRequests')));
       for (const r of rows) {
         const row = element('div', 'agy-row agy-diag-row-stack');
         const top = element('div', 'agy-toolbar');
         top.append(
           element('span', 'agy-row-name', `${r.model} · ${r.provider}`),
-          element('span', 'agy-muted', `${r.outcome}${r.status ? ` (HTTP ${r.status})` : ''} · ${r.latencyMs} ms`),
+          element(
+            'span',
+            'agy-muted',
+            message('diagnostics.rowTop', {
+              outcome: r.outcome,
+              status: r.status ? message('diagnostics.httpStatus', { status: r.status }) : '',
+              latencyMs: r.latencyMs,
+            }),
+          ),
         );
         row.append(top);
         const kindLabel =
           r.kind === 'tool-test'
-            ? 'tool test'
+            ? message('diagnostics.kindToolTest')
             : r.kind === 'generation-test'
-              ? 'generation test'
+              ? message('diagnostics.kindGenTest')
               : r.stream
-                ? 'streaming'
-                : 'request';
+                ? message('diagnostics.kindStreaming')
+                : message('diagnostics.kindRequest');
         const routeReason = typeof r.routeReason === 'string' ? r.routeReason.trim() : '';
-        const routeMeta =
+        const routeMeta: UiText[] =
           r.fallbackUsed === true
-            ? [routeReason && routeReason !== 'fallback' ? `Fallback (${routeReason})` : 'Fallback']
+            ? [
+                routeReason && routeReason !== 'fallback'
+                  ? message('diagnostics.fallbackWithReason', { reason: routeReason })
+                  : message('diagnostics.fallback'),
+              ]
             : routeReason && routeReason !== r.kind
               ? [routeReason]
               : [];
-        const metaParts = [
-          new Date(r.timestamp).toLocaleTimeString(),
-          ...(typeof r.ttftMs === 'number' ? [`TTFT ${r.ttftMs} ms`] : []),
+        const timeEl = element('span');
+        bindUiTimestamp(timeEl, r.timestamp, 'time');
+        const detail = element('div', 'agy-muted');
+        detail.append(timeEl);
+        const metaParts: UiText[] = [
+          ...(typeof r.ttftMs === 'number' ? [message('diagnostics.ttftMs', { ms: r.ttftMs })] : []),
           kindLabel,
           ...routeMeta,
         ];
-        const cacheSegment =
-          r.cacheUnknown === true && typeof r.cachedTokens !== 'number' ? 'Cache ?' : `${token(r.cachedTokens)} cached`;
-        const cacheCreateSegment =
+        for (const part of metaParts) {
+          detail.append(document.createTextNode(' · '));
+          if (typeof part === 'string') detail.append(document.createTextNode(part));
+          else detail.append(element('span', '', part));
+        }
+        const cacheSegment: UiMessage =
+          r.cacheUnknown === true && typeof r.cachedTokens !== 'number'
+            ? message('diagnostics.cacheUnknown')
+            : message('diagnostics.cachedTokens', { count: tokenArg(r.cachedTokens) });
+        const cacheCreateSegment: UiMessage | '' =
           typeof r.cacheCreateTokens === 'number' && r.cacheCreateTokens > 0
-            ? ` · ${r.cacheCreateTokens.toLocaleString()} cache create`
+            ? message('diagnostics.cacheCreate', { count: uiNumber(r.cacheCreateTokens) })
             : '';
-        row.append(
+        detail.append(
+          document.createTextNode(' · '),
           element(
-            'div',
-            'agy-muted',
-            `${metaParts.join(' · ')} · Tokens: ${token(r.inputTokens)} input · ${token(r.outputTokens)} output · ${cacheSegment}${cacheCreateSegment}`,
+            'span',
+            '',
+            message('diagnostics.rowTokens', {
+              input: tokenArg(r.inputTokens),
+              output: tokenArg(r.outputTokens),
+              cache: cacheSegment,
+              cacheCreate: cacheCreateSegment,
+            }),
           ),
         );
+        row.append(detail);
         list.append(row);
       }
     };
@@ -2915,8 +3186,9 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       const next = requireSuccess(
         assertIpcValue<DiagnosticsSnapshot>(
           await ipcRenderer.invoke('storage:get-diagnostics'),
-          'Could not load diagnostics.',
+          message('diagnostics.loadError'),
         ),
+        message('diagnostics.loadError'),
       );
       if (seq !== diagSeq || !body.isConnected) return false;
       snapshot = next;
@@ -2927,7 +3199,7 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
     const leftActions = element('div', 'agy-actions');
     leftActions.append(
       button(
-        'Refresh diagnostics',
+        message('diagnostics.refresh'),
         async () => {
           if (await refresh()) setStatus(status, '');
         },
@@ -2936,9 +3208,9 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         'xs',
       ),
       button(
-        'Export diagnostics',
+        message('diagnostics.export'),
         () => {
-          if (!snapshot) throw new Error('No diagnostics snapshot loaded yet. Refresh diagnostics first.');
+          if (!snapshot) throw new UiError(message('diagnostics.noSnapshot'));
           output.value = JSON.stringify(snapshot, null, 2);
           output.hidden = false;
           output.focus();
@@ -2949,11 +3221,11 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
         'xs',
       ),
       button(
-        'Reset circuit breakers',
+        message('diagnostics.resetCircuits'),
         async () => {
           const result = (await ipcRenderer.invoke('storage:reset-circuits')) as ActionResult & { reset?: number };
           requireSuccess(result);
-          setStatus(status, `Circuit breakers reset (${result.reset ?? 0} cleared).`);
+          setStatus(status, message('diagnostics.circuitsReset', { count: result.reset ?? 0 }));
         },
         status,
         false,
@@ -2961,13 +3233,13 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       ),
     );
     const clearBtn = button(
-      'Clear diagnostic history',
+      message('diagnostics.clearHistory'),
       () => {
         openConfirmModal(state, {
-          title: 'Clear diagnostic history',
-          message: 'Clear all recorded proxy diagnostics for this session?',
-          detail: 'In-memory request logs and summary counters will be reset.',
-          confirmLabel: 'Clear history',
+          title: message('diagnostics.clearConfirmTitle'),
+          message: message('diagnostics.clearConfirmMessage'),
+          detail: message('diagnostics.clearConfirmDetail'),
+          confirmLabel: message('diagnostics.clearConfirmBtn'),
           tone: 'danger',
           stacked: true,
           onConfirm: async (_confirmStatus, closeConfirm) => {
@@ -2975,8 +3247,9 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
             requireSuccess(
               assertIpcValue<ActionResult>(
                 await ipcRenderer.invoke('storage:clear-diagnostics'),
-                'Could not clear diagnostic history.',
+                message('diagnostics.clearError'),
               ),
+              message('diagnostics.clearError'),
             );
             if (seq !== diagSeq || !body.isConnected) {
               closeConfirm();
@@ -2988,11 +3261,11 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
             try {
               const refreshed = await refresh();
               if (refreshed && status.isConnected) {
-                setStatus(status, 'Diagnostic history cleared.');
+                setStatus(status, message('diagnostics.clearedStatus'));
               }
             } catch (error) {
               if (status.isConnected) {
-                setStatus(status, formatErrorMessage(error, 'Could not refresh diagnostics.'), true);
+                setStatus(status, formatErrorMessage(error, '') || message('diagnostics.refreshError'), true);
               }
             }
           },
@@ -3010,24 +3283,33 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       await refresh();
     } catch (error) {
       if (body.isConnected) {
-        setStatus(status, formatErrorMessage(error, 'Could not load diagnostics.'), true);
+        setStatus(status, formatErrorMessage(error, '') || message('diagnostics.loadError'), true);
       }
     }
   }
 
   async function openGateway(): Promise<void> {
-    const { body, status, footer } = openModal(state, 'Remote gateway', {
-      subtitle: 'Connect to a proxy gateway to import model aliases and open its dashboard',
+    const { body, status, footer } = openModal(state, message('gateway.title'), {
+      subtitle: message('gateway.subtitle'),
     });
     try {
       const saved = assertIpcValue<GatewayConfig>(
         await ipcRenderer.invoke('storage:get-gateway'),
-        'Could not load gateway configuration.',
+        message('gateway.loadError'),
       );
+      if (Array.isArray(saved)) {
+        throw new UiError(message('gateway.loadError'));
+      }
       if (!body.isConnected) return;
-      const url = field(body, 'Gateway URL', 'agy-gateway-url', saved?.url || '', 'url');
-      const token = field(body, 'Gateway token', 'agy-gateway-token', saved?.token || '', 'password');
-      const dashboard = field(body, 'Dashboard URL (optional)', 'agy-dashboard-url', saved?.dashboardUrl || '', 'url');
+      const url = field(body, message('gateway.url'), 'agy-gateway-url', saved?.url || '', 'url');
+      const token = field(body, message('gateway.token'), 'agy-gateway-token', saved?.token || '', 'password');
+      const dashboard = field(
+        body,
+        message('gateway.dashboardUrl'),
+        'agy-dashboard-url',
+        saved?.dashboardUrl || '',
+        'url',
+      );
       let persistedAutoSync = typeof saved?.autoSync === 'boolean' ? saved.autoSync : undefined;
       let autoSyncTouched = false;
       const autoSyncRow = element('label', 'agy-check-row');
@@ -3038,11 +3320,8 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       autoSyncInput.addEventListener('change', () => {
         autoSyncTouched = true;
       });
-      autoSyncRow.append(autoSyncInput, element('span', '', 'Auto-sync aliases when switching back to Antigravity'));
-      attachTooltip(
-        autoSyncRow,
-        'Pulls Hub alias updates on focus/picker open using ETag; removes stale gateway aliases while keeping manual models and local overrides intact.',
-      );
+      autoSyncRow.append(autoSyncInput, element('span', '', message('gateway.autoSync')));
+      attachTooltip(autoSyncRow, message('gateway.autoSyncTooltip'));
       body.append(autoSyncRow);
       const config = (): GatewayConfig => ({
         url: validUrl(url.value),
@@ -3061,18 +3340,18 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       const left = element('div', 'agy-actions');
       left.append(
         button(
-          'Test gateway',
+          message('gateway.test'),
           async () => {
-            setStatus(status, 'Connecting…');
+            setStatus(status, message('gateway.connecting'));
             const result = requireSuccess(await ipcRenderer.invoke('storage:test-gateway', config()));
-            setStatus(status, result.message || 'Gateway reachable and authentication accepted.');
+            setStatus(status, nonBlankText(result.message) || message('gateway.reachable'));
           },
           status,
           false,
           'xs',
         ),
         button(
-          'Import model aliases',
+          message('gateway.importAliases'),
           async () => {
             await save();
             const result = requireSuccess(await ipcRenderer.invoke('storage:import-gateway-models'));
@@ -3082,18 +3361,18 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
             }
             await modelsChanged();
             const importedCount = result.count ?? 0;
-            state.onNotifyConfigChange(
-              'new-session',
-              `Imported ${importedCount} gateway model${importedCount === 1 ? '' : 's'}.`,
-            );
-            setStatus(status, `Imported ${importedCount} gateway model${importedCount === 1 ? '' : 's'}.`);
+            const importedMsg = message(importedCount === 1 ? 'gateway.importedOne' : 'gateway.importedMany', {
+              count: importedCount,
+            });
+            state.onNotifyConfigChange('new-session', importedMsg);
+            setStatus(status, importedMsg);
           },
           status,
           false,
           'xs',
         ),
         button(
-          'Open dashboard',
+          message('gateway.openDashboard'),
           async () => {
             await save();
             requireSuccess(await ipcRenderer.invoke('storage:open-gateway-dashboard'));
@@ -3106,10 +3385,10 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       footer.append(
         left,
         button(
-          'Save connection',
+          message('gateway.saveConnection'),
           async () => {
             await save();
-            setStatus(status, 'Gateway connection saved.');
+            setStatus(status, message('gateway.saved'));
           },
           status,
           true,
@@ -3117,365 +3396,13 @@ export function createModelManagerPanel(state: PreloadState, googleFleet: Google
       );
     } catch (error) {
       if (body.isConnected) {
-        setStatus(status, formatErrorMessage(error, 'Could not load gateway configuration.'), true);
+        setStatus(status, formatErrorMessage(error, '') || message('gateway.loadError'), true);
       }
     }
   }
 
   async function openOrchestratorRoles(): Promise<void> {
-    const { body, status, footer } = openModal(state, 'Orchestrator roles', {
-      subtitle: 'Merge rules, seed overrides, and saved role preview across CCPA and AICode Mendel',
-      size: 'lg',
-    });
-    try {
-      let current = assertIpcValue<OrchestratorRolesPayload>(
-        await storageAPI.getOrchestratorRolesConfig(),
-        'Could not load Orchestrator roles configuration.',
-      );
-      const savedModels = await storageAPI
-        .getCustomModels()
-        .then((raw) => assertIpcArray<CustomModelEntry>(raw, 'Could not load custom models.'))
-        .catch(() => [] as CustomModelEntry[]);
-      if (!body.isConnected) return;
-
-      const routingTab = element('div');
-      const overridesTab = element('div');
-      const previewTab = element('div');
-      const tabs = createSegmentedTabs(
-        [
-          { id: 'orch-routing', label: 'Routing', panel: routingTab },
-          { id: 'orch-overrides', label: 'Overrides', panel: overridesTab },
-          { id: 'orch-preview', label: 'Preview', panel: previewTab },
-        ],
-        'orch-routing',
-      );
-      body.append(tabs.nav, routingTab, overridesTab, previewTab);
-
-      const policySection = createFormSection(routingTab, 'Merge policy');
-      const grid = element('div', 'agy-grid');
-      const fallbackSynthesis = selectField(
-        grid,
-        'Missing flag synthesis',
-        'agy-orch-fallback',
-        [
-          ['auto', 'Auto synthesize (default)'],
-          ['never', 'Never synthesize'],
-        ],
-        current.config.fallbackSynthesis,
-      );
-      const mode = selectField(
-        grid,
-        'Merge mode',
-        'agy-orch-mode',
-        [
-          ['merge', 'Merge with native seeds (default)'],
-          ['replace', 'Replace native seeds'],
-        ],
-        current.config.mode,
-      );
-      const customPlacement = selectField(
-        grid,
-        'Custom placement',
-        'agy-orch-placement',
-        [
-          ['append', 'Append after native (default)'],
-          ['prepend', 'Prepend before native'],
-        ],
-        current.config.customPlacement,
-      );
-      const filterByUpstreamCatalog = selectField(
-        grid,
-        'Catalog filtering',
-        'agy-orch-filter',
-        [
-          ['true', 'Filter by upstream catalog (default)'],
-          ['false', 'Keep all configured seeds'],
-        ],
-        String(current.config.filterByUpstreamCatalog),
-      );
-      policySection.append(grid);
-      const roleIdMode = selectField(
-        policySection,
-        'Role ID matching',
-        'agy-orch-role-id-mode',
-        [
-          ['exact', 'Exact placeholder IDs (default)'],
-          ['group', 'Capability group IDs'],
-          ['both', 'Both exact and group IDs'],
-        ],
-        current.config.roleIdMode,
-      );
-      attachFieldInfo(
-        roleIdMode,
-        'Use group or both when pairing Effort variants with separate Orchestrator and Executor roles',
-      );
-
-      const swarmSection = createFormSection(routingTab, 'Swarm defaults (opt-in)');
-      swarmSection.append(
-        element(
-          'p',
-          'agy-muted',
-          'Orchestrator/Executor toggles govern native role pickers only and do not automatically assign /swarm workers.',
-        ),
-      );
-      const swarmModelOptions: [string, string][] = [['', 'Inherit coordinator (off)']];
-      const seenSwarmModelNames = new Set<string>(['']);
-      for (const model of Array.isArray(savedModels) ? savedModels : []) {
-        if (!model || model.enabled === false || typeof model.name !== 'string' || !model.name) continue;
-        if (seenSwarmModelNames.has(model.name)) continue;
-        seenSwarmModelNames.add(model.name);
-        const label =
-          typeof model.displayName === 'string' && model.displayName.trim()
-            ? `${model.displayName.trim()} (${model.name})`
-            : model.name;
-        swarmModelOptions.push([model.name, label]);
-      }
-      const ensureSwarmOption = (selectEl: HTMLSelectElement, modelName: string) => {
-        if (!modelName || Array.from(selectEl.options).some((opt) => opt.value === modelName)) return;
-        const fallbackOpt = element('option', '', `${modelName} (unavailable)`);
-        fallbackOpt.value = modelName;
-        selectEl.append(fallbackOpt);
-      };
-      const swarmDefaultWorkerModel = selectField(
-        swarmSection,
-        'Default Swarm worker model',
-        'agy-orch-swarm-default-model',
-        swarmModelOptions,
-        current.config.swarmDefaultWorkerModel ?? '',
-      );
-      ensureSwarmOption(swarmDefaultWorkerModel, current.config.swarmDefaultWorkerModel ?? '');
-      attachFieldInfo(
-        swarmDefaultWorkerModel,
-        'When set, omitted swarm{action:"add"} model arguments use this enabled custom model; explicit model selections are always preserved',
-      );
-      const swarmSuggestedRow = element('label', 'agy-check-row');
-      const includeCustomInSwarmSuggestedModels = element('input', 'no-focus-ring');
-      includeCustomInSwarmSuggestedModels.type = 'checkbox';
-      includeCustomInSwarmSuggestedModels.id = 'agy-orch-swarm-suggested';
-      includeCustomInSwarmSuggestedModels.checked = current.config.includeCustomInSwarmSuggestedModels === true;
-      swarmSuggestedRow.append(
-        includeCustomInSwarmSuggestedModels,
-        element('span', '', 'Include custom models in Swarm suggested list'),
-      );
-      swarmSection.append(swarmSuggestedRow);
-
-      const formatList = (list?: string[]) => (Array.isArray(list) ? list.join(', ') : '');
-      const parseList = (raw: string): string[] => [
-        ...new Set(
-          raw
-            .split(/[\r\n,]+/)
-            .map((item) => item.trim())
-            .filter(Boolean),
-        ),
-      ];
-
-      const seedsSection = createFormSection(
-        overridesTab,
-        'Native seed overrides',
-        'Enable override to replace built-in native seeds (leave empty for an empty list)',
-      );
-      const checksGrid = element('div', 'agy-grid');
-      const orchSeedsRow = element('label', 'agy-check-row');
-      const overrideOrchSeeds = element('input', 'no-focus-ring');
-      overrideOrchSeeds.type = 'checkbox';
-      overrideOrchSeeds.id = 'agy-orch-override-seeds-orch';
-      overrideOrchSeeds.checked = current.config.nativeSeeds?.orchestrators !== undefined;
-      orchSeedsRow.append(overrideOrchSeeds, element('span', '', 'Override orchestrator seeds'));
-      const execSeedsRow = element('label', 'agy-check-row');
-      const overrideExecSeeds = element('input', 'no-focus-ring');
-      overrideExecSeeds.type = 'checkbox';
-      overrideExecSeeds.id = 'agy-orch-override-seeds-exec';
-      overrideExecSeeds.checked = current.config.nativeSeeds?.executors !== undefined;
-      execSeedsRow.append(overrideExecSeeds, element('span', '', 'Override executor seeds'));
-      checksGrid.append(orchSeedsRow, execSeedsRow);
-      const seedsGrid = element('div', 'agy-grid');
-      const seedsOrch = textAreaField(
-        seedsGrid,
-        'Orchestrator seeds',
-        'agy-orch-seeds-orch',
-        formatList(current.config.nativeSeeds?.orchestrators),
-        'Comma or newline separated IDs',
-      );
-      const seedsExec = textAreaField(
-        seedsGrid,
-        'Executor seeds',
-        'agy-orch-seeds-exec',
-        formatList(current.config.nativeSeeds?.executors),
-        'Comma or newline separated IDs',
-      );
-      seedsSection.append(checksGrid, seedsGrid);
-
-      const pinSection = createFormSection(overridesTab, 'Pinned & excluded IDs');
-      const pinGrid = element('div', 'agy-grid');
-      const pinnedOrch = textAreaField(
-        pinGrid,
-        'Pinned orchestrators',
-        'agy-orch-pinned-orch',
-        formatList(current.config.pinned?.orchestrators),
-        'Always before custom models',
-      );
-      const pinnedExec = textAreaField(
-        pinGrid,
-        'Pinned executors',
-        'agy-orch-pinned-exec',
-        formatList(current.config.pinned?.executors),
-        'Always before custom models',
-      );
-      const excludeOrch = textAreaField(
-        pinGrid,
-        'Excluded orchestrators',
-        'agy-orch-exclude-orch',
-        formatList(current.config.exclude?.orchestrators),
-        'Strip from orchestrators',
-      );
-      const excludeExec = textAreaField(
-        pinGrid,
-        'Excluded executors',
-        'agy-orch-exclude-exec',
-        formatList(current.config.exclude?.executors),
-        'Strip from executors',
-      );
-      pinSection.append(pinGrid);
-
-      const previewSection = createFormSection(previewTab, 'Effective JSON');
-      const preview = element('pre', 'agy-code-preview');
-      preview.id = 'agy-orch-preview';
-      previewSection.append(preview);
-
-      const syncFormFromPayload = (payload: OrchestratorRolesPayload) => {
-        current = payload;
-        fallbackSynthesis.value = payload.config.fallbackSynthesis;
-        mode.value = payload.config.mode;
-        customPlacement.value = payload.config.customPlacement;
-        filterByUpstreamCatalog.value = String(payload.config.filterByUpstreamCatalog);
-        roleIdMode.value = payload.config.roleIdMode;
-        const nextSwarmDefault = payload.config.swarmDefaultWorkerModel ?? '';
-        ensureSwarmOption(swarmDefaultWorkerModel, nextSwarmDefault);
-        swarmDefaultWorkerModel.value = nextSwarmDefault;
-        includeCustomInSwarmSuggestedModels.checked = payload.config.includeCustomInSwarmSuggestedModels === true;
-        overrideOrchSeeds.checked = payload.config.nativeSeeds?.orchestrators !== undefined;
-        overrideExecSeeds.checked = payload.config.nativeSeeds?.executors !== undefined;
-        seedsOrch.value = formatList(payload.config.nativeSeeds?.orchestrators);
-        seedsExec.value = formatList(payload.config.nativeSeeds?.executors);
-        pinnedOrch.value = formatList(payload.config.pinned?.orchestrators);
-        pinnedExec.value = formatList(payload.config.pinned?.executors);
-        excludeOrch.value = formatList(payload.config.exclude?.orchestrators);
-        excludeExec.value = formatList(payload.config.exclude?.executors);
-        preview.textContent = JSON.stringify(
-          { configSource: payload.configSource, effectiveRoles: payload.effectiveRoles },
-          null,
-          2,
-        );
-      };
-      syncFormFromPayload(current);
-
-      const buildConfig = (): OrchestratorRolesConfigEntry => {
-        const pinnedO = parseList(pinnedOrch.value);
-        const pinnedE = parseList(pinnedExec.value);
-        const excludeO = parseList(excludeOrch.value);
-        const excludeE = parseList(excludeExec.value);
-        const seedsO = parseList(seedsOrch.value);
-        const seedsE = parseList(seedsExec.value);
-        const includeOrchSeeds = overrideOrchSeeds.checked;
-        const includeExecSeeds = overrideExecSeeds.checked;
-        const cfg: OrchestratorRolesConfigEntry = {
-          schemaVersion: 1,
-          fallbackSynthesis: fallbackSynthesis.value === 'never' ? 'never' : 'auto',
-          mode: mode.value === 'replace' ? 'replace' : 'merge',
-          customPlacement: customPlacement.value === 'prepend' ? 'prepend' : 'append',
-          filterByUpstreamCatalog: filterByUpstreamCatalog.value !== 'false',
-          roleIdMode: roleIdMode.value === 'group' || roleIdMode.value === 'both' ? roleIdMode.value : 'exact',
-          ...(swarmDefaultWorkerModel.value.trim()
-            ? { swarmDefaultWorkerModel: swarmDefaultWorkerModel.value.trim() }
-            : {}),
-          ...(includeCustomInSwarmSuggestedModels.checked ? { includeCustomInSwarmSuggestedModels: true } : {}),
-        };
-        if (includeOrchSeeds || includeExecSeeds) {
-          cfg.nativeSeeds = {
-            ...(includeOrchSeeds ? { orchestrators: seedsO } : {}),
-            ...(includeExecSeeds ? { executors: seedsE } : {}),
-          };
-        }
-        if (pinnedO.length || pinnedE.length) {
-          cfg.pinned = {
-            ...(pinnedO.length ? { orchestrators: pinnedO } : {}),
-            ...(pinnedE.length ? { executors: pinnedE } : {}),
-          };
-        }
-        if (excludeO.length || excludeE.length) {
-          cfg.exclude = {
-            ...(excludeO.length ? { orchestrators: excludeO } : {}),
-            ...(excludeE.length ? { executors: excludeE } : {}),
-          };
-        }
-        return cfg;
-      };
-
-      let roleMutationSeq = 0;
-      const resetBtn = button(
-        'Reset defaults',
-        () => {
-          openConfirmModal(state, {
-            title: 'Reset orchestrator roles',
-            message: 'Reset all orchestrator role rules and overrides to defaults?',
-            detail: 'Custom pinned, excluded, and seed overrides will be cleared.',
-            confirmLabel: 'Reset defaults',
-            tone: 'danger',
-            stacked: true,
-            onConfirm: async (_confirmStatus, closeConfirm) => {
-              const seq = ++roleMutationSeq;
-              const reset = requireSuccess(
-                assertIpcValue<ActionResult & OrchestratorRolesPayload>(
-                  await storageAPI.resetOrchestratorRolesConfig(),
-                  'Could not reset orchestrator roles configuration.',
-                ),
-              );
-              if (seq !== roleMutationSeq || !body.isConnected) {
-                closeConfirm();
-                return;
-              }
-              syncFormFromPayload(reset);
-              closeConfirm();
-              setStatus(
-                status,
-                'Orchestrator roles configuration reset to defaults. Restart Antigravity or start a new session for role changes to take effect.',
-              );
-              state.onNotifyConfigChange('restart-required', 'Orchestrator roles configuration reset to defaults.');
-            },
-          });
-        },
-        status,
-        false,
-        'xs',
-      );
-      resetBtn.classList.add('agy-btn-ghost');
-      footer.append(
-        resetBtn,
-        button(
-          'Save',
-          async () => {
-            const seq = ++roleMutationSeq;
-            const saved = requireSuccess(
-              assertIpcValue<ActionResult & OrchestratorRolesPayload>(
-                await storageAPI.saveOrchestratorRolesConfig(buildConfig()),
-                'Could not save orchestrator roles configuration.',
-              ),
-            );
-            if (seq !== roleMutationSeq || !body.isConnected) return;
-            syncFormFromPayload(saved);
-            setStatus(
-              status,
-              'Orchestrator roles configuration saved. Restart Antigravity or start a new session for role changes to take effect.',
-            );
-            state.onNotifyConfigChange('restart-required', 'Orchestrator roles configuration saved.');
-          },
-          status,
-          true,
-        ),
-      );
-    } catch (error) {
-      setStatus(status, formatErrorMessage(error, 'Could not load Orchestrator roles configuration.'), true);
-    }
+    await openRolesSwarmModal({ state, modelsChanged });
   }
 
   return {

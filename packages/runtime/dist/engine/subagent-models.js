@@ -1,19 +1,26 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.lookupConfiguredSubagentModel = lookupConfiguredSubagentModel;
 exports.resolveConfiguredSubagentModel = resolveConfiguredSubagentModel;
 const model_catalog_1 = require("./model-catalog");
 const lastSegment = (value) => value.slice(value.lastIndexOf('/') + 1);
-/** Resolve saved names first; ambiguous aliases and disabled entries never select another model. */
-function resolveConfiguredSubagentModel(models, selector) {
+function classifyTierMatches(matches) {
+    if (matches.length > 1)
+        return { status: 'ambiguous' };
+    const match = matches[0];
+    return { status: match.enabled !== false ? 'active' : 'disabled', model: match };
+}
+/** Lookup a configured model across exact and alias tiers, distinguishing active, disabled, ambiguous, and missing. */
+function lookupConfiguredSubagentModel(models, selector) {
     if (typeof selector !== 'string' || !selector.trim())
-        return undefined;
+        return { status: 'missing' };
     const exactMatches = models.filter((model) => model.name === selector);
-    if (exactMatches.length) {
-        return exactMatches.length === 1 && exactMatches[0].enabled !== false ? exactMatches[0] : undefined;
+    if (exactMatches.length > 0) {
+        return classifyTierMatches(exactMatches);
     }
     const alias = selector.replace(/^models\//, '');
     if (!alias.trim())
-        return undefined;
+        return { status: 'missing' };
     const aliasTail = lastSegment(alias);
     // A looser tier is only consulted when every stricter tier found nothing, so a
     // fuzzy match can never make an alias that used to be unique ambiguous.
@@ -26,9 +33,14 @@ function resolveConfiguredSubagentModel(models, selector) {
     ];
     for (const tier of tiers) {
         const matches = models.filter(tier);
-        if (matches.length)
-            return matches.length === 1 && matches[0].enabled !== false ? matches[0] : undefined;
+        if (matches.length > 0)
+            return classifyTierMatches(matches);
     }
-    return undefined;
+    return { status: 'missing' };
+}
+/** Resolve saved names first; ambiguous aliases and disabled entries never select another model. */
+function resolveConfiguredSubagentModel(models, selector) {
+    const result = lookupConfiguredSubagentModel(models, selector);
+    return result.status === 'active' ? result.model : undefined;
 }
 //# sourceMappingURL=subagent-models.js.map

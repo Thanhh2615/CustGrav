@@ -1,11 +1,13 @@
 /** Entry point for the sandboxed custom-model renderer preload. */
 import { createPreloadState } from './types';
-import { setActionBusyGuard } from './theme-and-dom';
+import { initUiLocale } from './i18n';
+import { readUiPrefs, setActionBusyGuard } from './theme-and-dom';
 import { createGoogleFleetPanel } from './google-fleet-panel';
 import { createModelManagerPanel } from './model-manager-panel';
 import { createPickerObserver } from './picker-observer';
 
 window.addEventListener('DOMContentLoaded', () => {
+  initUiLocale(readUiPrefs().language ?? 'auto');
   const state = createPreloadState();
   setActionBusyGuard(() => state.fleetBusy);
   const googleFleet = createGoogleFleetPanel(state);

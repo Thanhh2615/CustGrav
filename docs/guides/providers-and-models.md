@@ -67,19 +67,20 @@ Provider `/v1/models` and OpenRouter metadata evolve frequently. Click **Sync** 
 
 ## Native Orchestrator & Executor Roles
 
-Custom models only enter the host's native **Orchestrator** or **Executor** selectors when explicitly opted in (`nativeRoles`):
+Custom models only enter the host's native **Orchestrator**, **Executor**, or **Swarm** suggestion surfaces when explicitly opted in (`nativeRoles`, `swarmSuggestedModels`, or `includeCustomInSwarmSuggestedModels`):
 
-- **1-Click UI Toggles:** Click **Orchestrator** or **Executor** directly on a model row in **Settings → Models & Usage** (or pick from the **Role pickers** dropdown in the protocol section of Add/Edit Model).
-- **Interactive Menu & CLI:** Run `custgrav` and select option `4` (*Assign custom model to Orchestrator / Executor roles*) without typing internal `models/<slug>` IDs, or run:
+- **1-Click UI Toggles & Badges:** Click **Orchestrator**, **Executor**, or the **Swarm** suggestion toggle directly on a model row in **Settings → Models & Usage** (rows opted into Swarm suggestions also show a **Swarm** badge pill, and Add/Edit Model exposes **Role pickers** for Orchestrator/Executor).
+- **Interactive Menu & CLI:** Run `custgrav` and select option `4` (*Assign custom model to Orchestrator / Executor roles*) without typing internal `models/<slug>` IDs, or configure both role synthesis and Swarm settings via CLI:
 
 ```bash
 custgrav models roles show
 custgrav models roles model models/my-model orchestrator,executor
 custgrav models roles set --mode merge --placement append --role-id-mode exact
+custgrav models roles set --swarm-models models/my-model --swarm-default-worker my-model
 custgrav models roles reset
 ```
 
-- **Catalog-Aware Synthesis & AICode Mendel Support:** CustGrav strips unavailable static seed entries based on live upstream catalog IDs and merges opted-in custom IDs across both Cloud Code (`listExperiments`) and AICode Mendel (`:fetchConfig`) responses, configurable via the **Orchestrator roles** toolbar button or `~/.gemini/antigravity/orchestrator_roles_config.json`.
+- **Roles & Swarm Modal & Scope (`orchestrator_roles_config.json`):** Configure catalog-aware role synthesis and Swarm defaults from the **Roles & Swarm** toolbar button (**Models**, **Swarm**, **Advanced**, **Preview** tabs) or `~/.gemini/antigravity/orchestrator_roles_config.json`. Swarm custom suggestions support three modes (`off`, `selected` via exact saved `model.name`s in `swarmSuggestedModels`, or `all`) and remain strictly **merge-only** when the upstream host already supplies `native-swarm-suggested-models` in Cloud Code (`listExperiments`) or AICode Mendel (`:fetchConfig`) responses — CustGrav never synthesizes that flag when absent, never enforces a host-wide worker allowlist, and never overwrites explicit `/swarm` `args.model` selections (`swarmDefaultWorkerModel` only fills omitted/empty `args.model`).
 
 ## Storing API Keys Safely
 

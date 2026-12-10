@@ -45,6 +45,7 @@ const chat_context_1 = require("../engine/chat-context");
 const request_options_1 = require("../engine/request-options");
 const catalog_injector_1 = require("../engine/catalog-injector");
 const model_catalog_1 = require("../engine/model-catalog");
+const subagent_models_1 = require("../engine/subagent-models");
 const model_store_1 = require("../vault/model-store");
 const stringValue = (value) => typeof value === 'string' && value.trim().length > 0 ? value : undefined;
 const stringList = (value) => Array.isArray(value)
@@ -90,20 +91,36 @@ function toOverviewModels(models) {
     }
     return normalized;
 }
-function buildOrchestratorRolesPayload(manager, dataDir, config, configSource, nativeModelCapacity) {
+function buildOrchestratorRolesPayload(manager, dataDir, config, configSource, nativeModelCapacity, options) {
     const models = manager.store.list();
     const identityOptions = nativeModelCapacity !== undefined ? { capacity: nativeModelCapacity } : undefined;
-    const resolveIdentities = (targetModels) => {
+    // Allocate once per payload and only on first use; duplicate saved names keep their first occurrence.
+    let identityMap;
+    const getIdentityMap = () => {
+        if (identityMap)
+            return identityMap;
+        const unique = [];
+        const seen = new Set();
+        for (const model of models) {
+            if (typeof model.name === 'string' && model.name && !seen.has(model.name)) {
+                seen.add(model.name);
+                unique.push(model);
+            }
+        }
         try {
-            const allocated = (0, model_identity_1.allocateModelIdentities)(dataDir, targetModels, undefined, identityOptions);
-            return new Map(allocated.map((entry) => [entry.name, entry]));
+            identityMap = new Map((0, model_identity_1.allocateModelIdentities)(dataDir, unique, undefined, identityOptions).map((e) => [e.name, e]));
         }
         catch {
-            const snapshot = (0, model_identity_1.readModelIdentitiesSnapshot)(dataDir, targetModels);
-            return new Map(snapshot.map((entry) => [entry.name, entry]));
+            try {
+                identityMap = new Map((0, model_identity_1.readModelIdentitiesSnapshot)(dataDir, unique).map((e) => [e.name, e]));
+            }
+            catch {
+                identityMap = new Map();
+            }
         }
+        return identityMap;
     };
-    const roleIds = (0, catalog_injector_1.collectOptedInOrchestratorRoleIds)(models, resolveIdentities, { roleIdMode: config.roleIdMode });
+    const roleIds = (0, catalog_injector_1.collectOptedInOrchestratorRoleIds)(models, getIdentityMap, { roleIdMode: config.roleIdMode });
     const policy = {
         synthesizeWhenMissing: config.fallbackSynthesis === 'auto',
         mode: config.mode,
@@ -114,11 +131,54 @@ function buildOrchestratorRolesPayload(manager, dataDir, config, configSource, n
         ...(config.pinned ? { pinned: config.pinned } : {}),
         ...(config.exclude ? { exclude: config.exclude } : {}),
     };
+    const effectiveSwarm = options?.includeSwarm === false
+        ? undefined
+        : (0, model_catalog_1.resolveEffectiveSwarmConfig)(models, config, (model) => getIdentityMap().get(model.name), subagent_models_1.lookupConfiguredSubagentModel);
     return {
         config,
         defaults: (0, model_store_1.getDefaultOrchestratorRolesConfig)(),
         effectiveRoles: (0, model_catalog_1.previewEffectiveOrchestratorRoles)(roleIds, policy),
+        ...(effectiveSwarm ? { effectiveSwarm } : {}),
         configSource,
+        revision: (0, model_store_1.computeOrchestratorRolesRevision)(configSource, config),
+    };
+}
+const isPlainRecord = (value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+        return false;
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+};
+const SET_NATIVE_ROLES_KEYS = ['action', 'expectedNativeRoles', 'name', 'nativeRoles'];
+/** Returns the guarded role request only for own `action: 'set-native-roles'` payloads; throws on malformed ones. */
+function parseSetNativeRolesRequest(payload) {
+    if (!payload || typeof payload !== 'object')
+        return undefined;
+    const actionDescriptor = Object.getOwnPropertyDescriptor(payload, 'action');
+    if (!actionDescriptor)
+        return undefined;
+    if (!('value' in actionDescriptor))
+        throw (0, model_store_1.statusError)(400, 'Invalid set-native-roles request');
+    if (actionDescriptor.value !== 'set-native-roles')
+        return undefined;
+    if (!isPlainRecord(payload))
+        throw (0, model_store_1.statusError)(400, 'Invalid set-native-roles request');
+    const keys = Object.getOwnPropertyNames(payload).sort();
+    if (Object.getOwnPropertySymbols(payload).length > 0 ||
+        keys.length !== SET_NATIVE_ROLES_KEYS.length ||
+        keys.some((key, index) => key !== SET_NATIVE_ROLES_KEYS[index])) {
+        throw (0, model_store_1.statusError)(400, 'Invalid set-native-roles request');
+    }
+    const values = Object.fromEntries(keys.map((key) => [key, Object.getOwnPropertyDescriptor(payload, key)?.value]));
+    if (typeof values.name !== 'string' ||
+        !Array.isArray(values.nativeRoles) ||
+        !Array.isArray(values.expectedNativeRoles)) {
+        throw (0, model_store_1.statusError)(400, 'Invalid set-native-roles request');
+    }
+    return {
+        name: values.name,
+        nativeRoles: values.nativeRoles,
+        expectedNativeRoles: values.expectedNativeRoles,
     };
 }
 function createModelActions(manager, options) {
@@ -190,9 +250,20 @@ function createModelActions(manager, options) {
             })
                 .sort((a, b) => rank(a.name) - rank(b.name));
         },
-        'storage:save-custom-model': (model) => typeof manager.saveModelAsync === 'function'
-            ? manager.saveModelAsync(model)
-            : manager.saveModel(model),
+        'storage:save-custom-model': (model) => {
+            const guarded = parseSetNativeRolesRequest(model);
+            if (guarded) {
+                if (typeof manager.store.setModelNativeRolesAsync !== 'function') {
+                    throw (0, model_store_1.statusError)(501, 'Guarded native role updates are not available');
+                }
+                return manager.store
+                    .setModelNativeRolesAsync(guarded.name, guarded.nativeRoles, guarded.expectedNativeRoles)
+                    .then(() => ({ success: true }));
+            }
+            return typeof manager.saveModelAsync === 'function'
+                ? manager.saveModelAsync(model)
+                : manager.saveModel(model);
+        },
         'storage:set-model-reasoning-effort': (target, effort) => {
             if (!target || typeof target !== 'object' || Array.isArray(target)) {
                 throw new Error('Invalid model target');
@@ -269,7 +340,7 @@ function createModelActions(manager, options) {
             const runtimeRoles = (0, diagnostics_1.getOrchestratorRolesDiagnostics)();
             const dataDir = path.dirname(manager.store.filename);
             const rolesConfigState = (0, model_store_1.loadOrchestratorRolesConfigState)(dataDir);
-            const rolesPayload = buildOrchestratorRolesPayload(manager, dataDir, rolesConfigState.config, rolesConfigState.source, options?.nativeModelCapacity);
+            const rolesPayload = buildOrchestratorRolesPayload(manager, dataDir, rolesConfigState.config, rolesConfigState.source, options?.nativeModelCapacity, { includeSwarm: false });
             return {
                 ...diag,
                 orchestratorRoles: {
@@ -306,17 +377,21 @@ function createModelActions(manager, options) {
             const { config, source } = (0, model_store_1.loadOrchestratorRolesConfigState)(dataDir);
             return buildOrchestratorRolesPayload(manager, dataDir, config, source, options?.nativeModelCapacity);
         },
-        'storage:save-orchestrator-roles-config': async (payload) => {
+        'storage:save-orchestrator-roles-config': async (payload, expectedRevision) => {
             const dataDir = path.dirname(manager.store.filename);
-            const config = await (0, model_store_1.saveOrchestratorRolesConfigAsync)(dataDir, payload);
+            const config = await (expectedRevision === undefined
+                ? (0, model_store_1.saveOrchestratorRolesConfigAsync)(dataDir, payload)
+                : (0, model_store_1.saveOrchestratorRolesConfigAsync)(dataDir, payload, { expectedRevision }));
             return {
                 success: true,
                 ...buildOrchestratorRolesPayload(manager, dataDir, config, 'file', options?.nativeModelCapacity),
             };
         },
-        'storage:reset-orchestrator-roles-config': async () => {
+        'storage:reset-orchestrator-roles-config': async (expectedRevision) => {
             const dataDir = path.dirname(manager.store.filename);
-            const config = await (0, model_store_1.resetOrchestratorRolesConfigAsync)(dataDir);
+            const config = await (expectedRevision === undefined
+                ? (0, model_store_1.resetOrchestratorRolesConfigAsync)(dataDir)
+                : (0, model_store_1.resetOrchestratorRolesConfigAsync)(dataDir, { expectedRevision }));
             return {
                 success: true,
                 ...buildOrchestratorRolesPayload(manager, dataDir, config, 'default', options?.nativeModelCapacity),

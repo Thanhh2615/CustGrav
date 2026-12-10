@@ -64,7 +64,7 @@ Khởi chạy Google Antigravity và mở **Settings → Models & Usage**, nơi 
 
 - Bấm nút **Restart** ở góc trên bên phải bất kỳ lúc nào để khởi chạy lại Google Antigravity cho danh mục, runtime và vai trò mới có hiệu lực ngay.
 - Thêm, sửa, bật/tắt hoặc nhân bản mô hình; rê chuột vào các nút để xem tooltip mô tả/chi phí thay vì phải mở modal thừa.
-- Thực thi trực tiếp bằng 1 chạm ngay trên từng dòng khi bật **Configuration tools**: **Test**, **Test generation**, **Test tools**, **Sync** (đồng bộ mức thinking, hỗ trợ ảnh và giới hạn token từ provider), nút gạt vai trò **Orchestrator** / **Executor**, **Effort variants**, cùng **Discover local** không mở modal khi trống và hộp thoại chính sách **Orchestrator roles**.
+- Thực thi trực tiếp bằng 1 chạm ngay trên từng dòng khi bật **Configuration tools**: **Test**, **Test generation**, **Test tools**, **Sync** (đồng bộ mức thinking, hỗ trợ ảnh và giới hạn token từ provider), nút gạt vai trò **Orchestrator** / **Executor**, nhãn **Swarm** và nút gạt **Swarm** (opt-in), **Effort variants**, cùng **Discover local** không mở modal khi trống và hộp thoại **Roles & Swarm** gồm 4 tab (**Models**, **Swarm**, **Advanced**, **Preview**; gợi ý Swarm tùy chỉnh chỉ trộn bổ sung khi upstream trả về `native-swarm-suggested-models`).
 - Quản lý API key đã mã hóa lưu cục bộ trong `~/.gemini/antigravity/`.
 - Quản lý pool tài khoản Google OAuth và thời gian cooldown theo hạn mức trong mục **Google account fleet** (tự hiện khi có ít nhất một mô hình `google-cloudcode`).
 

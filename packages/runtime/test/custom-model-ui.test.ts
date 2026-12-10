@@ -7,6 +7,7 @@ import {
   NO_THINK_PREFIX_PATTERN as KERNEL_NO_THINK_PREFIX_PATTERN,
 } from '@custgrav/kernel';
 import * as overlayTypes from '../src/overlay/types';
+import { formatUiMessage, isUiError, isUiMessage } from '../src/overlay/i18n';
 
 vi.mock('electron', () => ({ ipcRenderer: { invoke: vi.fn() } }));
 
@@ -4084,22 +4085,15 @@ describe('Google fleet and native picker search', () => {
       f.dom,
       menu.querySelector<HTMLElement>('[data-model="models/adaptive-claude"]')!,
     ))!;
-    expect([...panel.querySelectorAll<HTMLButtonElement>('.agy-reasoning-option')].map((b) => b.dataset.effort)).toEqual([
-      '',
-      'none',
-      'low',
-      'medium',
-      'high',
-      'max',
-    ]);
+    expect(
+      [...panel.querySelectorAll<HTMLButtonElement>('.agy-reasoning-option')].map((b) => b.dataset.effort),
+    ).toEqual(['', 'none', 'low', 'medium', 'high', 'max']);
 
     // effectiveReasoningEfforts drives dropdown choices
     panel = (await hoverPickerRow(f.dom, menu.querySelector<HTMLElement>('[data-model="models/gemini-3-pro"]')!))!;
-    expect([...panel.querySelectorAll<HTMLButtonElement>('.agy-reasoning-option')].map((b) => b.dataset.effort)).toEqual([
-      '',
-      'low',
-      'high',
-    ]);
+    expect(
+      [...panel.querySelectorAll<HTMLButtonElement>('.agy-reasoning-option')].map((b) => b.dataset.effort),
+    ).toEqual(['', 'low', 'high']);
 
     // Opening Edit on gemini-3-pro keeps wire-derived effectiveReasoningEfforts in BOTH selects until target changes
     const geminiRow = f.document.querySelector<HTMLElement>('[data-model-name="models/gemini-3-pro"]')!;
@@ -4167,7 +4161,7 @@ describe('Google fleet and native picker search', () => {
     expect(f.input('agy-default-reasoning-effort').value).toBe('low');
   });
 
-  it('opens Orchestrator roles modal without requireSuccess failure, edits/saves/resets config, and renders Mendel diagnostics row', async () => {
+  it('opens Roles & Swarm modal without requireSuccess failure, edits/saves/resets config, and renders Mendel diagnostics row', async () => {
     const f = await fixture();
     let storedConfig: Record<string, unknown> = {
       schemaVersion: 1,
@@ -4214,16 +4208,25 @@ describe('Google fleet and native picker search', () => {
       };
     };
 
-    await f.click('Orchestrator roles');
+    await f.click('Roles & Swarm');
     expect(f.invoke).toHaveBeenCalledWith('storage:get-orchestrator-roles-config');
     const modalCard = f.document.getElementById('agy-modal-card')!;
+    expect(f.document.getElementById('agy-modal-title')?.textContent).toBe('Roles & Swarm');
+    const legacyOrchBtn = modalCard.querySelector<HTMLButtonElement>(
+      '#agy-roles-models-list [data-model-name="models/primary"] button[data-role-action="orchestrator"]',
+    );
+    expect(legacyOrchBtn?.disabled).toBe(true);
+    expect(legacyOrchBtn?.getAttribute('aria-pressed')).toBe('false');
     expect(f.input('agy-orch-pinned-orch').value).toContain('MODEL_PIN_1');
     expect((f.document.getElementById('agy-orch-preview') as HTMLElement).textContent).toContain('MODEL_PIN_1');
     const swarmSelect = f.document.getElementById('agy-orch-swarm-default-model') as HTMLSelectElement;
-    const swarmSuggested = f.document.getElementById('agy-orch-swarm-suggested') as HTMLInputElement;
+    const swarmModeGroup = f.document.getElementById('agy-orch-swarm-mode') as HTMLElement;
+    expect(swarmModeGroup?.getAttribute('role')).toBe('radiogroup');
+    const swarmOffRadio = swarmModeGroup.querySelector<HTMLButtonElement>('[data-swarm-mode="off"]')!;
+    const swarmAllRadio = swarmModeGroup.querySelector<HTMLButtonElement>('[data-swarm-mode="all"]')!;
     expect(swarmSelect.value).toBe('');
     expect(swarmSelect.options[0]?.textContent).toBe('Inherit coordinator (off)');
-    expect(swarmSuggested.checked).toBe(false);
+    expect(swarmOffRadio.getAttribute('aria-checked')).toBe('true');
     expect(modalCard.textContent).toContain('native role pickers only');
 
     const pickedSwarmModel = swarmSelect.options[1]?.value || 'models/swarm-opt';
@@ -4238,7 +4241,7 @@ describe('Google fleet and native picker search', () => {
     f.input('agy-orch-role-id-mode', 'both');
     f.input('agy-orch-filter', 'false');
     f.input('agy-orch-swarm-default-model', pickedSwarmModel);
-    swarmSuggested.checked = true;
+    await f.click('All enabled', swarmModeGroup);
     f.input('agy-orch-pinned-orch', 'MODEL_CUSTOM_A');
     f.input('agy-orch-exclude-exec', 'MODEL_DROP_1');
     await f.click('Save', modalCard);
@@ -4264,7 +4267,8 @@ describe('Google fleet and native picker search', () => {
     expect(f.invoke).toHaveBeenCalledWith('storage:reset-orchestrator-roles-config');
     expect(f.input('agy-orch-mode').value).toBe('merge');
     expect(swarmSelect.value).toBe('');
-    expect(swarmSuggested.checked).toBe(false);
+    expect(swarmOffRadio.getAttribute('aria-checked')).toBe('true');
+    expect(swarmAllRadio.getAttribute('aria-checked')).toBe('false');
     await f.click('Close', modalCard);
 
     f.handlers['storage:get-diagnostics'] = () => ({
@@ -4320,9 +4324,11 @@ describe('Google fleet and native picker search', () => {
     expect(
       [...(f.input('agy-default-reasoning-effort') as unknown as HTMLSelectElement).options].map((o) => o.value),
     ).toEqual(['', 'low', 'high']);
-    expect(
-      [...(f.input('agy-reasoning-effort') as unknown as HTMLSelectElement).options].map((o) => o.value),
-    ).toEqual(['', 'low', 'high']);
+    expect([...(f.input('agy-reasoning-effort') as unknown as HTMLSelectElement).options].map((o) => o.value)).toEqual([
+      '',
+      'low',
+      'high',
+    ]);
 
     await f.click('Sync from provider', f.document.getElementById('agy-modal-card')!);
     expect(f.input('agy-default-reasoning-effort').value).toBe('ultra');
@@ -4370,7 +4376,9 @@ describe('Google fleet and native picker search', () => {
     f2.input('agy-api-url', 'https://other.example/v2/messages');
     await f2.click('Sync from provider', f2.document.getElementById('agy-modal-card')!);
     expect(refreshSpy).not.toHaveBeenCalled();
-    expect(f2.document.querySelector('#agy-modal-card > .agy-status')?.textContent).toMatch(/fresh credentials|API key/i);
+    expect(f2.document.querySelector('#agy-modal-card > .agy-status')?.textContent).toMatch(
+      /fresh credentials|API key/i,
+    );
     await f2.click('Close');
 
     // 3. Per-role nativeSeeds toggles in Orchestrator roles modal (single-role override must NOT emit executors: [])
@@ -4405,7 +4413,7 @@ describe('Google fleet and native picker search', () => {
       };
     };
 
-    await f2.click('Orchestrator roles');
+    await f2.click('Roles & Swarm');
     const modalCard = f2.document.getElementById('agy-modal-card')!;
     const orchOverride = f2.input('agy-orch-override-seeds-orch');
     const execOverride = f2.input('agy-orch-override-seeds-exec');
@@ -4431,10 +4439,18 @@ describe('Google fleet and native picker search', () => {
   });
 
   it('routes OpenCode auth mode switches to matching draft discovery/validation and ignores stale async Sync responses', async () => {
-    const withOpencodePreset = (ctx: { setHandler: (channel: string, fn: (...args: unknown[]) => unknown) => void }) => {
+    const withOpencodePreset = (ctx: {
+      setHandler: (channel: string, fn: (...args: unknown[]) => unknown) => void;
+    }) => {
       ctx.setHandler('storage:get-provider-presets', () => [
         ...presets,
-        { id: 'opencode', label: 'OpenCode Zen', defaultUrl: 'https://opencode.ai/zen/v1', apiFormat: 'openai', keyRequired: false },
+        {
+          id: 'opencode',
+          label: 'OpenCode Zen',
+          defaultUrl: 'https://opencode.ai/zen/v1',
+          apiFormat: 'openai',
+          keyRequired: false,
+        },
       ]);
     };
 
@@ -4531,7 +4547,9 @@ describe('Google fleet and native picker search', () => {
     expect((f3.input('agy-supported-effort-high') as HTMLInputElement).checked).toBe(false);
     expect(f3.input('agy-default-reasoning-effort').value).toBe('');
     expect(f3.input('agy-max-output').value).toBe('');
-    expect(f3.document.querySelector('#agy-modal-card > .agy-status')?.textContent).not.toMatch(/Synced metadata for model-a/);
+    expect(f3.document.querySelector('#agy-modal-card > .agy-status')?.textContent).not.toMatch(
+      /Synced metadata for model-a/,
+    );
   });
 
   it('provides header quick Restart, inline Discover-local empty status, 1-click role toggles, and inline Sync', async () => {
@@ -4561,7 +4579,9 @@ describe('Google fleet and native picker search', () => {
     await settle();
     await f.click('Restart now');
     expect(f.invoke).toHaveBeenCalledWith('storage:restart-runtime');
-    expect(f.document.getElementById('agy-main-status')?.textContent).toContain('Proxy runtime and model catalog reloaded.');
+    expect(f.document.getElementById('agy-main-status')?.textContent).toContain(
+      'Proxy runtime and model catalog reloaded.',
+    );
 
     configSwitch.click();
     await settle();
@@ -4727,8 +4747,8 @@ describe('Google fleet and native picker search', () => {
     });
 
     // Open effort panel on primary menu first to verify single-panel exclusivity
-    const primaryAstraRow = Array.from(primaryMenu.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((el) =>
-      el.textContent?.includes('Codex 6.2 Astra') && el.id !== 'orch-sub-trigger',
+    const primaryAstraRow = Array.from(primaryMenu.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+      (el) => el.textContent?.includes('Codex 6.2 Astra') && el.id !== 'orch-sub-trigger',
     )!;
     await hoverPickerRow(f.dom, primaryAstraRow);
     expect(f.document.querySelectorAll('.agy-reasoning-panel')).toHaveLength(1);
@@ -4977,7 +4997,9 @@ describe('Google fleet and native picker search', () => {
     subMenu.setAttribute('aria-labelledby', 'race-orch-trigger');
     subMenu.innerHTML = '<div id="race-sub-astra" role="menuitem"><span>Codex 6.2 Astra</span></div>';
     f.document.body.append(primaryMenu, subMenu);
-    await vi.waitFor(() => expect(f.document.getElementById('race-sub-astra')?.querySelector('.agy-reasoning-control')).toBeTruthy());
+    await vi.waitFor(() =>
+      expect(f.document.getElementById('race-sub-astra')?.querySelector('.agy-reasoning-control')).toBeTruthy(),
+    );
 
     let resolveSave!: (value: unknown) => void;
     f.handlers['storage:set-model-reasoning-effort'] = (target, effort) =>
@@ -5050,11 +5072,13 @@ describe('Google fleet and native picker search', () => {
     const effortMenu = f.document.createElement('div');
     effortMenu.setAttribute('role', 'menu');
     effortMenu.setAttribute('data-radix-menu-sub-content', '');
-    effortMenu.innerHTML = '<div>Thinking effort</div><div role="menuitemradio">Low</div><div role="menuitemradio">High</div>';
+    effortMenu.innerHTML =
+      '<div>Thinking effort</div><div role="menuitemradio">Low</div><div role="menuitemradio">High</div>';
 
     const contextMenu = f.document.createElement('div');
     contextMenu.setAttribute('role', 'menu');
-    contextMenu.innerHTML = '<div role="menuitem">Copy</div><div role="menuitem">Paste</div><div role="menuitem">Delete</div>';
+    contextMenu.innerHTML =
+      '<div role="menuitem">Copy</div><div role="menuitem">Paste</div><div role="menuitem">Delete</div>';
 
     f.document.body.append(usageTrigger, usageMenu, effortMenu, contextMenu);
     await new Promise((done) => setTimeout(done, 220));
@@ -5191,9 +5215,9 @@ describe('Google fleet and native picker search', () => {
     });
     (f.document.getElementById('agy-check-update') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(f.document.getElementById('agy-update-toast')).toBeTruthy());
-    const applyBtn = [...f.document.getElementById('agy-update-status')!.querySelectorAll<HTMLButtonElement>('button')].find(
-      (b) => b.textContent === 'Update now',
-    )!;
+    const applyBtn = [
+      ...f.document.getElementById('agy-update-status')!.querySelectorAll<HTMLButtonElement>('button'),
+    ].find((b) => b.textContent === 'Update now')!;
     applyBtn.click();
     await vi.waitFor(() => {
       expect(f.invoke).toHaveBeenCalledWith('storage:apply-upstream-update');
@@ -5213,12 +5237,22 @@ describe('Google fleet and native picker search', () => {
       const actions = () => [...f.document.querySelectorAll<HTMLButtonElement>('[data-agy-update-action="apply"]')];
       const key = 'agy_custom_models_ui_prefs_v1';
       const prefs = () => JSON.parse(f.dom.window.localStorage.getItem(key) || '{}');
-      f.handlers['storage:check-upstream-update'] = () => ({ success: true, upToDate: false, canAutoUpdate: true,
-        currentCommit: '1111111', latestCommit: 'abcdef0', repo: 'Thanhh2615/CustGrav', branch: 'main' });
-      let finish: () => void = () => { throw new Error('Apply was not started'); };
-      f.handlers['storage:apply-upstream-update'] = () => new Promise(resolve => {
-        finish = () => resolve({ success: true, mode, toCommit: 'abcdef0', message: `Finished: ${mode}` });
+      f.handlers['storage:check-upstream-update'] = () => ({
+        success: true,
+        upToDate: false,
+        canAutoUpdate: true,
+        currentCommit: '1111111',
+        latestCommit: 'abcdef0',
+        repo: 'Thanhh2615/CustGrav',
+        branch: 'main',
       });
+      let finish: () => void = () => {
+        throw new Error('Apply was not started');
+      };
+      f.handlers['storage:apply-upstream-update'] = () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ success: true, mode, toCommit: 'abcdef0', message: `Finished: ${mode}` });
+        });
       f.input('agy-check-update').click();
       await vi.waitFor(() => expect(actions()).toHaveLength(2));
       expect(prefs().lastUpdateResult.upToDate).toBe(false);
@@ -5237,7 +5271,7 @@ describe('Google fleet and native picker search', () => {
       if (keepOpen) {
         settings.innerHTML = '<h2>Models &amp; Usage</h2>';
         await vi.waitFor(() => expect(actions()).toHaveLength(2));
-        expect(actions().every(action => action.disabled && action.textContent === 'Updating…')).toBe(true);
+        expect(actions().every((action) => action.disabled && action.textContent === 'Updating…')).toBe(true);
       }
       finish();
       const surface = keepOpen ? 'agy-update-status' : 'agy-update-toast';
@@ -5255,8 +5289,13 @@ describe('Google fleet and native picker search', () => {
   });
 
   it('keeps Google account actions in a duplicate draft off the source record', async () => {
-    const entry = { ...model, provider: 'google-cloudcode', apiFormat: 'google', apiKey: '',
-      googleAccounts: [{ id: 'source-account', label: 'Original', refreshToken: '********', enabled: true }] };
+    const entry = {
+      ...model,
+      provider: 'google-cloudcode',
+      apiFormat: 'google',
+      apiKey: '',
+      googleAccounts: [{ id: 'source-account', label: 'Original', refreshToken: '********', enabled: true }],
+    };
     const f = await fixture(undefined, [entry]);
     await f.click('Duplicate');
     await f.click('Disable account', f.document.getElementById('agy-modal-card')!);
@@ -5272,7 +5311,9 @@ describe('Google fleet and native picker search', () => {
     const list = f.handlers['storage:get-custom-models'];
     f.handlers['storage:get-custom-models'] = () => ({ success: false, error: 'Catalog unavailable' });
     f.input('agy-toggle-disabled').click();
-    await vi.waitFor(() => expect(content.querySelector(':scope > [role="status"]')?.textContent).toContain('Catalog unavailable'));
+    await vi.waitFor(() =>
+      expect(content.querySelector(':scope > [role="status"]')?.textContent).toContain('Catalog unavailable'),
+    );
     expect(content.className).toBe(classes);
     f.handlers['storage:get-custom-models'] = list;
     f.input('agy-toggle-disabled').click();
@@ -5304,8 +5345,12 @@ describe('Google fleet and native picker search', () => {
     await f.click('Add model');
     f.input('agy-provider', 'google-cloudcode').dispatchEvent(new f.dom.window.Event('change'));
     for (const [field, value, message] of [
-      ['expiresAt', false, /expiry/i], ['expiresAt', -1, /expiry/i], ['expiresAt', 1.5, /expiry/i],
-      ['id', '   ', /non-empty/i], ['cloudCodeEndpoint', 'not a url', /URL/i], ['email', 10, /must be a string/i],
+      ['expiresAt', false, /expiry/i],
+      ['expiresAt', -1, /expiry/i],
+      ['expiresAt', 1.5, /expiry/i],
+      ['id', '   ', /non-empty/i],
+      ['cloudCodeEndpoint', 'not a url', /URL/i],
+      ['email', 10, /must be a string/i],
     ] as const) {
       const json = JSON.stringify({ id: 'draft', refreshToken: 'test-only', [field]: value });
       f.input('agy-google-account-json', json);
@@ -5355,7 +5400,7 @@ describe('Google fleet and native picker search', () => {
 
     await f.click('Close');
 
-    // Orchestrator roles modal also uses 3 tabs with mounted inputs & capped preview
+    // Roles & Swarm modal uses 4 tabs with mounted inputs, Swarm radiogroup & capped preview
     const defaultOrchConfig = {
       schemaVersion: 1,
       fallbackSynthesis: 'auto',
@@ -5370,12 +5415,13 @@ describe('Google fleet and native picker search', () => {
       effectiveRoles: { orchestrators: [], executors: [] },
       configSource: 'default',
     });
-    await f.click('Orchestrator roles');
+    await f.click('Roles & Swarm');
     await vi.waitFor(() => {
       const orchModal = f.document.getElementById('agy-modal-card')!;
       const orchTabs = [...orchModal.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-      expect(orchTabs.map((t) => t.textContent)).toEqual(['Routing', 'Overrides', 'Preview']);
+      expect(orchTabs.map((t) => t.textContent)).toEqual(['Models', 'Swarm', 'Advanced', 'Preview']);
     });
+    expect(f.document.getElementById('agy-orch-swarm-mode')?.getAttribute('role')).toBe('radiogroup');
     expect(f.document.getElementById('agy-orch-seeds-orch')).toBeTruthy();
     expect(f.document.getElementById('agy-orch-preview')?.classList.contains('agy-code-preview')).toBe(true);
   });
@@ -5515,7 +5561,9 @@ describe('Google fleet and native picker search', () => {
       '<div id="base-replace-astra" role="menuitem" data-testid="orchestrator-picker-row" class="flex items-center"><span data-icon=""></span><span>Codex 6.2 Astra</span></div>';
     rootMenu.append(replaceSub);
     await vi.waitFor(() => {
-      expect(f.document.getElementById('base-replace-astra')?.querySelector('.agy-reasoning-value')?.textContent).toBe('Low');
+      expect(f.document.getElementById('base-replace-astra')?.querySelector('.agy-reasoning-value')?.textContent).toBe(
+        'Low',
+      );
     });
     replaceSub.remove();
 
@@ -5526,9 +5574,15 @@ describe('Google fleet and native picker search', () => {
     highOpt.click();
     await vi.waitFor(() => {
       expect(subAstra.querySelector('.agy-reasoning-value')?.textContent).toBe('High');
-      expect(f.document.getElementById('base-primary-astra')?.querySelector('.agy-reasoning-value')?.textContent).toBe('High');
-      expect(f.document.getElementById('base-ui-orch-trigger')?.querySelector('.agy-trigger-effort')?.textContent).toBe(' High');
-      expect(f.document.getElementById('composer-model-trigger')?.querySelector('.agy-trigger-effort')?.textContent).toBe(' High');
+      expect(f.document.getElementById('base-primary-astra')?.querySelector('.agy-reasoning-value')?.textContent).toBe(
+        'High',
+      );
+      expect(f.document.getElementById('base-ui-orch-trigger')?.querySelector('.agy-trigger-effort')?.textContent).toBe(
+        ' High',
+      );
+      expect(
+        f.document.getElementById('composer-model-trigger')?.querySelector('.agy-trigger-effort')?.textContent,
+      ).toBe(' High');
     });
 
     // Base UI data-closed="" attribute cleans up controls, icons, and data-agy-icon-slot
@@ -5537,7 +5591,9 @@ describe('Google fleet and native picker search', () => {
     await vi.waitFor(() => {
       expect(subAstra.querySelector('.agy-reasoning-control')).toBeNull();
       expect(subAstra.querySelector('.agy-custom-model-icon')).toBeNull();
-      expect(subAstra.querySelector<HTMLElement>(':scope > [data-icon]')?.hasAttribute('data-agy-icon-slot')).toBe(false);
+      expect(subAstra.querySelector<HTMLElement>(':scope > [data-icon]')?.hasAttribute('data-agy-icon-slot')).toBe(
+        false,
+      );
     });
     rootMenu.removeAttribute('data-open');
     rootMenu.setAttribute('data-closed', '');
@@ -5574,13 +5630,21 @@ describe('Google fleet and native picker search', () => {
     const row = f.document.getElementById('anim-astra')!;
     const trigger = row.querySelector<HTMLButtonElement>('.agy-reasoning-trigger')!;
     const styleText = f.document.getElementById('agy-manager-style')?.textContent || '';
-    expect(styleText).toContain('transition:opacity 150ms cubic-bezier(0.22,1,0.36,1),transform 150ms cubic-bezier(0.22,1,0.36,1)');
-    expect(styleText).toContain('.agy-reasoning-panel[data-side="right"][data-starting-style]{transform:translateX(-8px) scaleX(0.95)}');
-    expect(styleText).toContain('.agy-reasoning-panel[data-side="left"][data-starting-style]{transform:translateX(8px) scaleX(0.95)}');
+    expect(styleText).toContain(
+      'transition:opacity 150ms cubic-bezier(0.22,1,0.36,1),transform 150ms cubic-bezier(0.22,1,0.36,1)',
+    );
+    expect(styleText).toContain(
+      '.agy-reasoning-panel[data-side="right"][data-starting-style]{transform:translateX(-8px) scaleX(0.95)}',
+    );
+    expect(styleText).toContain(
+      '.agy-reasoning-panel[data-side="left"][data-starting-style]{transform:translateX(8px) scaleX(0.95)}',
+    );
     expect(styleText).toContain('.agy-reasoning-panel[data-instant]{transition:none!important}');
     const reducedRule = styleText.match(/@media\(prefers-reduced-motion:reduce\)\{[^}]*\}/)?.[0] || '';
     expect(reducedRule).toContain('.agy-reasoning-panel');
-    expect(styleText).toContain('[data-testid="orchestrator-picker-row"] .agy-reasoning-value{font-size:inherit;line-height:inherit}');
+    expect(styleText).toContain(
+      '[data-testid="orchestrator-picker-row"] .agy-reasoning-value{font-size:inherit;line-height:inherit}',
+    );
     expect(styleText).toContain('.opacity-70>.agy-trigger-effort{opacity:1}');
 
     // Queue rAF manually to inspect double-rAF data-starting-style lifecycle & cancellation deterministically
@@ -5634,20 +5698,53 @@ describe('Google fleet and native picker search', () => {
 
       Object.defineProperty(f.dom.window, 'innerWidth', { value: 600, configurable: true });
       vi.spyOn(menu, 'getBoundingClientRect').mockReturnValue({
-        x: 340, y: 20, left: 340, top: 20, right: 560, bottom: 260, width: 220, height: 240, toJSON: () => ({}),
+        x: 340,
+        y: 20,
+        left: 340,
+        top: 20,
+        right: 560,
+        bottom: 260,
+        width: 220,
+        height: 240,
+        toJSON: () => ({}),
       } as DOMRect);
       vi.spyOn(row, 'getBoundingClientRect').mockReturnValue({
-        x: 344, y: 80, left: 344, top: 80, right: 556, bottom: 106, width: 212, height: 26, toJSON: () => ({}),
+        x: 344,
+        y: 80,
+        left: 344,
+        top: 80,
+        right: 556,
+        bottom: 106,
+        width: 212,
+        height: 26,
+        toJSON: () => ({}),
       } as DOMRect);
       const origCreate = f.document.createElement.bind(f.document);
-      const createSpy = vi.spyOn(f.document, 'createElement').mockImplementation(((tag: string, options?: ElementCreationOptions) => {
+      const createSpy = vi.spyOn(f.document, 'createElement').mockImplementation(((
+        tag: string,
+        options?: ElementCreationOptions,
+      ) => {
         const el = origCreate(tag, options);
         if (tag === 'div') {
-          Object.defineProperty(el, 'offsetWidth', { get: () => (el.classList.contains('agy-reasoning-panel') ? 200 : 0), configurable: true });
-          vi.spyOn(el, 'getBoundingClientRect').mockImplementation(() => ({
-            // Simulate scaleX(0.95) shrunk rect width (190 vs unscaled offsetWidth 200)
-            x: 0, y: 0, left: 0, top: 0, right: 190, bottom: 160, width: 190, height: 160, toJSON: () => ({}),
-          }) as DOMRect);
+          Object.defineProperty(el, 'offsetWidth', {
+            get: () => (el.classList.contains('agy-reasoning-panel') ? 200 : 0),
+            configurable: true,
+          });
+          vi.spyOn(el, 'getBoundingClientRect').mockImplementation(
+            () =>
+              ({
+                // Simulate scaleX(0.95) shrunk rect width (190 vs unscaled offsetWidth 200)
+                x: 0,
+                y: 0,
+                left: 0,
+                top: 0,
+                right: 190,
+                bottom: 160,
+                width: 190,
+                height: 160,
+                toJSON: () => ({}),
+              }) as DOMRect,
+          );
         }
         return el;
       }) as typeof f.document.createElement);
@@ -5934,9 +6031,7 @@ describe('Google fleet and native picker search', () => {
     expect(f.input('agy-max-output').value).toBe('16384');
     expect(f.input('agy-vision').value).toBe('true');
     expect(f.input('agy-supports-thinking').value).toBe('true');
-    expect(
-      f.document.querySelector('[data-model-id="openai/gpt-5.2"]')?.getAttribute('data-picked'),
-    ).toBe('true');
+    expect(f.document.querySelector('[data-model-id="openai/gpt-5.2"]')?.getAttribute('data-picked')).toBe('true');
 
     // Switching picked model updates previously auto-filled fields
     const pickB = f.document.querySelector<HTMLButtonElement>(
@@ -5968,54 +6063,61 @@ describe('Google fleet and native picker search', () => {
     expect(f.input('agy-max-output').value).toBe('16384');
   });
 
-  it.each(['provider', 'apiUrl'])('keeps collapsed catalog selection and drops stale fetches on %s change', async (field) => {
-    const f = await fixture();
-    let resolveSlowFetch: ((value: unknown) => void) | undefined;
-    let callIndex = 0;
-    f.handlers['storage:discover-models'] = () => {
-      callIndex++;
-      if (callIndex === 1) {
-        return {
-          success: true,
-          models: Array.from({ length: 30 }, (_, i) => ({ id: `fast/model-${i}` })),
-        };
-      }
-      return new Promise((resolve) => {
-        resolveSlowFetch = resolve;
-      });
-    };
+  it.each(['provider', 'apiUrl'])(
+    'keeps collapsed catalog selection and drops stale fetches on %s change',
+    async (field) => {
+      const f = await fixture();
+      let resolveSlowFetch: ((value: unknown) => void) | undefined;
+      let callIndex = 0;
+      f.handlers['storage:discover-models'] = () => {
+        callIndex++;
+        if (callIndex === 1) {
+          return {
+            success: true,
+            models: Array.from({ length: 30 }, (_, i) => ({ id: `fast/model-${i}` })),
+          };
+        }
+        return new Promise((resolve) => {
+          resolveSlowFetch = resolve;
+        });
+      };
 
-    await f.click('Add model');
-    f.input('agy-api-key', 'test-key');
-    await f.click('Fetch provider models');
+      await f.click('Add model');
+      f.input('agy-api-key', 'test-key');
+      await f.click('Fetch provider models');
 
-    const panel = f.document.getElementById('agy-discovery-panel')!;
-    const firstCheck = panel.querySelector<HTMLInputElement>('.agy-choice input[type="checkbox"]')!;
-    firstCheck.checked = true;
-    firstCheck.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
-    expect(panel.querySelector('.agy-discovery')!.textContent).toContain('1 selected');
+      const panel = f.document.getElementById('agy-discovery-panel')!;
+      const firstCheck = panel.querySelector<HTMLInputElement>('.agy-choice input[type="checkbox"]')!;
+      firstCheck.checked = true;
+      firstCheck.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+      expect(panel.querySelector('.agy-discovery')!.textContent).toContain('1 selected');
 
-    await f.click('Hide', panel);
-    expect(panel.hidden).toBe(true);
-    await f.click('Show models (30)');
-    expect(panel.hidden).toBe(false);
-    expect(panel.querySelector('.agy-discovery')!.textContent).toContain('1 selected');
+      await f.click('Hide', panel);
+      expect(panel.hidden).toBe(true);
+      await f.click('Show models (30)');
+      expect(panel.hidden).toBe(false);
+      expect(panel.querySelector('.agy-discovery')!.textContent).toContain('1 selected');
 
-    // Trigger slow fetch, switch provider before it resolves -> stale result ignored
-    const fetchBtn = [...f.document.querySelectorAll<HTMLButtonElement>('button')].find(
-      (btn) => btn.textContent === 'Fetch provider models',
-    )!;
-    fetchBtn.click();
-    await Promise.resolve();
-    if (field === 'provider') f.input('agy-provider', 'ollama').dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
-    else f.input('agy-api-url', 'https://alternate.example.test/v1').dispatchEvent(new f.dom.window.Event('input', { bubbles: true }));
-    expect(panel.querySelectorAll('.agy-choice')).toHaveLength(0);
-    resolveSlowFetch?.({ success: true, models: [{ id: 'stale/model-x' }] });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+      // Trigger slow fetch, switch provider before it resolves -> stale result ignored
+      const fetchBtn = [...f.document.querySelectorAll<HTMLButtonElement>('button')].find(
+        (btn) => btn.textContent === 'Fetch provider models',
+      )!;
+      fetchBtn.click();
+      await Promise.resolve();
+      if (field === 'provider')
+        f.input('agy-provider', 'ollama').dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+      else
+        f.input('agy-api-url', 'https://alternate.example.test/v1').dispatchEvent(
+          new f.dom.window.Event('input', { bubbles: true }),
+        );
+      expect(panel.querySelectorAll('.agy-choice')).toHaveLength(0);
+      resolveSlowFetch?.({ success: true, models: [{ id: 'stale/model-x' }] });
+      await new Promise((resolve) => setTimeout(resolve, 20));
 
-    expect(panel.hidden).toBe(true);
-    expect(panel.querySelectorAll('.agy-choice')).toHaveLength(0);
-  });
+      expect(panel.hidden).toBe(true);
+      expect(panel.querySelectorAll('.agy-choice')).toHaveLength(0);
+    },
+  );
 
   it('preserves modal status classes, allows Close while fleetBusy, supports npm global command, and rejects bad number inputs', async () => {
     const domModule = await import('../src/overlay/theme-and-dom');
@@ -6270,9 +6372,14 @@ describe('gateway auto-sync UI and event hooks', () => {
 
   it('aborts post-pagehide DOM/cache updates when an in-flight sync resolves after pagehide', async () => {
     let now = 1_700_000_300_000;
-    const f = await fixture('<section id="settings"><h2>Models &amp; Usage</h2></section>', [], undefined, ({ dom }) => {
-      vi.spyOn((dom.window as unknown as { Date: DateConstructor }).Date, 'now').mockImplementation(() => now);
-    });
+    const f = await fixture(
+      '<section id="settings"><h2>Models &amp; Usage</h2></section>',
+      [],
+      undefined,
+      ({ dom }) => {
+        vi.spyOn((dom.window as unknown as { Date: DateConstructor }).Date, 'now').mockImplementation(() => now);
+      },
+    );
     now += 20_000;
     let resolveSync!: (value: unknown) => void;
     f.handlers['storage:sync-gateway-models'] = () =>
@@ -6342,9 +6449,7 @@ describe('gateway auto-sync UI and event hooks', () => {
     }
     delete nativeDialog.dataset.size;
 
-    const strippedCss = css
-      .replace(/@keyframes\s+[^{]+\{(?:[^{}]|\{[^}]*\})*\}/g, '')
-      .replace(/@media[^{]+\{/g, '');
+    const strippedCss = css.replace(/@keyframes\s+[^{]+\{(?:[^{}]|\{[^}]*\})*\}/g, '').replace(/@media[^{]+\{/g, '');
     for (const block of strippedCss.split('}')) {
       const braceIdx = block.indexOf('{');
       if (braceIdx < 0) continue;
@@ -6383,7 +6488,9 @@ describe('gateway auto-sync UI and event hooks', () => {
       [model],
       'http://127.0.0.1:54321/c/chat',
     );
-    const activeNotice = activeDialog.document.querySelector<HTMLElement>('#agy-custom-models-section #agy-byok-notice');
+    const activeNotice = activeDialog.document.querySelector<HTMLElement>(
+      '#agy-custom-models-section #agy-byok-notice',
+    );
     expect(activeNotice).toBeTruthy();
     expect(activeNotice?.hidden).toBe(false);
     expect(activeNotice?.textContent).toMatch(/generativelanguage\.googleapis\.com/i);
@@ -6412,5 +6519,3116 @@ describe('gateway auto-sync UI and event hooks', () => {
     );
     expect(inactiveNotice).toBeTruthy();
     expect(inactiveNotice?.hidden).toBe(true);
+  });
+});
+
+describe('overlay roles/swarm parity', () => {
+  it('toggles off, selected and all without silently truncating enabled models', async () => {
+    const { getSwarmSuggestedMode, isModelInSwarm, computeNextSwarmConfigForToggle } =
+      await import('../src/overlay/roles-swarm-modal');
+    const base = {
+      schemaVersion: 1,
+      fallbackSynthesis: 'auto',
+      mode: 'merge',
+      customPlacement: 'append',
+      filterByUpstreamCatalog: true,
+      roleIdMode: 'exact',
+    } as const;
+    const models = Array.from({ length: 65 }, (_, i) => ({ ...model, name: `models/${i}` }));
+    expect(getSwarmSuggestedMode(base)).toBe('off');
+    const selected = computeNextSwarmConfigForToggle(base, models, 'models/0');
+    expect(selected.swarmSuggestedModels).toEqual(['models/0']);
+    expect(isModelInSwarm(models[0], selected)).toBe(true);
+    expect(isModelInSwarm({ ...models[0], enabled: false }, selected)).toBe(false);
+    expect(getSwarmSuggestedMode(computeNextSwarmConfigForToggle(selected, models, 'models/0'))).toBe('off');
+    const all = { ...base, includeCustomInSwarmSuggestedModels: true };
+    expect(() => computeNextSwarmConfigForToggle(all, models, 'models/0')).toThrow(/64/);
+    expect(computeNextSwarmConfigForToggle(all, models.slice(0, 64), 'models/0').swarmSuggestedModels).toHaveLength(63);
+  });
+});
+
+describe('overlay preview parity', () => {
+  it('rejects ambiguous remaining names when leaving all mode', async () => {
+    const { computeNextSwarmConfigForToggle } = await import('../src/overlay/roles-swarm-modal');
+    const all = {
+      schemaVersion: 1,
+      fallbackSynthesis: 'auto',
+      mode: 'merge',
+      customPlacement: 'append',
+      filterByUpstreamCatalog: true,
+      roleIdMode: 'exact',
+      includeCustomInSwarmSuggestedModels: true,
+    } as const;
+    for (const duplicate of [model, { ...model, enabled: false }]) {
+      expect(() =>
+        computeNextSwarmConfigForToggle(all, [model, duplicate, { ...model, name: 'models/beta' }], 'models/beta'),
+      ).toThrow(/duplicate|ambiguous/i);
+    }
+  });
+
+  it('uses verified identities and preserves unknowns in local preview', async () => {
+    const { computeOverlayEffectiveRoles, computeOverlayEffectiveSwarm } =
+      await import('../src/overlay/roles-swarm-modal');
+    const base = {
+      schemaVersion: 1,
+      fallbackSynthesis: 'auto',
+      mode: 'replace',
+      customPlacement: 'append',
+      filterByUpstreamCatalog: true,
+      roleIdMode: 'both',
+      includeCustomInSwarmSuggestedModels: true,
+    } as const;
+    const models = [
+      {
+        ...model,
+        name: 'models/a',
+        nativeModelId: 'MODEL_A',
+        nativeCatalogId: 'custom-foo-low',
+        nativeRoles: ['executor'] as 'executor'[],
+      },
+      {
+        ...model,
+        name: 'models/b',
+        nativeModelId: 'MODEL_B',
+        nativeCatalogId: 'custom-foo-high',
+        nativeRoles: ['orchestrator'] as 'orchestrator'[],
+      },
+      { ...model, name: 'models/unknown', nativeRoles: ['executor'] as 'executor'[] },
+    ];
+    expect(computeOverlayEffectiveRoles(models, base)).toEqual({
+      orchestrators: ['custom-foo-high', 'custom-foo'],
+      executors: ['custom-foo-low', 'custom-foo'],
+    });
+    expect(computeOverlayEffectiveSwarm(models, base)).toMatchObject({
+      mode: 'all',
+      suggestedModels: ['models/a', 'models/b'],
+      suggestedCatalogIds: ['custom-foo-low', 'custom-foo-high'],
+      unavailableModels: ['models/unknown'],
+    });
+    expect(
+      computeOverlayEffectiveSwarm(models, { ...base, swarmDefaultWorkerModel: 'models/unknown' }).defaultWorkerStatus,
+    ).toBe('unavailable');
+    expect(
+      computeOverlayEffectiveSwarm([{ ...models[0], enabled: false }], { ...base, swarmDefaultWorkerModel: 'models/a' })
+        .defaultWorkerStatus,
+    ).toBe('disabled');
+    expect(
+      computeOverlayEffectiveSwarm([models[0], models[0]], { ...base, swarmDefaultWorkerModel: 'models/a' })
+        .defaultWorkerStatus,
+    ).toBe('missing');
+  });
+});
+
+describe('overlay preview lookup corrections', () => {
+  it('resolves verified alias tiers without skipping disabled or ambiguous matches', async () => {
+    const { computeOverlayEffectiveSwarm } = await import('../src/overlay/roles-swarm-modal');
+    const base = {
+      schemaVersion: 1,
+      fallbackSynthesis: 'auto',
+      mode: 'merge',
+      customPlacement: 'append',
+      filterByUpstreamCatalog: true,
+      roleIdMode: 'exact',
+      swarmDefaultWorkerModel: 'a',
+    } as const;
+    const active = { ...model, name: 'models/a', nativeModelId: 'ID_A', nativeCatalogId: 'custom-a' };
+    expect(computeOverlayEffectiveSwarm([active], base)).toMatchObject({
+      defaultWorkerStatus: 'active',
+      defaultWorkerResolvedName: 'models/a',
+    });
+    expect(
+      computeOverlayEffectiveSwarm(
+        [
+          { ...active, enabled: false },
+          { ...active, name: 'models/other', nativeCatalogId: 'other', displayName: 'custom-a' },
+        ],
+        { ...base, swarmDefaultWorkerModel: 'custom-a' },
+      ).defaultWorkerStatus,
+    ).toBe('disabled');
+    expect(computeOverlayEffectiveSwarm([active, active], base).defaultWorkerStatus).toBe('missing');
+  });
+
+  it('chooses first enabled occurrence in all mode', async () => {
+    const { computeOverlayEffectiveSwarm } = await import('../src/overlay/roles-swarm-modal');
+    const base = {
+      schemaVersion: 1,
+      fallbackSynthesis: 'auto',
+      mode: 'merge',
+      customPlacement: 'append',
+      filterByUpstreamCatalog: true,
+      roleIdMode: 'exact',
+      includeCustomInSwarmSuggestedModels: true,
+    } as const;
+    const active = { ...model, nativeModelId: 'ID_A', nativeCatalogId: 'custom-a' };
+    expect(computeOverlayEffectiveSwarm([{ ...active, enabled: false }, active], base)).toMatchObject({
+      suggestedModels: [model.name],
+      suggestedCatalogIds: ['custom-a'],
+      unavailableModels: [],
+    });
+  });
+});
+
+describe('overlay preview strict alias priority', () => {
+  it('does not match empty aliases and retains incomplete catalog identities ahead of display aliases', async () => {
+    const { computeOverlayEffectiveSwarm } = await import('../src/overlay/roles-swarm-modal');
+    const base = {
+      schemaVersion: 1,
+      fallbackSynthesis: 'auto',
+      mode: 'merge',
+      customPlacement: 'append',
+      filterByUpstreamCatalog: true,
+      roleIdMode: 'exact',
+    } as const;
+    const incomplete = { ...model, name: 'models/a', nativeCatalogId: 'custom-a', externalModelName: 'x/' };
+    const display = {
+      ...model,
+      name: 'models/b',
+      displayName: 'custom-a',
+      nativeCatalogId: 'custom-b',
+      nativeModelId: 'ID_B',
+    };
+    expect(
+      computeOverlayEffectiveSwarm([incomplete, display], { ...base, swarmDefaultWorkerModel: 'custom-a' }),
+    ).toMatchObject({ defaultWorkerStatus: 'unavailable', defaultWorkerResolvedName: 'models/a' });
+    expect(
+      computeOverlayEffectiveSwarm([incomplete, { ...display, displayName: '' }], {
+        ...base,
+        swarmDefaultWorkerModel: 'models/',
+      }).defaultWorkerStatus,
+    ).toBe('missing');
+  });
+});
+
+describe('Roles & Swarm 4-tab modal workflows and concurrency', () => {
+  const revA = 'a'.repeat(64);
+  const revB = 'b'.repeat(64);
+  const baseDefaults = {
+    schemaVersion: 1,
+    fallbackSynthesis: 'auto',
+    mode: 'merge',
+    customPlacement: 'append',
+    filterByUpstreamCatalog: true,
+    roleIdMode: 'exact',
+  } as const;
+
+  function makeSavedModels(count: number) {
+    return Array.from({ length: count }, (_, index) => ({
+      ...model,
+      name: `models/m-${index}`,
+      displayName: `Model ${index}`,
+      externalModelName: `ext-${index}`,
+      nativeModelId: `NATIVE_${index}`,
+      nativeCatalogId: `custom-m-${index}`,
+      nativePickerAvailable: true,
+    }));
+  }
+
+  it('enforces 65-model cap without truncation, normalizes empty Selected -> Off, supports keyboard radiogroup and clears default worker', async () => {
+    const models65 = makeSavedModels(65);
+    const f = await fixture(undefined, [
+      ...models65,
+      {
+        ...model,
+        name: 'models/disabled-one',
+        displayName: 'Disabled One',
+        enabled: false,
+      },
+    ]);
+    let config: Record<string, unknown> = {
+      ...baseDefaults,
+      includeCustomInSwarmSuggestedModels: true,
+      swarmDefaultWorkerModel: 'a-alias',
+    };
+    const savedPayloads: { cfg: unknown; expectedRevision?: unknown }[] = [];
+    f.handlers['storage:get-orchestrator-roles-config'] = () => ({
+      config,
+      defaults: baseDefaults,
+      effectiveRoles: { orchestrators: [], executors: [] },
+      effectiveSwarm: {
+        mode: 'all',
+        defaultWorkerModel: 'a-alias',
+        defaultWorkerStatus: 'missing',
+        suggestedModels: models65.map((m) => m.name),
+        suggestedCatalogIds: models65.map((m) => m.nativeCatalogId),
+        unavailableModels: [],
+      },
+      configSource: 'file',
+      revision: revA,
+    });
+    f.handlers['storage:save-orchestrator-roles-config'] = (next, expectedRevision) => {
+      savedPayloads.push({ cfg: next, expectedRevision });
+      config = next as Record<string, unknown>;
+      return {
+        success: true,
+        config,
+        defaults: baseDefaults,
+        effectiveRoles: { orchestrators: [], executors: [] },
+        configSource: 'file',
+        revision: revB,
+      };
+    };
+
+    await f.click('Roles & Swarm');
+    const modal = f.document.getElementById('agy-modal-card')!;
+    const modeGroup = f.document.getElementById('agy-orch-swarm-mode')!;
+    const offRadio = modeGroup.querySelector<HTMLButtonElement>('[data-swarm-mode="off"]')!;
+    const selectedRadio = modeGroup.querySelector<HTMLButtonElement>('[data-swarm-mode="selected"]')!;
+    const allRadio = modeGroup.querySelector<HTMLButtonElement>('[data-swarm-mode="all"]')!;
+    const defaultSelect = f.document.getElementById('agy-orch-swarm-default-model') as HTMLSelectElement;
+
+    // Preserves saved alias selector until explicitly cleared
+    expect(defaultSelect.value).toBe('a-alias');
+    f.document.getElementById('agy-orch-swarm-default-clear')!.click();
+    await settle();
+    expect(defaultSelect.value).toBe('');
+
+    // Switching All enabled -> Selected models with 65 enabled models fails loudly and stays on All enabled
+    await f.click('Selected models', modeGroup);
+    expect(allRadio.getAttribute('aria-checked')).toBe('true');
+    expect(selectedRadio.getAttribute('aria-checked')).toBe('false');
+    expect(modal.querySelector('.agy-modal-status')?.textContent).toMatch(/64/);
+
+    // Same failure when clicking a model's Swarm button inside Models tab under >64 enabled models
+    const firstRowSwarmBtn = f.document.querySelector<HTMLButtonElement>(
+      '#agy-roles-models-list [data-model-name="models/m-0"] button[data-role-action="swarm"]',
+    )!;
+    firstRowSwarmBtn.click();
+    await settle();
+    expect(allRadio.getAttribute('aria-checked')).toBe('true');
+    expect(modal.querySelector('.agy-modal-status')?.textContent).toMatch(/64/);
+
+    // Switch via keyboard End/ArrowLeft/Home on radiogroup: All enabled -> Off (0) -> Selected (empty)
+    allRadio.focus();
+    allRadio.dispatchEvent(new f.dom.window.KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    await settle();
+    expect(offRadio.getAttribute('aria-checked')).toBe('true');
+    expect(offRadio.tabIndex).toBe(0);
+    expect(allRadio.tabIndex).toBe(-1);
+
+    offRadio.dispatchEvent(new f.dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    await settle();
+    expect(selectedRadio.getAttribute('aria-checked')).toBe('true');
+    expect(selectedRadio.tabIndex).toBe(0);
+
+    // Empty Selected hint is visible and saving normalizes empty Selected -> Off
+    expect(f.document.getElementById('agy-orch-swarm-chips')?.textContent).toMatch(/Off/i);
+    await f.click('Save', modal);
+    expect(savedPayloads).toHaveLength(1);
+    expect(savedPayloads[0].expectedRevision).toBe(revA);
+    expect(savedPayloads[0].cfg).not.toHaveProperty('includeCustomInSwarmSuggestedModels');
+    expect(savedPayloads[0].cfg).not.toHaveProperty('swarmSuggestedModels');
+    await f.click('Close', modal);
+  });
+
+  it('allows 64-model All -> Selected materialization without truncation and removes stale chips', async () => {
+    const models64 = makeSavedModels(64);
+    const f64 = await fixture(undefined, models64);
+    let cfg64: Record<string, unknown> = {
+      ...baseDefaults,
+      includeCustomInSwarmSuggestedModels: true,
+      swarmSuggestedModels: ['models/m-0', 'models/stale-missing'],
+    };
+    f64.handlers['storage:get-orchestrator-roles-config'] = () => ({
+      config: cfg64,
+      defaults: baseDefaults,
+      effectiveRoles: { orchestrators: [], executors: [] },
+      configSource: 'file',
+      revision: revA,
+    });
+    f64.handlers['storage:save-orchestrator-roles-config'] = (next) => {
+      cfg64 = next as Record<string, unknown>;
+      return {
+        success: true,
+        config: cfg64,
+        defaults: baseDefaults,
+        effectiveRoles: { orchestrators: [], executors: [] },
+        configSource: 'file',
+        revision: revB,
+      };
+    };
+    await f64.click('Roles & Swarm');
+    const chips = f64.document.getElementById('agy-orch-swarm-chips')!;
+    expect(chips.textContent).toContain('models/stale-missing');
+    const removeStaleBtn = chips.querySelector<HTMLButtonElement>('[data-remove-swarm="models/stale-missing"]')!;
+    removeStaleBtn.click();
+    await settle();
+    expect(chips.textContent).not.toContain('models/stale-missing');
+    await f64.click('All enabled', f64.document.getElementById('agy-orch-swarm-mode')!);
+    await f64.click('Selected models', f64.document.getElementById('agy-orch-swarm-mode')!);
+    expect(f64.document.querySelectorAll('#agy-orch-swarm-chips [data-remove-swarm]').length).toBe(64);
+    await f64.click('Save', f64.document.getElementById('agy-modal-card')!);
+    expect((cfg64.swarmSuggestedModels as string[]).length).toBe(64);
+    await f64.click('Close');
+  });
+
+  it('prevents ambiguous duplicate materialization when transitioning All -> Selected', async () => {
+    const dupModels = [
+      {
+        ...model,
+        name: 'models/dup',
+        displayName: 'Dup 1',
+        nativeModelId: 'D1',
+        nativeCatalogId: 'c1',
+        nativePickerAvailable: true,
+      },
+      { ...model, name: 'models/dup', displayName: 'Dup 2', enabled: false },
+      {
+        ...model,
+        name: 'models/unique',
+        displayName: 'Unique',
+        nativeModelId: 'U1',
+        nativeCatalogId: 'c2',
+        nativePickerAvailable: true,
+      },
+    ];
+    const fDup = await fixture(undefined, dupModels);
+    fDup.handlers['storage:get-orchestrator-roles-config'] = () => ({
+      config: { ...baseDefaults, includeCustomInSwarmSuggestedModels: true },
+      defaults: baseDefaults,
+      effectiveRoles: { orchestrators: [], executors: [] },
+      configSource: 'file',
+      revision: revA,
+    });
+    await fDup.click('Roles & Swarm');
+    await fDup.click('Selected models', fDup.document.getElementById('agy-orch-swarm-mode')!);
+    expect(
+      fDup.document.querySelector('#agy-orch-swarm-mode [data-swarm-mode="all"]')?.getAttribute('aria-checked'),
+    ).toBe('true');
+    expect(fDup.document.getElementById('agy-modal-card')?.querySelector('.agy-modal-status')?.textContent).toMatch(
+      /duplicate|ambiguous/i,
+    );
+  });
+
+  it('orders guarded set-native-roles before saveOrchestratorRolesConfig, handles partial save baseline and close, blocks unstarted writes after close, and reports conflicts with or without status', async () => {
+    const models = [
+      {
+        ...model,
+        name: 'models/a',
+        displayName: 'Alpha',
+        nativeModelId: 'A1',
+        nativeCatalogId: 'custom-a',
+        nativePickerAvailable: true,
+        nativeRoles: ['orchestrator'],
+      },
+      {
+        ...model,
+        name: 'models/b',
+        displayName: 'Beta',
+        nativeModelId: 'B1',
+        nativeCatalogId: 'custom-b',
+        nativePickerAvailable: true,
+      },
+    ];
+    const callOrder: string[] = [];
+    let roleBReject = true;
+    let roleCallCount = 0;
+    const f = await fixture(undefined, models);
+    f.handlers['storage:get-orchestrator-roles-config'] = () => ({
+      config: { ...baseDefaults },
+      defaults: baseDefaults,
+      effectiveRoles: { orchestrators: ['custom-a'], executors: [] },
+      configSource: 'file',
+      revision: revA,
+    });
+    f.handlers['storage:save-custom-model'] = (payload) => {
+      const req = payload as { action?: string; name?: string; expectedNativeRoles?: string[]; nativeRoles?: string[] };
+      if (req.action === 'set-native-roles') {
+        roleCallCount++;
+        callOrder.push(
+          `role:${req.name}:${JSON.stringify(req.expectedNativeRoles)}->${JSON.stringify(req.nativeRoles)}`,
+        );
+        if (req.name === 'models/b' && roleBReject) {
+          // Simulate loopback-style resolved error WITHOUT numeric .status
+          return { success: false, error: 'Saved model or its native roles changed. Reload and try again.' };
+        }
+        const entry = models.find((m) => m.name === req.name);
+        if (entry) {
+          if (req.nativeRoles && req.nativeRoles.length > 0) entry.nativeRoles = [...req.nativeRoles];
+          else delete (entry as Record<string, unknown>).nativeRoles;
+        }
+        return { success: true };
+      }
+      return { success: true };
+    };
+    f.handlers['storage:save-orchestrator-roles-config'] = (cfg, expectedRevision) => {
+      callOrder.push(`config:${String(expectedRevision)}`);
+      return {
+        success: true,
+        config: cfg,
+        defaults: baseDefaults,
+        effectiveRoles: { orchestrators: [], executors: [] },
+        configSource: 'file',
+        revision: revB,
+      };
+    };
+    f.handlers['storage:reset-orchestrator-roles-config'] = () => {
+      const err = Object.assign(new Error('Roles & Swarm configuration changed. Reload and try again.'), {
+        status: 409,
+      });
+      throw err;
+    };
+
+    const mount = f.document.getElementById('settings')!;
+    let refreshCount = 0;
+    const refreshBtn = f.document.createElement('button');
+    refreshBtn.textContent = 'Refresh';
+    refreshBtn.addEventListener('click', () => {
+      refreshCount++;
+    });
+    mount.append(refreshBtn);
+
+    await f.click('Roles & Swarm');
+    const modal = f.document.getElementById('agy-modal-card')!;
+    // Toggle Alpha off orchestrator and Beta on executor
+    const alphaOrch = modal.querySelector<HTMLButtonElement>(
+      '[data-model-name="models/a"] button[data-role-action="orchestrator"]',
+    )!;
+    const betaExec = modal.querySelector<HTMLButtonElement>(
+      '[data-model-name="models/b"] button[data-role-action="executor"]',
+    )!;
+    alphaOrch.click();
+    betaExec.click();
+    await settle();
+
+    // Save: Alpha succeeds, Beta resolves { success: false, error } without .status -> config save NOT attempted, refresh + restart notice still fire
+    await f.click('Save', modal);
+    expect(callOrder).toEqual(['role:models/a:["orchestrator"]->[]', 'role:models/b:[]->["executor"]']);
+    expect(modal.querySelector('.agy-modal-status')?.textContent).toContain(
+      'Saved model or its native roles changed. Reload and try again.',
+    );
+    expect(f.document.getElementById('agy-apply-notice')?.dataset.scope).toBe('restart-required');
+    expect(refreshCount).toBeGreaterThan(0);
+
+    // Retry save after external issue clears: Alpha was already committed so only Beta runs, then saveOrchestratorRolesConfig(cfg, revA)
+    roleBReject = false;
+    callOrder.length = 0;
+    await f.click('Save', modal);
+    expect(callOrder).toEqual(['role:models/b:[]->["executor"]', `config:${revA}`]);
+
+    // Reset defaults conflict with status: 409 AND resolved { success: false } without .status both surface clearly
+    await f.click('Reset defaults', modal);
+    await f.click('Reset defaults', f.document.querySelector('.agy-modal-stacked')!);
+    expect(modal.querySelector('.agy-modal-status')?.textContent).toContain(
+      'Roles & Swarm configuration changed. Reload and try again.',
+    );
+
+    f.handlers['storage:reset-orchestrator-roles-config'] = () => ({
+      success: false,
+      error: 'Reset blocked by loopback conflict.',
+    });
+    await f.click('Reset defaults', modal);
+    await f.click('Reset defaults', f.document.querySelector('.agy-modal-stacked')!);
+    expect(modal.querySelector('.agy-modal-status')?.textContent).toContain('Reset blocked by loopback conflict.');
+
+    // Save config conflict with status: 409 surfaces error without mutating local revision
+    f.handlers['storage:save-orchestrator-roles-config'] = () => {
+      throw Object.assign(new Error('Roles & Swarm configuration changed. Reload and try again.'), { status: 409 });
+    };
+    await f.click('Save', modal);
+    expect(modal.querySelector('.agy-modal-status')?.textContent).toContain(
+      'Roles & Swarm configuration changed. Reload and try again.',
+    );
+
+    // Closing modal mid-flight blocks subsequent unstarted writes while refreshing for the completed one
+    let releaseFirst!: (value: { success: boolean }) => void;
+    let secondStarted = false;
+    const closeRoleCalls: string[] = [];
+    f.handlers['storage:save-custom-model'] = (payload) => {
+      const req = payload as { action?: string; name?: string };
+      if (req.name) closeRoleCalls.push(req.name);
+      if (req.name === 'models/a') {
+        return new Promise((resolve) => {
+          releaseFirst = resolve;
+        });
+      }
+      secondStarted = true;
+      return { success: true };
+    };
+    const alphaOrch2 = modal.querySelector<HTMLButtonElement>(
+      '[data-model-name="models/a"] button[data-role-action="orchestrator"]',
+    )!;
+    const betaExec2 = modal.querySelector<HTMLButtonElement>(
+      '[data-model-name="models/b"] button[data-role-action="executor"]',
+    )!;
+    alphaOrch2.click();
+    betaExec2.click();
+    await settle();
+
+    const saveBtn = Array.from(modal.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent === 'Save',
+    )!;
+    const resetBtn = Array.from(modal.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent === 'Reset defaults',
+    )!;
+    saveBtn.click();
+    await settle();
+    // Both Save and Reset defaults are locked during mutation
+    expect(saveBtn.disabled).toBe(true);
+    expect(resetBtn.disabled).toBe(true);
+    const refreshesBeforeClose = refreshCount;
+    await f.click('Close', modal);
+    expect(f.document.getElementById('agy-modal-card')).toBeNull();
+    releaseFirst({ success: true });
+    await settle();
+    await settle();
+    expect(secondStarted).toBe(false);
+    expect(refreshCount).toBeGreaterThan(refreshesBeforeClose);
+    expect(closeRoleCalls).toEqual(['models/a']);
+    expect(roleCallCount).toBe(3);
+  });
+
+  it('blocks Save on corrupt-fallback while allowing matching Reset defaults, and switches Preview between server and local draft', async () => {
+    const models = makeSavedModels(1);
+    const f = await fixture(undefined, models);
+    let source: 'corrupt-fallback' | 'default' = 'corrupt-fallback';
+    let saveCalled = false;
+    let resetRevision: unknown;
+    f.handlers['storage:get-orchestrator-roles-config'] = () => ({
+      config: { ...baseDefaults },
+      defaults: baseDefaults,
+      effectiveRoles: { orchestrators: ['gemini-4-neon'], executors: [] },
+      effectiveSwarm: {
+        mode: 'off',
+        defaultWorkerStatus: 'inherit',
+        suggestedModels: [],
+        suggestedCatalogIds: [],
+        unavailableModels: [],
+      },
+      configSource: source,
+      revision: revA,
+    });
+    f.handlers['storage:save-orchestrator-roles-config'] = () => {
+      saveCalled = true;
+      return {
+        success: true,
+        config: { ...baseDefaults },
+        defaults: baseDefaults,
+        effectiveRoles: { orchestrators: [], executors: [] },
+        configSource: 'file',
+        revision: revB,
+      };
+    };
+    f.handlers['storage:reset-orchestrator-roles-config'] = (expectedRevision) => {
+      resetRevision = expectedRevision;
+      source = 'default';
+      return {
+        success: true,
+        config: { ...baseDefaults },
+        defaults: baseDefaults,
+        effectiveRoles: { orchestrators: ['gemini-4-neon'], executors: [] },
+        effectiveSwarm: {
+          mode: 'off',
+          defaultWorkerStatus: 'inherit',
+          suggestedModels: [],
+          suggestedCatalogIds: [],
+          unavailableModels: [],
+        },
+        configSource: 'default',
+        revision: revB,
+      };
+    };
+
+    await f.click('Roles & Swarm');
+    const modal = f.document.getElementById('agy-modal-card')!;
+    const preview = f.document.getElementById('agy-orch-preview')!;
+    expect(preview.textContent).toContain('"previewOrigin": "server"');
+    expect(preview.textContent).toContain(revA);
+
+    // Dirty draft edit updates Preview to local-draft and clarifies pre-upstream catalog filtering
+    await f.click('All enabled', f.document.getElementById('agy-orch-swarm-mode')!);
+    expect(preview.textContent).toContain('"previewOrigin": "local-draft"');
+    expect(preview.textContent).toContain('models/m-0');
+    expect(f.document.getElementById('agy-tabpanel-orch-preview-tab')?.textContent).toMatch(/pre-upstream/i);
+
+    // Save is blocked on corrupt-fallback without mutating disk
+    await f.click('Save', modal);
+    expect(saveCalled).toBe(false);
+    expect(modal.querySelector('.agy-modal-status')?.textContent).toMatch(/Reset configuration before saving/i);
+
+    // Matching confirmed Reset recovers cleanly
+    await f.click('Reset defaults', modal);
+    await f.click('Reset defaults', f.document.querySelector('.agy-modal-stacked')!);
+    expect(resetRevision).toBe(revA);
+    expect(preview.textContent).toContain('"previewOrigin": "server"');
+    expect(preview.textContent).toContain(revB);
+  });
+
+  it('fails closed when getCustomModels rejects or returns an error payload without mounting a stale empty form', async () => {
+    for (const badResponse of [
+      () => Promise.reject(new Error('Models file locked')),
+      () => ({ success: false, error: 'Custom models load failed' }),
+    ]) {
+      const f = await fixture();
+      f.handlers['storage:get-orchestrator-roles-config'] = () => ({
+        config: { ...baseDefaults, includeCustomInSwarmSuggestedModels: true },
+        defaults: baseDefaults,
+        effectiveRoles: { orchestrators: [], executors: [] },
+        configSource: 'file',
+        revision: revA,
+      });
+      f.handlers['storage:get-custom-models'] = badResponse;
+      await f.click('Roles & Swarm');
+      const modal = f.document.getElementById('agy-modal-card')!;
+      expect(modal.querySelector('.agy-modal-status')?.textContent).toMatch(
+        /Models file locked|Custom models load failed/,
+      );
+      expect(f.document.getElementById('agy-orch-swarm-mode')).toBeNull();
+      expect(Array.from(modal.querySelectorAll('button')).some((b) => b.textContent === 'Save')).toBe(false);
+    }
+  });
+
+  it('freezes all draft-editing controls during Save/Reset so in-flight clicks cannot be silently dropped', async () => {
+    const models = makeSavedModels(2);
+    const f = await fixture(undefined, models);
+    let releaseSave!: (value: Record<string, unknown>) => void;
+    let savedConfig: Record<string, unknown> | undefined;
+    f.handlers['storage:get-orchestrator-roles-config'] = () => ({
+      config: { ...baseDefaults },
+      defaults: baseDefaults,
+      effectiveRoles: { orchestrators: [], executors: [] },
+      configSource: 'file',
+      revision: revA,
+    });
+    f.handlers['storage:save-orchestrator-roles-config'] = (cfg) => {
+      savedConfig = cfg as Record<string, unknown>;
+      return new Promise((resolve) => {
+        releaseSave = resolve;
+      });
+    };
+
+    await f.click('Roles & Swarm');
+    const modal = f.document.getElementById('agy-modal-card')!;
+    const search = f.document.getElementById('agy-roles-model-search') as HTMLInputElement;
+    const allRadio = modal.querySelector<HTMLButtonElement>('#agy-orch-swarm-mode [data-swarm-mode="all"]')!;
+    const orchBtn = modal.querySelector<HTMLButtonElement>(
+      '[data-model-name="models/m-0"] button[data-role-action="orchestrator"]',
+    )!;
+    const swarmBtn = modal.querySelector<HTMLButtonElement>(
+      '[data-model-name="models/m-0"] button[data-role-action="swarm"]',
+    )!;
+    const modeSelect = f.document.getElementById('agy-orch-mode') as HTMLSelectElement;
+    const pinnedOrch = f.document.getElementById('agy-orch-pinned-orch') as HTMLTextAreaElement;
+    const quickAllBtn = Array.from(modal.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent === 'All enabled',
+    )!;
+
+    await f.click('Save', modal);
+    expect(search.disabled).toBe(true);
+    expect(allRadio.disabled).toBe(true);
+    expect(orchBtn.disabled).toBe(true);
+    expect(swarmBtn.disabled).toBe(true);
+    expect(modeSelect.disabled).toBe(true);
+    expect(pinnedOrch.disabled).toBe(true);
+    expect(quickAllBtn.disabled).toBe(true);
+
+    // Even direct programmatic clicks while mutating are ignored
+    allRadio.click();
+    orchBtn.click();
+    await settle();
+
+    releaseSave({
+      success: true,
+      config: savedConfig,
+      defaults: baseDefaults,
+      effectiveRoles: { orchestrators: [], executors: [] },
+      configSource: 'file',
+      revision: revB,
+    });
+    await settle();
+    expect(search.disabled).toBe(false);
+    expect(allRadio.disabled).toBe(false);
+    expect(allRadio.getAttribute('aria-checked')).toBe('false');
+    expect(orchBtn.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('prevents a closed modal instance slow Save from overwriting state.orchestratorRolesConfig set by a newer modal instance', async () => {
+    const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1/' });
+    openWindows.push(dom);
+    const prevDocument = globalThis.document;
+    const prevWindow = globalThis.window;
+    const prevHTMLElement = globalThis.HTMLElement;
+    globalThis.document = dom.window.document;
+    globalThis.window = dom.window as unknown as Window & typeof globalThis;
+    globalThis.HTMLElement = dom.window.HTMLElement;
+    try {
+      const { openRolesSwarmModal } = await import('../src/overlay/roles-swarm-modal');
+      const state = overlayTypes.createPreloadState();
+      let releaseSlowSave!: (value: overlayTypes.ActionResult & overlayTypes.OrchestratorRolesPayload) => void;
+      const getSpy = vi.spyOn(overlayTypes.storageAPI, 'getOrchestratorRolesConfig').mockResolvedValue({
+        config: { ...baseDefaults, mode: 'merge' },
+        defaults: { ...baseDefaults },
+        effectiveRoles: { orchestrators: [], executors: [] },
+        configSource: 'file',
+        revision: revA,
+      });
+      const modelsSpy = vi.spyOn(overlayTypes.storageAPI, 'getCustomModels').mockResolvedValue([]);
+      const saveSpy = vi.spyOn(overlayTypes.storageAPI, 'saveOrchestratorRolesConfig').mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            releaseSlowSave = resolve;
+          }),
+      );
+      const resetSpy = vi.spyOn(overlayTypes.storageAPI, 'resetOrchestratorRolesConfig').mockResolvedValue({
+        success: true,
+        config: { ...baseDefaults, mode: 'merge' },
+        defaults: { ...baseDefaults },
+        effectiveRoles: { orchestrators: ['gemini-4-neon'], executors: [] },
+        configSource: 'default',
+        revision: revB,
+      });
+      const modelsChanged = vi.fn(async () => {});
+      const notifySpy = vi.fn();
+      state.onNotifyConfigChange = notifySpy;
+
+      try {
+        // Instance 1 opens, initiates slow Save (replace mode), then closes before resolution
+        await openRolesSwarmModal({ state, modelsChanged });
+        const modal1 = dom.window.document.getElementById('agy-modal-card')!;
+        (dom.window.document.getElementById('agy-orch-mode') as HTMLSelectElement).value = 'replace';
+        Array.from(modal1.querySelectorAll<HTMLButtonElement>('button'))
+          .find((b) => b.textContent === 'Save')!
+          .click();
+        await settle();
+        Array.from(modal1.querySelectorAll<HTMLButtonElement>('button'))
+          .find((b) => b.textContent === 'Close')!
+          .click();
+        await settle();
+
+        // Instance 2 opens and completes Reset defaults cleanly
+        await openRolesSwarmModal({ state, modelsChanged });
+        const modal2 = dom.window.document.getElementById('agy-modal-card')!;
+        Array.from(modal2.querySelectorAll<HTMLButtonElement>('button'))
+          .find((b) => b.textContent === 'Reset defaults')!
+          .click();
+        await settle();
+        Array.from(
+          dom.window.document.querySelector('.agy-modal-stacked')!.querySelectorAll<HTMLButtonElement>('button'),
+        )
+          .find((b) => b.textContent === 'Reset defaults')!
+          .click();
+        await settle();
+        expect(state.orchestratorRolesConfig?.revision).toBe(revB);
+        expect(state.orchestratorRolesConfig?.config.mode).toBe('merge');
+
+        // Instance 1's slow Save finally resolves -> still refreshes/notifies, but does NOT clobber state.orchestratorRolesConfig
+        const notifyBefore = notifySpy.mock.calls.length;
+        const refreshBefore = modelsChanged.mock.calls.length;
+        releaseSlowSave({
+          success: true,
+          config: { ...baseDefaults, mode: 'replace' },
+          defaults: { ...baseDefaults },
+          effectiveRoles: { orchestrators: [], executors: [] },
+          configSource: 'file',
+          revision: 'c'.repeat(64),
+        });
+        await settle();
+        expect(notifySpy.mock.calls.length).toBe(notifyBefore + 1);
+        expect(modelsChanged.mock.calls.length).toBe(refreshBefore + 1);
+        expect(state.orchestratorRolesConfig?.revision).toBe(revB);
+        expect(state.orchestratorRolesConfig?.config.mode).toBe('merge');
+      } finally {
+        getSpy.mockRestore();
+        modelsSpy.mockRestore();
+        saveSpy.mockRestore();
+        resetSpy.mockRestore();
+      }
+    } finally {
+      globalThis.document = prevDocument;
+      globalThis.window = prevWindow;
+      globalThis.HTMLElement = prevHTMLElement;
+    }
+  });
+});
+
+describe('row-level Swarm controls, queued concurrency, and scoped CSS', () => {
+  const revA = 'a'.repeat(64);
+  const revB = 'b'.repeat(64);
+  const revC = 'c'.repeat(64);
+  const baseDefaults = {
+    schemaVersion: 1,
+    fallbackSynthesis: 'auto',
+    mode: 'merge',
+    customPlacement: 'append',
+    filterByUpstreamCatalog: true,
+    roleIdMode: 'exact',
+  } as const;
+
+  it('renders Swarm pill and queues concurrent Swarm row clicks sequentially with fresh model/config re-fetches', async () => {
+    const initialModels = [
+      { ...model, name: 'models/alpha', displayName: 'Alpha', externalModelName: 'alpha' },
+      { ...model, name: 'models/beta', displayName: 'Beta', externalModelName: 'beta' },
+    ];
+    let currentModels = structuredClone(initialModels);
+    let currentConfig: Record<string, unknown> = {
+      ...baseDefaults,
+      includeCustomInSwarmSuggestedModels: true,
+      swarmSuggestedModels: ['models/alpha'],
+    };
+    let currentRevision = revA;
+    let releaseFirstSave!: (value: Record<string, unknown>) => void;
+    let saveCount = 0;
+
+    const f = await fixture(undefined, initialModels, undefined, ({ setHandler }) => {
+      setHandler('storage:get-custom-models', () => structuredClone(currentModels));
+      setHandler('storage:get-orchestrator-roles-config', () => ({
+        config: currentConfig,
+        defaults: baseDefaults,
+        effectiveRoles: { orchestrators: [], executors: [] },
+        configSource: 'file',
+        revision: currentRevision,
+      }));
+      setHandler('storage:save-orchestrator-roles-config', (nextCfg, expectedRevision) => {
+        saveCount++;
+        const nextRev = saveCount === 1 ? revB : revC;
+        if (saveCount === 1) {
+          expect(expectedRevision).toBe(revA);
+          // Add another model before the queued 2nd click executes to prove fresh re-fetch
+          currentModels.push({ ...model, name: 'models/gamma', displayName: 'Gamma', externalModelName: 'gamma' });
+          currentConfig = nextCfg as Record<string, unknown>;
+          currentRevision = nextRev;
+          return new Promise((resolve) => {
+            releaseFirstSave = resolve;
+          });
+        }
+        expect(expectedRevision).toBe(revB);
+        currentConfig = nextCfg as Record<string, unknown>;
+        currentRevision = nextRev;
+        return {
+          success: true,
+          config: currentConfig,
+          defaults: baseDefaults,
+          effectiveRoles: { orchestrators: [], executors: [] },
+          configSource: 'file',
+          revision: currentRevision,
+        };
+      });
+    });
+
+    const alphaRow = () =>
+      f.document.querySelector<HTMLElement>('#agy-custom-models-content [data-model-name="models/alpha"]')!;
+    const betaRow = () =>
+      f.document.querySelector<HTMLElement>('#agy-custom-models-content [data-model-name="models/beta"]')!;
+    expect(alphaRow().querySelector('.agy-pill-swarm')?.textContent).toBe('Swarm');
+    expect(betaRow().querySelector('.agy-pill-swarm')).toBeNull();
+
+    const alphaSwarm = Array.from(alphaRow().querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent === 'Swarm',
+    )!;
+    const betaSwarm = Array.from(betaRow().querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent === 'Swarm',
+    )!;
+    expect(alphaSwarm.getAttribute('aria-pressed')).toBe('true');
+    expect(betaSwarm.getAttribute('aria-pressed')).toBe('false');
+
+    // Click Alpha off and Beta on concurrently: 2nd click queues behind 1st and reads updated revB state
+    alphaSwarm.click();
+    betaSwarm.click();
+    await settle();
+    expect(saveCount).toBe(1);
+
+    releaseFirstSave({
+      success: true,
+      config: currentConfig,
+      defaults: baseDefaults,
+      effectiveRoles: { orchestrators: [], executors: [] },
+      configSource: 'file',
+      revision: revB,
+    });
+    await settle();
+    await settle();
+    expect(saveCount).toBe(2);
+    expect(currentConfig.swarmSuggestedModels).toEqual(['models/beta']);
+    expect(betaRow().querySelector('.agy-pill-swarm')?.textContent).toBe('Swarm');
+    expect(alphaRow().querySelector('.agy-pill-swarm')).toBeNull();
+  });
+
+  it('fails closed on corrupt-fallback, missing revision, and loopback rejections, recovers queue tail, and falls back status targets', async () => {
+    const models = [{ ...model, name: 'models/alpha', displayName: 'Alpha' }];
+    let rolesHandler: () => Record<string, unknown> = () => ({
+      config: { ...baseDefaults },
+      defaults: baseDefaults,
+      effectiveRoles: { orchestrators: [], executors: [] },
+      configSource: 'corrupt-fallback',
+      revision: revA,
+    });
+    let saveCalled = 0;
+    let saveImpl: (cfg: unknown, rev?: unknown) => Record<string, unknown> = () => {
+      saveCalled++;
+      return {
+        success: true,
+        config: { ...baseDefaults, includeCustomInSwarmSuggestedModels: true, swarmSuggestedModels: ['models/alpha'] },
+        defaults: baseDefaults,
+        effectiveRoles: { orchestrators: [], executors: [] },
+        configSource: 'file',
+        revision: revB,
+      };
+    };
+
+    const f = await fixture(undefined, models, undefined, ({ setHandler }) => {
+      setHandler('storage:get-orchestrator-roles-config', () => rolesHandler());
+      setHandler('storage:save-orchestrator-roles-config', (cfg, rev) => saveImpl(cfg, rev));
+    });
+
+    const alphaRow = () =>
+      f.document.querySelector<HTMLElement>('#agy-custom-models-content [data-model-name="models/alpha"]')!;
+    const swarmBtn = () =>
+      Array.from(alphaRow().querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent === 'Swarm')!;
+
+    // 1. corrupt-fallback blocks write without calling save
+    swarmBtn().click();
+    await settle();
+    expect(saveCalled).toBe(0);
+    expect(alphaRow().querySelector('.agy-status')?.textContent).toMatch(/invalid|reset/i);
+
+    // 2. Legacy un-enriched payload lacking revision fails closed without calling save
+    rolesHandler = () => ({
+      config: { ...baseDefaults },
+      defaults: baseDefaults,
+      effectiveRoles: { orchestrators: [], executors: [] },
+      configSource: 'file',
+    });
+    swarmBtn().click();
+    await settle();
+    expect(saveCalled).toBe(0);
+    expect(alphaRow().querySelector('.agy-status')?.textContent).toMatch(/revision/i);
+
+    // 3. Resolved { success: false, error } without .status fails cleanly AND queue tail recovers for subsequent click
+    let savedCfg: Record<string, unknown> = { ...baseDefaults };
+    let savedRev = revA;
+    rolesHandler = () => ({
+      config: savedCfg,
+      defaults: baseDefaults,
+      effectiveRoles: { orchestrators: [], executors: [] },
+      configSource: 'file',
+      revision: savedRev,
+    });
+    saveImpl = () => {
+      saveCalled++;
+      return { success: false, error: 'Loopback rejected Swarm change' };
+    };
+    swarmBtn().click();
+    await settle();
+    expect(saveCalled).toBe(1);
+    expect(alphaRow().querySelector('.agy-status')?.textContent).toContain('Loopback rejected Swarm change');
+
+    saveImpl = (nextCfg) => {
+      saveCalled++;
+      savedCfg = nextCfg as Record<string, unknown>;
+      savedRev = revB;
+      return {
+        success: true,
+        config: savedCfg,
+        defaults: baseDefaults,
+        effectiveRoles: { orchestrators: [], executors: [] },
+        configSource: 'file',
+        revision: savedRev,
+      };
+    };
+    swarmBtn().click();
+    await settle();
+    expect(saveCalled).toBe(2);
+    expect(alphaRow().querySelector('.agy-pill-swarm')?.textContent).toBe('Swarm');
+
+    // 4. Detached rowStatus falls back to setRowStatusAfterRender and then #agy-main-status when row is gone
+    let releaseSlow!: (value: Record<string, unknown>) => void;
+    saveImpl = () =>
+      new Promise((resolve) => {
+        releaseSlow = resolve;
+      });
+    swarmBtn().click();
+    await settle();
+    // Re-render list via search input while row toggle is pending -> old rowStatus detached, new row exists -> setRowStatusAfterRender catches error
+    const mainSearch = f.document.getElementById('agy-model-search') as HTMLInputElement;
+    mainSearch.value = 'alpha';
+    mainSearch.dispatchEvent(new f.dom.window.Event('input', { bubbles: true }));
+    await settle();
+    releaseSlow({ success: false, error: 'Re-rendered row error' });
+    await settle();
+    expect(alphaRow().querySelector('.agy-status')?.textContent).toContain('Re-rendered row error');
+
+    // Now delete the row while toggle is in flight -> falls back to #agy-main-status
+    swarmBtn().click();
+    await settle();
+    mainSearch.value = 'nonexistent-filter-xyz';
+    mainSearch.dispatchEvent(new f.dom.window.Event('input', { bubbles: true }));
+    await settle();
+    releaseSlow({ success: false, error: 'Detached row fallback error' });
+    await settle();
+    expect(f.document.getElementById('agy-main-status')?.textContent).toContain('Detached row fallback error');
+  });
+
+  it('scopes new Swarm/Role/Chip/Preview CSS so zero new selectors match .agy-dialog', async () => {
+    const f = await fixture();
+    const style = f.document.getElementById('agy-manager-style')?.textContent || '';
+    expect(style).toContain('.agy-pill-swarm');
+    expect(style).toContain('.agy-role-');
+    expect(style).toContain('.agy-chip');
+    expect(style).toContain('.agy-swarm-');
+    expect(style).toContain('.agy-preview-');
+
+    const dialog = f.document.createElement('div');
+    dialog.className = 'agy-dialog';
+    dialog.setAttribute('role', 'dialog');
+    f.document.body.append(dialog);
+    const selectors = Array.from(style.matchAll(/([^{}@]+)\{[^{}]*\}/g))
+      .map((match) => match[1].trim())
+      .flatMap((group) => group.split(',').map((s) => s.trim()))
+      .filter((selector) => /\.(agy-pill-swarm|agy-role-|agy-chip|agy-swarm-|agy-preview-)/.test(selector));
+    expect(selectors.length).toBeGreaterThan(0);
+    for (const selector of selectors) {
+      expect(dialog.matches(selector), `Selector ${selector} must not match .agy-dialog`).toBe(false);
+    }
+  });
+
+  it('preserves alias and disabled swarmDefaultWorkerModel selectors across unrelated modal saves', async () => {
+    for (const savedDefault of ['a-alias', 'models/disabled-one']) {
+      const f = await fixture(undefined, [
+        { ...model, name: 'models/disabled-one', displayName: 'Disabled', enabled: false },
+        { ...model, name: 'models/alpha', displayName: 'Alpha' },
+      ]);
+      const savedPayloads: Record<string, unknown>[] = [];
+      let cfg: Record<string, unknown> = { ...baseDefaults, swarmDefaultWorkerModel: savedDefault };
+      f.handlers['storage:get-orchestrator-roles-config'] = () => ({
+        config: cfg,
+        defaults: baseDefaults,
+        effectiveRoles: { orchestrators: [], executors: [] },
+        configSource: 'file',
+        revision: revA,
+      });
+      f.handlers['storage:save-orchestrator-roles-config'] = (next) => {
+        savedPayloads.push(next as Record<string, unknown>);
+        cfg = next as Record<string, unknown>;
+        return {
+          success: true,
+          config: cfg,
+          defaults: baseDefaults,
+          effectiveRoles: { orchestrators: [], executors: [] },
+          configSource: 'file',
+          revision: revB,
+        };
+      };
+
+      await f.click('Roles & Swarm');
+      const modal = f.document.getElementById('agy-modal-card')!;
+      const defaultSelect = f.document.getElementById('agy-orch-swarm-default-model') as HTMLSelectElement;
+      expect(defaultSelect.value).toBe(savedDefault);
+      f.input('agy-orch-mode', 'replace');
+      await f.click('Save', modal);
+      expect(savedPayloads).toHaveLength(1);
+      expect(savedPayloads[0].swarmDefaultWorkerModel).toBe(savedDefault);
+      expect(savedPayloads[0].mode).toBe('replace');
+    }
+  });
+
+  it('prevents an in-flight modal load or slow list GET from reverting state.orchestratorRolesConfig after a row Swarm commit', async () => {
+    const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1/' });
+    openWindows.push(dom);
+    const prevDocument = globalThis.document;
+    const prevWindow = globalThis.window;
+    const prevHTMLElement = globalThis.HTMLElement;
+    globalThis.document = dom.window.document;
+    globalThis.window = dom.window as unknown as Window & typeof globalThis;
+    globalThis.HTMLElement = dom.window.HTMLElement;
+    try {
+      const rolesModule = await import('../src/overlay/roles-swarm-modal');
+      const state = overlayTypes.createPreloadState();
+      let releaseModalModels!: (value: overlayTypes.CustomModelEntry[]) => void;
+      const getSpy = vi.spyOn(overlayTypes.storageAPI, 'getOrchestratorRolesConfig').mockResolvedValue({
+        config: { ...baseDefaults },
+        defaults: { ...baseDefaults },
+        effectiveRoles: { orchestrators: [], executors: [] },
+        configSource: 'file',
+        revision: revA,
+      });
+      const modelsSpy = vi.spyOn(overlayTypes.storageAPI, 'getCustomModels').mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            releaseModalModels = resolve;
+          }),
+      );
+      try {
+        // Modal opens and receives revA, then awaits getCustomModels()
+        const modalPromise = rolesModule.openRolesSwarmModal({ state, modelsChanged: vi.fn(async () => {}) });
+        await settle();
+
+        // Meanwhile a row Swarm toggle commits revB to shared state
+        const r2Payload: overlayTypes.OrchestratorRolesPayload = {
+          config: {
+            ...baseDefaults,
+            includeCustomInSwarmSuggestedModels: true,
+            swarmSuggestedModels: ['models/alpha'],
+          },
+          defaults: { ...baseDefaults },
+          effectiveRoles: { orchestrators: [], executors: [] },
+          configSource: 'file',
+          revision: revB,
+        };
+        const r2Gen = rolesModule.beginRolesConfigGeneration(state);
+        rolesModule.publishRolesConfigIfCurrent(state, r2Gen, r2Payload);
+        expect(state.orchestratorRolesConfig?.revision).toBe(revB);
+
+        // Delayed getCustomModels() for the modal completes -> must NOT overwrite revB back to revA
+        releaseModalModels([]);
+        await modalPromise;
+        expect(state.orchestratorRolesConfig?.revision).toBe(revB);
+        expect(state.orchestratorRolesConfig?.config.swarmSuggestedModels).toEqual(['models/alpha']);
+      } finally {
+        getSpy.mockRestore();
+        modelsSpy.mockRestore();
+      }
+    } finally {
+      globalThis.document = prevDocument;
+      globalThis.window = prevWindow;
+      globalThis.HTMLElement = prevHTMLElement;
+    }
+
+    // End-to-end fixture interleaving: slow background list GET reading R1 completes after row Swarm commit R2
+    const models = [{ ...model, name: 'models/alpha', displayName: 'Alpha' }];
+    let cfg: Record<string, unknown> = { ...baseDefaults };
+    let rev = revA;
+    let releaseStaleListModels: ((value: unknown[]) => void) | undefined;
+    let holdNextListGet = false;
+    const f = await fixture(undefined, models, undefined, ({ setHandler }) => {
+      setHandler('storage:get-orchestrator-roles-config', () => ({
+        config: cfg,
+        defaults: baseDefaults,
+        effectiveRoles: { orchestrators: [], executors: [] },
+        configSource: 'file',
+        revision: rev,
+      }));
+      setHandler('storage:get-custom-models', () => {
+        if (holdNextListGet) {
+          holdNextListGet = false;
+          return new Promise((resolve) => {
+            releaseStaleListModels = resolve;
+          });
+        }
+        return structuredClone(models);
+      });
+      setHandler('storage:save-orchestrator-roles-config', (nextCfg) => {
+        cfg = nextCfg as Record<string, unknown>;
+        rev = revB;
+        return {
+          success: true,
+          config: cfg,
+          defaults: baseDefaults,
+          effectiveRoles: { orchestrators: [], executors: [] },
+          configSource: 'file',
+          revision: revB,
+        };
+      });
+    });
+
+    const alphaRow = () =>
+      f.document.querySelector<HTMLElement>('#agy-custom-models-content [data-model-name="models/alpha"]')!;
+    // Start a slow list refresh reading revA (off)
+    holdNextListGet = true;
+    const searchInput = f.document.getElementById('agy-model-search') as HTMLInputElement;
+    searchInput.value = 'alpha';
+    searchInput.dispatchEvent(new f.dom.window.Event('input', { bubbles: true }));
+    await settle();
+
+    // Commit revB via row Swarm toggle before the older list refresh finishes
+    Array.from(alphaRow().querySelectorAll<HTMLButtonElement>('button'))
+      .find((b) => b.textContent === 'Swarm')!
+      .click();
+    await settle();
+    expect(alphaRow().querySelector('.agy-pill-swarm')?.textContent).toBe('Swarm');
+
+    // Release the older stalled list fetch -> must NOT overwrite the Swarm pill back to off
+    releaseStaleListModels?.(structuredClone(models));
+    await settle();
+    expect(alphaRow().querySelector('.agy-pill-swarm')?.textContent).toBe('Swarm');
+  });
+
+  it('prevents an earlier row Swarm commit whose response arrives late from regressing state after a newer modal Save', async () => {
+    const dom = new JSDOM(
+      '<!doctype html><html><body><div id="agy-custom-models-section"><div id="agy-main-status"></div><div id="agy-custom-models-content"></div></div></body></html>',
+      { url: 'http://127.0.0.1/' },
+    );
+    openWindows.push(dom);
+    const prevDocument = globalThis.document;
+    const prevWindow = globalThis.window;
+    const prevHTMLElement = globalThis.HTMLElement;
+    const prevElement = globalThis.Element;
+    globalThis.document = dom.window.document;
+    globalThis.window = dom.window as unknown as Window & typeof globalThis;
+    globalThis.HTMLElement = dom.window.HTMLElement;
+    globalThis.Element = dom.window.Element;
+    try {
+      const { createModelManagerPanel } = await import('../src/overlay/model-manager-panel');
+      const state = overlayTypes.createPreloadState();
+      const observedNotifyStates: Array<string | undefined> = [];
+      state.onNotifyConfigChange = () => {
+        observedNotifyStates.push(state.orchestratorRolesConfig?.revision);
+      };
+      const models: overlayTypes.CustomModelEntry[] = [{ ...model, name: 'models/alpha', displayName: 'Alpha' }];
+      let latestServerPayload: overlayTypes.OrchestratorRolesPayload = {
+        config: { ...baseDefaults },
+        defaults: { ...baseDefaults },
+        effectiveRoles: { orchestrators: [], executors: [] },
+        configSource: 'file',
+        revision: revA,
+      };
+      let releaseRowSave!: (value: overlayTypes.ActionResult & overlayTypes.OrchestratorRolesPayload) => void;
+      let saveCall = 0;
+
+      const getSpy = vi
+        .spyOn(overlayTypes.storageAPI, 'getOrchestratorRolesConfig')
+        .mockImplementation(async () => latestServerPayload);
+      const modelsSpy = vi.spyOn(overlayTypes.storageAPI, 'getCustomModels').mockResolvedValue(models);
+      const saveSpy = vi.spyOn(overlayTypes.storageAPI, 'saveOrchestratorRolesConfig').mockImplementation((nextCfg) => {
+        saveCall++;
+        const nextPayload: overlayTypes.ActionResult & overlayTypes.OrchestratorRolesPayload = {
+          success: true,
+          config: nextCfg,
+          defaults: { ...baseDefaults },
+          effectiveRoles: { orchestrators: [], executors: [] },
+          configSource: 'file',
+          revision: saveCall === 1 ? revB : revC,
+        };
+        latestServerPayload = nextPayload;
+        if (saveCall === 1) {
+          return new Promise((resolve) => {
+            releaseRowSave = resolve;
+          });
+        }
+        return Promise.resolve(nextPayload);
+      });
+
+      try {
+        const googleFleet: overlayTypes.GoogleFleetPanel = {
+          invalidateQuotas: () => {},
+          refreshFleetQuotas: async () => {},
+          renderGoogleFleet: () => {},
+        };
+        const panel = createModelManagerPanel(state, googleFleet);
+        await panel.renderCustomModelsList();
+
+        // 1. Row Swarm save (R1 -> revB) starts first, commits on server, but its response stalls
+        const swarmBtn = Array.from(dom.window.document.querySelectorAll<HTMLButtonElement>('button')).find(
+          (b) => b.textContent === 'Swarm',
+        )!;
+        swarmBtn.click();
+        await settle();
+        expect(saveCall).toBe(1);
+
+        // 2. Modal opens and saves R2 -> revC before R1 response arrives
+        await panel.openOrchestratorRoles();
+        const modal = dom.window.document.getElementById('agy-modal-card')!;
+        (dom.window.document.getElementById('agy-orch-mode') as HTMLSelectElement).value = 'replace';
+        Array.from(modal.querySelectorAll<HTMLButtonElement>('button'))
+          .find((b) => b.textContent === 'Save')!
+          .click();
+        await settle();
+        expect(saveCall).toBe(2);
+        expect(state.orchestratorRolesConfig?.revision).toBe(revC);
+
+        // Fail the trailing background list refresh so we directly observe whether late R1 regressed shared state
+        modelsSpy.mockRejectedValueOnce(new Error('transient models refresh error'));
+        releaseRowSave({
+          success: true,
+          config: {
+            ...baseDefaults,
+            includeCustomInSwarmSuggestedModels: true,
+            swarmSuggestedModels: ['models/alpha'],
+          },
+          defaults: { ...baseDefaults },
+          effectiveRoles: { orchestrators: [], executors: [] },
+          configSource: 'file',
+          revision: revB,
+        });
+        await settle();
+
+        // Must NEVER regress to R1 (revB) when late R1 response resolves or onNotifyConfigChange fires
+        expect(observedNotifyStates[observedNotifyStates.length - 1]).toBe(revC);
+        expect(state.orchestratorRolesConfig?.revision).toBe(revC);
+      } finally {
+        getSpy.mockRestore();
+        modelsSpy.mockRestore();
+        saveSpy.mockRestore();
+      }
+    } finally {
+      globalThis.document = prevDocument;
+      globalThis.window = prevWindow;
+      globalThis.HTMLElement = prevHTMLElement;
+      globalThis.Element = prevElement;
+    }
+  });
+});
+
+describe('localized host Settings and picker recognition', () => {
+  it('mounts on Vietnamese Settings dialog/tabpanel, rejects chat or hidden Settings, and reacts to in-place heading/tab changes without duplicates', async () => {
+    const f = await fixture(
+      '<main data-testid="conversation-view"><div role="article"><h2>Mô hình &amp; Mức sử dụng</h2><span>Máy chủ MCP</span></div></main>' +
+        '<div role="dialog" aria-label="Cài đặt" id="vi-settings-dialog">' +
+        '<div role="tabpanel" id="vi-tab-general"><h2 id="vi-heading">Chung</h2></div>' +
+        '<div role="tabpanel" id="vi-tab-models" hidden><section id="vi-models-section"><h2>Mô hình\u00a0&\u00a0Mức sử dụng</h2></section></div>' +
+        '</div>' +
+        '<div role="dialog" aria-label="Cài đặt" style="display:none"><section><h2>Mô hình &amp; Mức sử dụng</h2></section></div>',
+      [model],
+      'http://127.0.0.1:54321/c/conversation-1?settingsOpen=true',
+    );
+
+    // Initially #vi-tab-models is hidden and #vi-tab-general says "Chung" -> must not mount yet
+    expect(f.document.getElementById('agy-custom-models-section')).toBeNull();
+
+    // Switch tab by unhiding #vi-tab-models -> mounts once inside #vi-models-section
+    const modelsTab = f.document.getElementById('vi-tab-models')!;
+    const generalTab = f.document.getElementById('vi-tab-general')!;
+    generalTab.hidden = true;
+    modelsTab.hidden = false;
+    await vi.waitFor(() => {
+      expect(f.document.querySelector('#vi-models-section > #agy-custom-models-section')).toBeTruthy();
+    });
+    expect(f.document.querySelectorAll('#agy-custom-models-section')).toHaveLength(1);
+    expect(f.document.querySelector('[data-testid="conversation-view"] #agy-custom-models-section')).toBeNull();
+
+    // Switch back to general tab, then mutate its heading Text node in-place -> remounts there
+    modelsTab.hidden = true;
+    generalTab.hidden = false;
+    await vi.waitFor(() => expect(f.document.getElementById('agy-custom-models-section')).toBeNull());
+
+    const headingText = f.document.getElementById('vi-heading')!.firstChild as Text;
+    headingText.data = 'Mô hình & Mức sử dụng';
+    await vi.waitFor(() => {
+      expect(f.document.querySelector('#vi-tab-general > #agy-custom-models-section')).toBeTruthy();
+    });
+    expect(f.document.querySelectorAll('#agy-custom-models-section')).toHaveLength(1);
+
+    // Mutate Text node in-place away from Settings heading -> unmounts cleanly
+    headingText.data = 'Giao diện';
+    await vi.waitFor(() => expect(f.document.getElementById('agy-custom-models-section')).toBeNull());
+
+    // Close and reopen dialog via display style
+    modelsTab.hidden = false;
+    await vi.waitFor(() => {
+      expect(f.document.querySelector('#vi-models-section > #agy-custom-models-section')).toBeTruthy();
+    });
+    const dialog = f.document.getElementById('vi-settings-dialog')!;
+    dialog.style.display = 'none';
+    await vi.waitFor(() => expect(f.document.getElementById('agy-custom-models-section')).toBeNull());
+    dialog.style.display = '';
+    await vi.waitFor(() => {
+      expect(f.document.querySelector('#vi-models-section > #agy-custom-models-section')).toBeTruthy();
+    });
+    expect(f.document.querySelectorAll('#agy-custom-models-section')).toHaveLength(1);
+  });
+
+  it('mounts on [data-testid="settings-view"] with Vietnamese MCP heading or Refresh quota fallback and ignores CustGrav overlays on /settings', async () => {
+    const f = await fixture(
+      '<div data-testid="settings-view"><section id="vi-mcp-section"><h3>Máy chủ MCP</h3><button>Làm mới</button></section></div>',
+      [model],
+      'http://127.0.0.1:54321/c/conversation-2',
+    );
+    expect(f.document.querySelector('#vi-mcp-section > #agy-custom-models-section')).toBeTruthy();
+
+    // Legacy /settings route with "Làm mới dữ liệu Quota và Credit" + MCP evidence and stacked CustGrav modal overlay
+    const f2 = await fixture(
+      '<main id="legacy-vi-wrap"><div><div><button aria-label="Làm mới dữ liệu Quota và Credit"></button><span>Model Context Protocol</span></div></div></main>' +
+        '<div class="agy-modal-overlay agy-modal-stacked"><h2>Mô hình &amp; Mức sử dụng</h2></div>',
+      [model],
+      'http://127.0.0.1:54321/settings',
+    );
+    expect(f2.document.querySelector('#legacy-vi-wrap > #agy-custom-models-section')).toBeTruthy();
+    expect(f2.document.querySelector('.agy-modal-overlay #agy-custom-models-section')).toBeNull();
+  });
+
+  it('recognizes Vietnamese role triggers, primary model menu without testids, BYOK status, and excludes Vietnamese effort/usage submenus', async () => {
+    const astraModel = {
+      ...model,
+      name: 'models/codex-62-astra',
+      displayName: 'Codex 6.2 Astra',
+      externalModelName: 'gpt-5.4-astra',
+      reasoningEffort: 'low',
+      supportedReasoningEfforts: ['low', 'medium', 'high'],
+    };
+    const f = await fixture(
+      '<div role="dialog" aria-label="Cài đặt">' +
+        '<section id="vi-settings"><h2>Mô hình &amp; Mức sử dụng</h2>' +
+        '<div><div><span>Model Orchestrator</span></div><button id="vi-orch-trigger" type="button" aria-haspopup="menu" aria-controls="vi-orch-menu"><span>Codex 6.2 Astra</span></button></div>' +
+        '<div><div><span>Model Executor</span></div><button id="vi-exec-trigger" type="button" aria-haspopup="listbox" aria-controls="vi-exec-menu"><span>Gemini 4 Neon<span class="opacity-70"> High</span></span></button></div>' +
+        '</section>' +
+        '<section data-testid="api-keys-section"><span data-testid="api-keys-status-badge" id="vi-byok-badge">Không hoạt động</span></section>' +
+        '</div>',
+      [astraModel],
+      'http://127.0.0.1:54321/c/conversation-vi',
+    );
+
+    const byokNotice = f.document.getElementById('agy-byok-notice')!;
+    expect(byokNotice.hidden).toBe(true);
+    const badge = f.document.getElementById('vi-byok-badge')!;
+    (badge.firstChild as Text).data = 'Đang hoạt động';
+    await vi.waitFor(() => expect(byokNotice.hidden).toBe(false));
+
+    const orchTrigger = f.document.getElementById('vi-orch-trigger')!;
+    await vi.waitFor(() => {
+      expect(orchTrigger.querySelector('.agy-custom-model-icon')).toBeTruthy();
+      expect(orchTrigger.querySelector('.agy-trigger-effort')?.textContent).toBe(' Low');
+    });
+
+    // Primary menu without data-testid/aria-controls using Vietnamese labels ("Mô hình" + "Xem mức sử dụng")
+    const primaryMenu = f.document.createElement('div');
+    primaryMenu.setAttribute('role', 'menu');
+    primaryMenu.setAttribute('data-state', 'open');
+    primaryMenu.innerHTML =
+      '<div>Mô hình</div>' +
+      '<div id="vi-primary-astra" role="menuitem" data-model="models/codex-62-astra"><span>Codex 6.2 Astra</span></div>' +
+      '<div role="menuitem" aria-haspopup="menu">Xem mức sử dụng</div>';
+
+    // Role dropdown menu linked to Model Orchestrator trigger
+    const orchMenu = f.document.createElement('div');
+    orchMenu.id = 'vi-orch-menu';
+    orchMenu.setAttribute('role', 'menu');
+    orchMenu.setAttribute('aria-labelledby', 'vi-orch-trigger');
+    orchMenu.innerHTML = '<div id="vi-orch-astra" role="menuitemradio"><span>Codex 6.2 Astra</span></div>';
+
+    // Excluded Vietnamese submenus: Mức độ suy luận, Mức sử dụng, Xem mức sử dụng (both without testid)
+    const viEffortSub = f.document.createElement('div');
+    viEffortSub.setAttribute('role', 'menu');
+    viEffortSub.setAttribute('data-nested', '');
+    viEffortSub.innerHTML =
+      '<div>Mức độ suy luận</div><div role="menuitemradio">Thấp</div><div role="menuitemradio">Cao</div>';
+
+    const viUsageTrigger = f.document.createElement('div');
+    viUsageTrigger.id = 'vi-usage-trigger';
+    viUsageTrigger.setAttribute('role', 'menuitem');
+    viUsageTrigger.textContent = 'Xem mức sử dụng';
+    const viUsageSub = f.document.createElement('div');
+    viUsageSub.setAttribute('role', 'menu');
+    viUsageSub.setAttribute('aria-labelledby', 'vi-usage-trigger');
+    viUsageSub.innerHTML = '<div>Mức sử dụng</div><div role="menuitem"><span>Codex 6.2 Astra</span></div>';
+
+    f.document.body.append(primaryMenu, orchMenu, viEffortSub, viUsageTrigger, viUsageSub);
+    await vi.waitFor(() => {
+      expect(primaryMenu.querySelector('.agy-model-search-input')).toBeTruthy();
+      expect(f.document.getElementById('vi-primary-astra')?.querySelector('.agy-reasoning-control')).toBeTruthy();
+      expect(f.document.getElementById('vi-orch-astra')?.querySelector('.agy-reasoning-control')).toBeTruthy();
+    });
+    expect(viEffortSub.querySelector('.agy-model-search-input')).toBeNull();
+    expect(viEffortSub.querySelector('.agy-reasoning-control')).toBeNull();
+    expect(viUsageSub.querySelector('.agy-model-search-input')).toBeNull();
+    expect(viUsageSub.querySelector('.agy-reasoning-control')).toBeNull();
+  });
+
+  it('excludes unlinked View Usage submenus, skips hidden refresh buttons, recognizes Vietnamese Refresh Quota labels, and refreshes on Vietnamese unavailable-model effort errors', async () => {
+    let refreshClicks = 0;
+    let getModelsCalls = 0;
+    const effortModel = {
+      ...model,
+      name: 'models/vi-effort',
+      displayName: 'VI Effort',
+      externalModelName: 'gpt-vi',
+      reasoningEffort: 'low',
+      supportedReasoningEfforts: ['low', 'high'],
+    };
+    const f = await fixture(
+      '<div data-testid="settings-view"><section id="vi-quota-sec"><span>Máy chủ MCP</span>' +
+        '<button id="hidden-refresh" hidden>Làm mới</button>' +
+        '<button id="vi-refresh-btn" type="button">Làm mới quota</button>' +
+        '</section></div>',
+      [effortModel],
+      'http://127.0.0.1:54321/c/conversation-vi-2',
+      ({ dom, setHandler }) => {
+        dom.window.document.documentElement.lang = 'vi';
+        setHandler('storage:get-custom-models', () => {
+          getModelsCalls++;
+          return [structuredClone(effortModel)];
+        });
+        setHandler('storage:set-model-reasoning-effort', () => ({
+          success: false,
+          error: 'Mô hình đã chọn không khả dụng',
+        }));
+      },
+    );
+
+    expect(f.document.querySelector('#vi-quota-sec > #agy-custom-models-section')).toBeTruthy();
+    f.document.getElementById('hidden-refresh')!.addEventListener('click', () => {
+      throw new Error('Must not click hidden refresh button');
+    });
+    f.document.getElementById('vi-refresh-btn')!.addEventListener('click', () => {
+      refreshClicks++;
+    });
+    await f.click('Tắt', f.document.getElementById('agy-custom-models-content')!);
+    expect(refreshClicks).toBe(1);
+
+    // Unlinked Usage submenu titled "Xem mức sử dụng" (no aria-labelledby, no aria-label, no data-testid)
+    const unlinkedUsageSub = f.document.createElement('div');
+    unlinkedUsageSub.setAttribute('role', 'menu');
+    unlinkedUsageSub.setAttribute('data-state', 'open');
+    unlinkedUsageSub.innerHTML = '<div>Xem mức sử dụng</div><div role="menuitem"><span>VI Effort</span></div>';
+    // Real primary menu
+    const primaryMenu = f.document.createElement('div');
+    primaryMenu.setAttribute('role', 'menu');
+    primaryMenu.setAttribute('data-state', 'open');
+    primaryMenu.innerHTML =
+      '<div>Mô hình</div>' +
+      '<div id="vi-effort-row" role="menuitem" data-model="models/vi-effort"><span>VI Effort</span></div>' +
+      '<div role="menuitem" aria-haspopup="menu">Xem mức sử dụng</div>';
+
+    f.document.body.append(unlinkedUsageSub, primaryMenu);
+    await vi.waitFor(() => {
+      expect(f.document.getElementById('vi-effort-row')?.querySelector('.agy-reasoning-control')).toBeTruthy();
+    });
+    expect(unlinkedUsageSub.querySelector('.agy-reasoning-control')).toBeNull();
+    expect(unlinkedUsageSub.querySelector('.agy-model-search-input')).toBeNull();
+
+    // Clicking effort option with Vietnamese "không khả dụng" error must invalidate cache and re-fetch models
+    const callsBeforeError = getModelsCalls;
+    primaryMenu.querySelector<HTMLElement>('.agy-reasoning-trigger')!.click();
+    await settle();
+    const panel = f.document.querySelector<HTMLElement>('.agy-reasoning-panel')!;
+    panel.querySelector<HTMLButtonElement>('[data-effort="high"]')!.click();
+    await vi.waitFor(() => {
+      expect(getModelsCalls).toBeGreaterThan(callsBeforeError);
+    });
+  });
+
+  it('distinguishes Role menus from Usage submenus with and without data-testid, keeps Model ID immutable, and maps VI effort select options to canonical values', async () => {
+    const savedPayloads: Record<string, unknown>[] = [];
+    const targetModel = {
+      ...model,
+      name: 'models/edit-effort-vi',
+      displayName: 'Model X',
+      externalModelName: 'immutable-ext-id',
+      reasoningEffort: 'low',
+      supportedReasoningEfforts: ['low', 'high', 'xhigh'],
+    };
+    const f = await fixture(
+      '<div role="dialog" aria-label="Cài đặt">' +
+        '<section id="settings-vi-i18n04"><h2>Mô hình &amp; Mức sử dụng</h2>' +
+        '<div data-testid="orchestrator-model">' +
+        '<button id="tid-orch-trigger" type="button" aria-haspopup="menu" aria-controls="tid-orch-menu"><span>Model X</span></button>' +
+        '</div>' +
+        '<div id="notid-orch-wrap"><div><span>Model Orchestrator</span></div>' +
+        '<button id="notid-orch-trigger" type="button" aria-haspopup="menu" aria-controls="notid-orch-menu"><span>Model X</span></button>' +
+        '</div>' +
+        '</section></div>',
+      [targetModel],
+      'http://127.0.0.1:54321/c/conversation-i18n04',
+      ({ dom, setHandler }) => {
+        dom.window.document.documentElement.lang = 'vi';
+        const origSave = fSaveHandler;
+        function fSaveHandler(entry: unknown) {
+          savedPayloads.push(structuredClone(entry as Record<string, unknown>));
+          return { success: true };
+        }
+        setHandler('storage:save-custom-model', origSave);
+      },
+    );
+
+    // 1. Paired comparison WITH data-testid
+    const tidOrchMenu = f.document.createElement('div');
+    tidOrchMenu.id = 'tid-orch-menu';
+    tidOrchMenu.setAttribute('role', 'menu');
+    tidOrchMenu.setAttribute('aria-labelledby', 'tid-orch-trigger');
+    tidOrchMenu.innerHTML = '<div id="tid-orch-row" role="menuitemradio"><span>Model X</span></div>';
+
+    const tidUsageTrigger = f.document.createElement('div');
+    tidUsageTrigger.id = 'tid-usage-trigger';
+    tidUsageTrigger.setAttribute('role', 'menuitem');
+    tidUsageTrigger.setAttribute('data-testid', 'model-selector-view-usage');
+    tidUsageTrigger.textContent = 'View Usage';
+    const tidUsageMenu = f.document.createElement('div');
+    tidUsageMenu.id = 'tid-usage-menu';
+    tidUsageMenu.setAttribute('role', 'menu');
+    tidUsageMenu.setAttribute('aria-labelledby', 'tid-usage-trigger');
+    tidUsageMenu.innerHTML =
+      '<div data-testid="model-selector-usage">Usage</div><div role="menuitem"><span>Model X</span></div>';
+
+    // 2. Paired comparison WITHOUT data-testid
+    const notidOrchMenu = f.document.createElement('div');
+    notidOrchMenu.id = 'notid-orch-menu';
+    notidOrchMenu.setAttribute('role', 'menu');
+    notidOrchMenu.setAttribute('aria-labelledby', 'notid-orch-trigger');
+    notidOrchMenu.innerHTML = '<div id="notid-orch-row" role="menuitemradio"><span>Model X</span></div>';
+
+    const notidUsageMenu = f.document.createElement('div');
+    notidUsageMenu.id = 'notid-usage-menu';
+    notidUsageMenu.setAttribute('role', 'menu');
+    notidUsageMenu.setAttribute('data-state', 'open');
+    notidUsageMenu.innerHTML = '<div>Mức sử dụng</div><div role="menuitem"><span>Model X</span></div>';
+
+    f.document.body.append(tidOrchMenu, tidUsageTrigger, tidUsageMenu, notidOrchMenu, notidUsageMenu);
+    await vi.waitFor(() => {
+      expect(f.document.getElementById('tid-orch-row')?.querySelector('.agy-reasoning-control')).toBeTruthy();
+      expect(f.document.getElementById('notid-orch-row')?.querySelector('.agy-reasoning-control')).toBeTruthy();
+    });
+    expect(tidOrchMenu.querySelector('.agy-model-search-input')).toBeNull();
+    expect(notidOrchMenu.querySelector('.agy-model-search-input')).toBeNull();
+    expect(tidUsageMenu.querySelector('.agy-reasoning-control')).toBeNull();
+    expect(tidUsageMenu.querySelector('.agy-model-search-input')).toBeNull();
+    expect(notidUsageMenu.querySelector('.agy-reasoning-control')).toBeNull();
+    expect(notidUsageMenu.querySelector('.agy-model-search-input')).toBeNull();
+    tidOrchMenu.remove();
+    tidUsageTrigger.remove();
+    tidUsageMenu.remove();
+    notidOrchMenu.remove();
+    notidUsageMenu.remove();
+
+    // 3. Edit effort in Add/Edit modal in Vietnamese: canonical option values + immutable Model ID on save
+    await f.click('Sửa', f.document.getElementById('agy-custom-models-content')!);
+    const modal = f.document.getElementById('agy-modal-card')!;
+    const effortSelect = f.document.getElementById('agy-reasoning-effort') as HTMLSelectElement;
+    expect(Array.from(effortSelect.options).map((o) => o.value)).toEqual(['', 'low', 'high', 'xhigh']);
+    expect(Array.from(effortSelect.options).map((o) => o.textContent)).toEqual([
+      'Mặc định nhà cung cấp',
+      'Thấp',
+      'Cao',
+      'Rất cao',
+    ]);
+    expect(f.input('agy-model-id').value).toBe('immutable-ext-id');
+
+    effortSelect.value = 'xhigh';
+    effortSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await f.click('Lưu mô hình', modal);
+    expect(savedPayloads).toHaveLength(1);
+    expect(savedPayloads[0]).toMatchObject({
+      name: 'models/edit-effort-vi',
+      externalModelName: 'immutable-ext-id',
+      reasoningEffort: 'xhigh',
+    });
+  });
+});
+
+describe('CustGrav locale resolution, live bindings, and language preference', () => {
+  function setNavigatorLanguage(dom: JSDOM, lang: string) {
+    Object.defineProperty(dom.window.navigator, 'language', { configurable: true, get: () => lang });
+  }
+
+  it('resolves Auto precedence (html lang before navigator.language), persists manual override without clobbering prefs, and tolerates storage errors', async () => {
+    // 1. html lang="vi-VN" wins over navigator.language="en-US"
+    const viDoc = await fixture(undefined, [model], undefined, ({ dom }) => {
+      dom.window.document.documentElement.lang = 'vi-VN';
+      setNavigatorLanguage(dom, 'en-US');
+    });
+    expect(viDoc.document.querySelector('#agy-custom-models-section h2')?.textContent).toBe('Mô hình tùy chỉnh');
+    expect(viDoc.document.getElementById('agy-add-model')?.textContent).toBe('Thêm mô hình');
+    expect((viDoc.document.getElementById('agy-ui-language') as HTMLSelectElement).value).toBe('auto');
+
+    // 2. html lang="en-US" wins over navigator.language="vi-VN"
+    const enDoc = await fixture(undefined, [model], undefined, ({ dom }) => {
+      dom.window.document.documentElement.lang = 'en-US';
+      setNavigatorLanguage(dom, 'vi-VN');
+    });
+    expect(enDoc.document.querySelector('#agy-custom-models-section h2')?.textContent).toBe('Custom Models');
+    expect(enDoc.document.getElementById('agy-add-model')?.textContent).toBe('Add model');
+
+    // 3. Empty, "und", and invalid html lang fall back to navigator.language
+    for (const badHtmlLang of ['', 'und', 'UND-Latn', 'invalid']) {
+      const fallbackVi = await fixture(undefined, [model], undefined, ({ dom }) => {
+        if (badHtmlLang) dom.window.document.documentElement.lang = badHtmlLang;
+        else dom.window.document.documentElement.removeAttribute('lang');
+        setNavigatorLanguage(dom, 'vi-VN');
+      });
+      expect(fallbackVi.document.querySelector('#agy-custom-models-section h2')?.textContent).toBe('Mô hình tùy chỉnh');
+    }
+
+    // 4. Corrupt JSON or invalid language in localStorage falls back cleanly while preserving valid prefs
+    const seededPrefs = {
+      showConfig: false,
+      showDisabled: false,
+      collapsedGroups: ['openai\nhttps://provider.example/v1'],
+      language: 'invalid-garbage',
+      autoCheckUpdates: true,
+      lastUpdateResult: {
+        success: true,
+        currentCommit: '0c5a962',
+        latestCommit: '0c5a962',
+        upToDate: true,
+      },
+    };
+    const f = await fixture(undefined, [model], undefined, ({ dom }) => {
+      dom.window.document.documentElement.lang = 'en-US';
+      setNavigatorLanguage(dom, 'en-US');
+      dom.window.localStorage.setItem('agy_custom_models_ui_prefs_v1', JSON.stringify(seededPrefs));
+    });
+    expect(f.document.querySelector('#agy-custom-models-section h2')?.textContent).toBe('Custom Models');
+    const langSelect = f.document.getElementById('agy-ui-language') as HTMLSelectElement;
+    expect(langSelect.value).toBe('auto');
+    expect(f.document.getElementById('agy-toggle-config')?.getAttribute('aria-checked')).toBe('false');
+    expect(langSelect.closest('.agy-control-row')?.hidden).toBe(false);
+    expect(f.document.getElementById('agy-controls-card')?.hidden).toBe(false);
+
+    // Select 'vi' manually -> persists while keeping showConfig/showDisabled/collapsedGroups/lastUpdateResult
+    langSelect.value = 'vi';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(f.document.querySelector('#agy-custom-models-section h2')?.textContent).toBe('Mô hình tùy chỉnh');
+    const savedRaw = f.dom.window.localStorage.getItem('agy_custom_models_ui_prefs_v1')!;
+    const saved = JSON.parse(savedRaw);
+    expect(saved).toMatchObject({
+      showConfig: false,
+      showDisabled: false,
+      collapsedGroups: ['openai\nhttps://provider.example/v1'],
+      language: 'vi',
+      autoCheckUpdates: true,
+    });
+    expect(saved.lastUpdateResult?.latestCommit).toBe('0c5a962');
+
+    // Reopening a fresh renderer with the saved prefs starts directly in 'vi' even on <html lang="en-US">
+    const reopened = await fixture(undefined, [model], undefined, ({ dom }) => {
+      dom.window.document.documentElement.lang = 'en-US';
+      setNavigatorLanguage(dom, 'en-US');
+      dom.window.localStorage.setItem('agy_custom_models_ui_prefs_v1', savedRaw);
+    });
+    expect(reopened.document.querySelector('#agy-custom-models-section h2')?.textContent).toBe('Mô hình tùy chỉnh');
+    expect((reopened.document.getElementById('agy-ui-language') as HTMLSelectElement).value).toBe('vi');
+
+    // Blocked localStorage.setItem must not crash and must still update current window UI
+    const blocked = await fixture(undefined, [model], undefined, ({ dom }) => {
+      dom.window.document.documentElement.lang = 'en-US';
+      setNavigatorLanguage(dom, 'en-US');
+      Object.defineProperty(dom.window.localStorage, 'setItem', {
+        configurable: true,
+        value: () => {
+          throw new Error('QuotaExceededError');
+        },
+      });
+    });
+    const blockedSelect = blocked.document.getElementById('agy-ui-language') as HTMLSelectElement;
+    blockedSelect.value = 'vi';
+    blockedSelect.dispatchEvent(new blocked.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(blocked.document.querySelector('#agy-custom-models-section h2')?.textContent).toBe('Mô hình tùy chỉnh');
+  });
+
+  it('switches en <-> vi <-> auto in-place on identical DOM nodes with zero IPC, protects only CustGrav roots, updates open tooltips, and detaches watchers on pagehide', async () => {
+    let langObservedDisconnects = 0;
+    const f = await fixture(
+      '<section id="settings"><h2>Models &amp; Usage</h2></section>',
+      [model],
+      undefined,
+      ({ dom }) => {
+        dom.window.document.documentElement.lang = 'en-US';
+        setNavigatorLanguage(dom, 'en-US');
+        const origDisconnect = dom.window.MutationObserver.prototype.disconnect;
+        dom.window.MutationObserver.prototype.disconnect = function () {
+          langObservedDisconnects++;
+          return origDisconnect.call(this);
+        };
+      },
+    );
+    await settle();
+
+    const section = f.document.getElementById('agy-custom-models-section')!;
+    const hostSettings = f.document.getElementById('settings')!;
+    const heading = section.querySelector('h2')!;
+    const addBtn = f.document.getElementById('agy-add-model')!;
+    const searchInput = f.document.getElementById('agy-model-search') as HTMLInputElement;
+    const langSelect = f.document.getElementById('agy-ui-language') as HTMLSelectElement;
+    expect(Array.from(langSelect.options).map((o) => o.value)).toEqual(['auto', 'vi', 'en']);
+
+    // Focus search input and type text + check protectUiRoot
+    searchInput.value = 'prim';
+    searchInput.focus();
+    searchInput.setSelectionRange(2, 4);
+    expect(section.getAttribute('translate')).toBe('no');
+    expect(section.translate).toBe(false);
+    expect(section.getAttribute('lang')).toBe('en');
+    expect(hostSettings.hasAttribute('translate')).toBe(false);
+    expect(f.document.body.hasAttribute('translate')).toBe(false);
+
+    // Show tooltip on addBtn and switch language while tooltip is open
+    addBtn.dispatchEvent(new f.dom.window.MouseEvent('mouseenter', { bubbles: true }));
+    const tip = f.document.getElementById('agy-ui-tooltip')!;
+    expect(tip.hidden).toBe(false);
+    const enTipText = tip.textContent;
+    expect(tip.getAttribute('translate')).toBe('no');
+    expect(tip.getAttribute('lang')).toBe('en');
+
+    const invokeCountBeforeSwitch = f.invoke.mock.calls.length;
+    langSelect.value = 'vi';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+
+    // Same DOM nodes, zero extra IPC calls, input value + focus + caret preserved
+    expect(f.invoke.mock.calls.length).toBe(invokeCountBeforeSwitch);
+    expect(f.document.getElementById('agy-custom-models-section')).toBe(section);
+    expect(section.querySelector('h2')).toBe(heading);
+    expect(heading.textContent).toBe('Mô hình tùy chỉnh');
+    expect(f.document.getElementById('agy-add-model')).toBe(addBtn);
+    expect(addBtn.textContent).toBe('Thêm mô hình');
+    expect(searchInput.value).toBe('prim');
+    expect(f.document.activeElement).toBe(searchInput);
+    expect(searchInput.selectionStart).toBe(2);
+    expect(searchInput.selectionEnd).toBe(4);
+    expect(section.getAttribute('lang')).toBe('vi');
+    expect(tip.hidden).toBe(false);
+    expect(tip.textContent).not.toBe(enTipText);
+    expect(tip.getAttribute('lang')).toBe('vi');
+
+    // Switch back to 'auto' and test dynamic <html lang> mutation + window languagechange
+    langSelect.value = 'auto';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(heading.textContent).toBe('Custom Models');
+
+    f.dom.window.document.documentElement.lang = 'vi-VN';
+    await vi.waitFor(() => expect(heading.textContent).toBe('Mô hình tùy chỉnh'));
+
+    f.dom.window.document.documentElement.removeAttribute('lang');
+    setNavigatorLanguage(f.dom, 'en-US');
+    f.dom.window.dispatchEvent(new f.dom.window.Event('languagechange'));
+    await vi.waitFor(() => expect(heading.textContent).toBe('Custom Models'));
+
+    // pagehide detaches languagechange listener and documentElement MutationObserver
+    const removeSpy = vi.spyOn(f.dom.window, 'removeEventListener');
+    const disconnectsBefore = langObservedDisconnects;
+    f.dom.window.dispatchEvent(new f.dom.window.Event('pagehide'));
+    expect(langObservedDisconnects).toBeGreaterThan(disconnectsBefore);
+    expect(removeSpy.mock.calls.some(([type]) => type === 'languagechange')).toBe(true);
+
+    setNavigatorLanguage(f.dom, 'vi-VN');
+    f.dom.window.dispatchEvent(new f.dom.window.Event('languagechange'));
+    f.dom.window.document.documentElement.lang = 'vi-VN';
+    await settle();
+    expect(heading.textContent).toBe('Custom Models');
+  });
+
+  it('maintains placeholder parity between enMessages and viMessages', async () => {
+    const { enMessages, viMessages } = await import('../src/overlay/ui-messages');
+    const extractPlaceholders = (text: string) => Array.from(text.matchAll(/\{([a-zA-Z0-9_]+)\}/g), (m) => m[1]).sort();
+    const enKeys = Object.keys(enMessages).sort();
+    const viKeys = Object.keys(viMessages).sort();
+    expect(viKeys).toEqual(enKeys);
+    for (const key of enKeys as (keyof typeof enMessages)[]) {
+      expect(extractPlaceholders(viMessages[key]), `Placeholder mismatch for ${key}`).toEqual(
+        extractPlaceholders(enMessages[key]),
+      );
+      expect(viMessages[key].trim().length, `Empty Vietnamese message for ${key}`).toBeGreaterThan(0);
+    }
+  });
+
+  it('clears stale timestamp bindings when elements are rebound to text or title attributes', async () => {
+    const { bindUiAttribute, bindUiTimestamp, initUiLocale, message, setUiElementText, setUiLanguagePreference } =
+      await import('../src/overlay/i18n');
+    const dom = new JSDOM('<!doctype html><html lang="en"><body><div id="host"></div></body></html>', {
+      url: 'http://127.0.0.1:54321/',
+    });
+    const prevDocument = globalThis.document;
+    const prevWindow = globalThis.window;
+    globalThis.document = dom.window.document;
+    globalThis.window = dom.window as unknown as Window & typeof globalThis;
+    try {
+      initUiLocale('en');
+      const host = dom.window.document.getElementById('host')!;
+      const textNodeEl = dom.window.document.createElement('span');
+      const titleNodeEl = dom.window.document.createElement('span');
+      host.append(textNodeEl, titleNodeEl);
+
+      bindUiTimestamp(textNodeEl, 1_700_000_000_000, 'time');
+      setUiElementText(textNodeEl, message('common.close'));
+
+      bindUiTimestamp(titleNodeEl, 1_700_000_000_000, 'datetime', 'title');
+      bindUiAttribute(titleNodeEl, 'title', message('common.save'));
+
+      setUiLanguagePreference('vi');
+      expect(textNodeEl.textContent).toBe('Đóng');
+      expect(titleNodeEl.getAttribute('title')).toBe('Lưu');
+    } finally {
+      dom.window.dispatchEvent(new dom.window.Event('pagehide'));
+      dom.window.close();
+      globalThis.document = prevDocument;
+      globalThis.window = prevWindow;
+    }
+  });
+
+  it('handles malformed JSON prefs, legacy prefs without language key, and persists/reopens English on a Vietnamese host', async () => {
+    // 1. Syntax-invalid JSON `"{bad"` in localStorage falls back cleanly to 'auto'
+    const badJson = await fixture(undefined, [model], undefined, ({ dom }) => {
+      dom.window.document.documentElement.lang = 'vi-VN';
+      setNavigatorLanguage(dom, 'en-US');
+      dom.window.localStorage.setItem('agy_custom_models_ui_prefs_v1', '{bad');
+    });
+    expect(badJson.document.querySelector('#agy-custom-models-section h2')?.textContent).toBe('Mô hình tùy chỉnh');
+    expect((badJson.document.getElementById('agy-ui-language') as HTMLSelectElement).value).toBe('auto');
+
+    // 2. Legacy prefs missing `language` key preserve showConfig/showDisabled/collapsedGroups/lastUpdateResult
+    const legacyPrefs = {
+      showConfig: false,
+      showDisabled: false,
+      collapsedGroups: ['openai\nhttps://provider.example/v1'],
+      lastUpdateResult: {
+        success: true,
+        currentCommit: '0c5a962',
+        latestCommit: '0c5a962',
+        upToDate: true,
+      },
+    };
+    const f = await fixture(undefined, [model], undefined, ({ dom }) => {
+      dom.window.document.documentElement.lang = 'vi-VN';
+      setNavigatorLanguage(dom, 'vi-VN');
+      dom.window.localStorage.setItem('agy_custom_models_ui_prefs_v1', JSON.stringify(legacyPrefs));
+    });
+    expect(f.document.querySelector('#agy-custom-models-section h2')?.textContent).toBe('Mô hình tùy chỉnh');
+    const langSelect = f.document.getElementById('agy-ui-language') as HTMLSelectElement;
+    expect(langSelect.value).toBe('auto');
+    expect(f.document.getElementById('agy-toggle-config')?.getAttribute('aria-checked')).toBe('false');
+    expect(f.document.getElementById('agy-toggle-disabled')?.getAttribute('aria-checked')).toBe('false');
+
+    // Switch manually to 'en' on Vietnamese host and verify legacy keys survive
+    langSelect.value = 'en';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(f.document.querySelector('#agy-custom-models-section h2')?.textContent).toBe('Custom Models');
+    const persistedRaw = f.dom.window.localStorage.getItem('agy_custom_models_ui_prefs_v1')!;
+    const persisted = JSON.parse(persistedRaw);
+    expect(persisted).toMatchObject({
+      showConfig: false,
+      showDisabled: false,
+      collapsedGroups: ['openai\nhttps://provider.example/v1'],
+      language: 'en',
+    });
+    expect(persisted.lastUpdateResult?.latestCommit).toBe('0c5a962');
+
+    // Reopen fresh renderer on <html lang="vi-VN"> + navigator.language='vi-VN' -> starts in 'en'
+    const reopened = await fixture(undefined, [model], undefined, ({ dom }) => {
+      dom.window.document.documentElement.lang = 'vi-VN';
+      setNavigatorLanguage(dom, 'vi-VN');
+      dom.window.localStorage.setItem('agy_custom_models_ui_prefs_v1', persistedRaw);
+    });
+    expect(reopened.document.querySelector('#agy-custom-models-section h2')?.textContent).toBe('Custom Models');
+    expect(reopened.document.getElementById('agy-add-model')?.textContent).toBe('Add model');
+    expect((reopened.document.getElementById('agy-ui-language') as HTMLSelectElement).value).toBe('en');
+  });
+});
+
+describe('CustGrav locale full-surface coverage and state preservation', () => {
+  const googlePoolModel = (name: string, accountId: string) => ({
+    name,
+    displayName: `Google ${name}`,
+    provider: 'google-cloudcode',
+    apiUrl: 'https://cloudcode-pa.googleapis.com',
+    externalModelName: 'gemini-3-flash',
+    apiFormat: 'google' as const,
+    apiKey: '',
+    googlePool: { strategy: 'quota' },
+    googleAccounts: [
+      {
+        id: accountId,
+        email: 'shared@example.com',
+        label: 'Work Account',
+        authMode: 'antigravity',
+        project: `proj-${accountId}`,
+        cloudCodeEndpoint: 'https://cloudcode-pa.googleapis.com',
+        accessToken: '********',
+      },
+    ],
+  });
+
+  it('localizes Settings, picker, effort pill, delete focus recovery, Edit/Discovery draft, Diagnostics, and Gateway while keeping raw errors and IDs', async () => {
+    const literalDefaultModel = {
+      ...model,
+      name: 'models/literal-default',
+      displayName: 'Default',
+      externalModelName: 'gpt-default',
+      reasoningEffort: 'high',
+      defaultReasoningEffort: 'high',
+      supportedReasoningEfforts: ['low', 'high', 'xhigh'],
+    };
+    const secondModel = {
+      ...model,
+      name: 'models/second',
+      displayName: 'Second Model',
+      externalModelName: 'gpt-second',
+      reasoningEffort: 'low',
+      supportedReasoningEfforts: ['low', 'high'],
+    };
+    const f = await fixture(
+      '<section id="settings"><h2>Models &amp; Usage</h2></section>',
+      [literalDefaultModel, secondModel],
+      undefined,
+      ({ dom }) => {
+        dom.window.document.documentElement.lang = 'vi';
+      },
+    );
+
+    expect(f.document.querySelector('#agy-custom-models-section h2')?.textContent).toBe('Mô hình tùy chỉnh');
+    expect(f.document.getElementById('agy-add-model')?.textContent).toBe('Thêm mô hình');
+    expect(f.document.querySelector('label[for="agy-model-search"] span')?.textContent).toBe('Tìm mô hình');
+
+    const content = f.document.getElementById('agy-custom-models-content')!;
+    expect(content.textContent).toContain('2/2 đang bật');
+
+    const rowOne = content.querySelector<HTMLElement>('[data-model-name="models/literal-default"]')!;
+    expect(rowOne.querySelector('[data-custgrav-role="effort-pill"]')?.textContent).toBe('Mức suy luận: Cao');
+    const rowOneDelete = rowOne.querySelector<HTMLButtonElement>('[data-custgrav-action="delete-model"]');
+    expect(rowOneDelete?.textContent).toBe('Xóa');
+
+    // Picker + literal model named "Default" + single effort pill sync + raw IPC error preservation
+    const menu = f.document.createElement('div');
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('data-state', 'open');
+    menu.innerHTML =
+      '<div>Mô hình</div><div role="menuitem" data-model="models/literal-default"><span>Default</span></div><button role="menuitem">Xem mức sử dụng</button>';
+    f.document.body.append(menu);
+    await vi.waitFor(() => {
+      expect(menu.querySelector<HTMLInputElement>('.agy-model-search-input')?.placeholder).toBe('Tìm mô hình…');
+      expect(menu.querySelector('.agy-reasoning-value')?.textContent).toBe('Cao');
+    });
+
+    menu.querySelector<HTMLElement>('.agy-reasoning-trigger')!.click();
+    await settle();
+    const panel = f.document.querySelector<HTMLElement>('.agy-reasoning-panel')!;
+    expect(panel.querySelector('.agy-reasoning-header')?.textContent).toContain('Mức độ suy luận');
+    expect(panel.querySelector('[data-effort=""]')?.textContent).toContain('Mặc định (Cao)');
+    expect(panel.querySelector('[data-effort="xhigh"]')?.textContent).toContain('Rất cao');
+    panel.querySelector<HTMLButtonElement>('[data-effort="xhigh"]')!.click();
+    await settle();
+
+    expect(rowOne.querySelectorAll('[data-custgrav-role="effort-pill"]')).toHaveLength(1);
+    expect(rowOne.querySelector('[data-custgrav-role="effort-pill"]')?.textContent).toBe('Mức suy luận: Rất cao');
+    expect(f.getModels()[0].reasoningEffort).toBe('xhigh');
+    expect(f.getModels()[0].name).toBe('models/literal-default');
+
+    // Raw IPC error text must remain untouched
+    f.handlers['storage:set-model-reasoning-effort'] = () => ({ success: false, error: 'Invalid model' });
+    menu.querySelector<HTMLElement>('.agy-reasoning-trigger')!.click();
+    await settle();
+    const errPanel = f.document.querySelector<HTMLElement>('.agy-reasoning-panel')!;
+    errPanel.querySelector<HTMLButtonElement>('[data-effort="low"]')!.click();
+    await settle();
+    expect(errPanel.querySelector('.agy-reasoning-error')?.textContent).toBe('Invalid model');
+    menu.remove();
+    errPanel.remove();
+
+    // Delete focus recovery via data-custgrav-action="delete-model" in Vietnamese
+    rowOneDelete!.click();
+    await settle();
+    const delDialog = f.document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(f.document.getElementById('agy-modal-title')?.textContent).toBe('Xóa mô hình');
+    await f.click('Xóa mô hình', delDialog);
+    const remainingDelete = content.querySelector<HTMLButtonElement>(
+      '[data-model-name="models/second"] button[data-custgrav-action="delete-model"]',
+    )!;
+    expect(remainingDelete.textContent).toBe('Xóa');
+    expect(f.document.activeElement).toBe(remainingDelete);
+
+    // Edit modal + Discovery + live en <-> vi switch preserves modal DOM, draft input, discovery rows, zero IPC
+    await f.click('Sửa', content);
+    const editModal = f.document.getElementById('agy-modal-card')!;
+    expect(Array.from(editModal.querySelectorAll('[role="tab"]')).map((n) => n.textContent)).toEqual([
+      'Cơ bản',
+      'Định tuyến & giới hạn',
+      'Nâng cao',
+    ]);
+    const modelIdInput = f.input('agy-model-id', 'unsaved-draft-id');
+    await f.click('Tải danh sách mô hình', editModal);
+    expect(f.document.getElementById('agy-discovery-panel')?.textContent).toContain('model-b');
+
+    const langSelect = f.document.getElementById('agy-ui-language') as HTMLSelectElement;
+    const ipcBefore = f.invoke.mock.calls.length;
+    langSelect.value = 'en';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+
+    expect(f.invoke.mock.calls.length).toBe(ipcBefore);
+    expect(f.document.getElementById('agy-modal-card')).toBe(editModal);
+    expect(Array.from(editModal.querySelectorAll('[role="tab"]')).map((n) => n.textContent)).toEqual([
+      'Basics',
+      'Routing & limits',
+      'Advanced',
+    ]);
+    expect(modelIdInput.value).toBe('unsaved-draft-id');
+    expect(f.document.getElementById('agy-discovery-panel')?.textContent).toContain('model-b');
+    await f.click('Close', editModal);
+
+    // Diagnostics & Gateway
+    langSelect.value = 'vi';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+
+    await f.click('Chẩn đoán');
+    const diagModal = f.document.getElementById('agy-modal-card')!;
+    expect(f.document.getElementById('agy-modal-title')?.textContent).toBe('Chẩn đoán proxy');
+    expect(diagModal.textContent).toContain('Hoàn tất');
+    expect(diagModal.textContent).toContain('<script>bad()</script>');
+    expect(diagModal.textContent).toContain('12 ms');
+    await f.click('Đóng', diagModal);
+
+    await f.click('Gateway từ xa');
+    const gwModal = f.document.getElementById('agy-modal-card')!;
+    expect(f.document.getElementById('agy-modal-title')?.textContent).toBe('Gateway từ xa');
+    const gwUrl = f.input('agy-gateway-url', 'https://draft-gw.example');
+    langSelect.value = 'en';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(f.document.getElementById('agy-modal-title')?.textContent).toBe('Remote gateway');
+    expect(gwUrl.value).toBe('https://draft-gw.example');
+    await f.click('Close', gwModal);
+  });
+
+  it('localizes Roles & Swarm across all 4 tabs and preserves raw JSON preview plus mid-flight save state', async () => {
+    const models = [
+      {
+        ...model,
+        name: 'models/alpha',
+        displayName: 'Alpha',
+        nativeModelId: 'MODEL_ALPHA',
+        nativeCatalogId: 'alpha-catalog',
+      },
+      {
+        ...model,
+        name: 'models/beta',
+        displayName: 'Beta',
+        nativeModelId: 'MODEL_BETA',
+        nativeCatalogId: 'beta-catalog',
+      },
+    ];
+    let resolveSave!: (value: unknown) => void;
+    let saveCalls = 0;
+    const baseDefaults = {
+      schemaVersion: 1,
+      fallbackSynthesis: 'auto',
+      mode: 'merge',
+      customPlacement: 'append',
+      filterByUpstreamCatalog: true,
+      roleIdMode: 'exact',
+    };
+
+    const f = await fixture(
+      '<section id="settings"><h2>Models &amp; Usage</h2></section>',
+      models,
+      undefined,
+      ({ dom, setHandler }) => {
+        dom.window.document.documentElement.lang = 'vi';
+        setHandler('storage:get-orchestrator-roles-config', () => ({
+          config: structuredClone(baseDefaults),
+          defaults: structuredClone(baseDefaults),
+          effectiveRoles: { orchestrators: [], executors: [] },
+          effectiveSwarm: {
+            mode: 'off',
+            defaultWorkerStatus: 'inherit',
+            suggestedModels: [],
+            suggestedCatalogIds: [],
+            unavailableModels: [],
+          },
+          configSource: 'file',
+          revision: 'rev-1',
+        }));
+        setHandler('storage:save-orchestrator-roles-config', () => {
+          saveCalls++;
+          return new Promise((resolve) => {
+            resolveSave = resolve;
+          });
+        });
+      },
+    );
+
+    await f.click('Vai trò & Swarm');
+    const modal = f.document.getElementById('agy-modal-card')!;
+    expect(Array.from(modal.querySelectorAll('[role="tab"]')).map((n) => n.textContent)).toEqual([
+      'Mô hình',
+      'Swarm',
+      'Nâng cao',
+      'Xem trước',
+    ]);
+    expect(f.document.getElementById('agy-roles-models-counters')?.textContent).toContain('Đang hiện 2/2');
+
+    await f.click('Swarm', modal);
+    const swarmModeGroup = f.document.getElementById('agy-orch-swarm-mode')!;
+    expect(Array.from(swarmModeGroup.querySelectorAll('button')).map((b) => b.textContent)).toEqual([
+      'Tắt',
+      'Mô hình đã chọn',
+      'Tất cả đang bật',
+    ]);
+    await f.click('Tất cả đang bật', swarmModeGroup);
+
+    await f.click('Xem trước', modal);
+    const statValues = () =>
+      Array.from(modal.querySelectorAll('.agy-preview-cards .agy-stat-value')).map((el) => el.textContent);
+    expect(statValues()).toEqual(['Nháp (chưa lưu)', 'Tất cả', 'Kế thừa', '4 / 2 · 2']);
+    const previewJson = f.document.getElementById('agy-orch-preview')?.textContent || '';
+    expect(previewJson).toContain('"mode": "all"');
+    expect(previewJson).toContain('"previewOrigin": "local-draft"');
+    expect(previewJson).toContain('models/alpha');
+
+    // Start Save, then switch language mid-flight before IPC settles
+    const saveBtn = Array.from(modal.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent === 'Lưu',
+    )!;
+    saveBtn.click();
+    await settle();
+    expect(saveCalls).toBe(1);
+    expect(saveBtn.disabled).toBe(true);
+
+    const langSelect = f.document.getElementById('agy-ui-language') as HTMLSelectElement;
+    langSelect.value = 'en';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+
+    expect(f.document.getElementById('agy-modal-card')).toBe(modal);
+    expect(saveCalls).toBe(1);
+    expect(saveBtn.disabled).toBe(true);
+    expect(statValues()).toEqual(['draft (unsaved)', 'all', 'inherit', '4 / 2 · 2']);
+
+    resolveSave({
+      success: true,
+      config: { ...baseDefaults, includeCustomInSwarmSuggestedModels: true },
+      defaults: structuredClone(baseDefaults),
+      effectiveRoles: { orchestrators: [], executors: [] },
+      effectiveSwarm: {
+        mode: 'all',
+        defaultWorkerStatus: 'inherit',
+        suggestedModels: ['models/alpha', 'models/beta'],
+        suggestedCatalogIds: [],
+        unavailableModels: [],
+      },
+      configSource: 'file',
+      revision: 'rev-2',
+    });
+    await settle();
+    expect(saveBtn.disabled).toBe(false);
+    expect(statValues()).toEqual(['file', 'all', 'inherit', '0 / 0 · 2']);
+    expect(modal.querySelector('.agy-modal-status')?.textContent).toContain('Orchestrator roles configuration saved');
+  });
+
+  it('localizes Google Fleet and account editors while preserving fleetBusy reconnect state and drafts on locale switch', async () => {
+    const models = [
+      { ...googlePoolModel('models/g1', 'acc-1'), googlePool: { strategy: 'quota', preferredAccountId: 'acc-1' } },
+      googlePoolModel('models/g2', 'acc-2'),
+    ];
+    let resolveLogin!: (value: unknown) => void;
+    let loginCalls = 0;
+
+    const f = await fixture(
+      '<section id="settings"><h2>Models &amp; Usage</h2></section>',
+      models,
+      undefined,
+      ({ dom, setHandler }) => {
+        dom.window.document.documentElement.lang = 'vi';
+        setHandler('storage:google-test-account', () => ({
+          success: true,
+          quota: {
+            buckets: [
+              { id: 'gemini', remainingFraction: 0.75, resetTime: new Date(Date.now() + 7_200_000).toISOString() },
+            ],
+          },
+        }));
+        setHandler('storage:google-login', () => {
+          loginCalls++;
+          return new Promise((resolve) => {
+            resolveLogin = resolve;
+          });
+        });
+      },
+    );
+
+    const fleet = f.document.getElementById('agy-google-account-pool-section')!;
+    expect(fleet.textContent).toContain('Đội tài khoản Google · 1 tài khoản');
+    expect(fleet.textContent).toContain('2 pool mô hình');
+    expect(fleet.textContent).toContain('Ưu tiên');
+    expect(fleet.textContent).toContain('Tự động');
+    await vi.waitFor(() => expect(fleet.textContent).toContain('Đặt lại sau'));
+    expect(f.document.getElementById('agy-fleet-refresh')?.textContent).toBe('Làm mới hạn mức');
+
+    // Start deferred Reconnect, then switch locale while fleetBusy is active
+    const memberG1 = Array.from(fleet.querySelectorAll<HTMLElement>('.agy-fleet-pool')).find(
+      (el) => el.dataset.modelName === 'models/g1',
+    )!;
+    const reconnectBtn = Array.from(memberG1.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent === 'Kết nối lại',
+    )!;
+    reconnectBtn.click();
+    await settle();
+    expect(loginCalls).toBe(1);
+    expect(f.document.querySelector('#agy-modal-card .agy-modal-status')?.textContent).toBe(
+      'Đang chờ đăng nhập Google…',
+    );
+
+    const langSelect = f.document.getElementById('agy-ui-language') as HTMLSelectElement;
+    const getModelsBefore = f.invoke.mock.calls.filter(([ch]) => ch === 'storage:get-custom-models').length;
+    langSelect.value = 'en';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+
+    expect(loginCalls).toBe(1);
+    expect(f.invoke.mock.calls.filter(([ch]) => ch === 'storage:get-custom-models').length).toBe(getModelsBefore);
+    expect(fleet.textContent).toContain('Google account fleet · 1 account');
+    expect(fleet.textContent).toContain('2 model pools');
+    expect(f.document.querySelector('#agy-modal-card .agy-modal-status')?.textContent).toBe(
+      'Waiting for Google sign-in…',
+    );
+
+    resolveLogin({
+      success: true,
+      account: {
+        id: 'pending-account',
+        label: 'Work Account',
+        clientId: 'desktop.apps.googleusercontent.com',
+        refreshToken: '********',
+        accessToken: '********',
+        expiresAt: 2000000000000,
+        authMode: 'antigravity',
+      },
+    });
+    await settle();
+    expect(f.invoke).toHaveBeenCalledWith('storage:google-link-account', {
+      modelName: 'models/g1',
+      accountId: 'pending-account',
+      replaceAccountId: 'acc-1',
+    });
+
+    // Account edit draft inside Edit modal survives locale toggle without loss
+    langSelect.value = 'vi';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+
+    const g1Row = f.document.querySelector<HTMLElement>('#agy-custom-models-content [data-model-name="models/g1"]')!;
+    await f.click('Sửa', g1Row);
+    const modal = f.document.getElementById('agy-modal-card')!;
+    await f.click('Sửa tài khoản', modal);
+    const accLabelInput = f.input('agy-account-label', 'nhap-tai-khoan-draft');
+
+    langSelect.value = 'en';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(f.document.getElementById('agy-modal-card')).toBe(modal);
+    expect(accLabelInput.value).toBe('nhap-tai-khoan-draft');
+    expect(modal.textContent).toContain('Account ID');
+  });
+
+  it('updates Diagnostics sub-clauses/numbers/timestamps, Fleet grouped bucket aria, Gateway sync notice, and Update manual fallback live across locale switches', async () => {
+    const groupedFleetModel = {
+      ...googlePoolModel('models/g-group', 'acc-g'),
+      googleAccounts: [
+        {
+          id: 'acc-g',
+          email: 'group@example.com',
+          label: 'Group Acc',
+          authMode: 'antigravity',
+          project: 'proj-g',
+          cloudCodeEndpoint: 'https://cloudcode-pa.googleapis.com',
+          accessToken: '********',
+        },
+      ],
+    };
+    const f = await fixture(
+      '<section id="settings"><h2>Models &amp; Usage</h2></section>',
+      [model, groupedFleetModel],
+      undefined,
+      ({ dom, setHandler }) => {
+        dom.window.document.documentElement.lang = 'vi';
+        setHandler('storage:get-diagnostics', () => ({
+          success: true,
+          active: 0,
+          capacity: 200,
+          summary: {
+            requests: 2,
+            succeeded: 2,
+            failed: 0,
+            cancelled: 0,
+            measuredRequests: 2,
+            measuredInputRequests: 1,
+            measuredOutputRequests: 0,
+            measuredCachedRequests: 1,
+            measuredCacheCreateRequests: 1,
+            cacheUnknownRequests: 1,
+            inputTokens: 1500,
+            cachedTokens: 400,
+            cacheCreateTokens: 25,
+          },
+          orchestratorRoles: {
+            aicodeMendelActive: false,
+            aicodeFetchConfigSeen: true,
+            seedDrift: true,
+            orchestratorCount: 3,
+            executorCount: 2,
+            counters: {
+              cloudCodeMerged: 1,
+              aicodeMerged: 4,
+              synthesized: 2,
+              seedDrift: 1,
+              parseWarnings: 0,
+              unchanged: 0,
+            },
+          },
+          recentModels: ['models/primary'],
+          requests: [
+            {
+              id: 'diag-live-1',
+              timestamp: 1_700_000_000_000,
+              model: 'models/primary',
+              provider: 'openai',
+              outcome: 'succeeded',
+              status: 200,
+              latencyMs: 120,
+              ttftMs: 42,
+              stream: true,
+              kind: 'tool-test',
+              inputTokens: 1500,
+              cachedTokens: 400,
+              cacheUnknown: true,
+              fallbackUsed: true,
+              routeReason: 'primary-429',
+              cacheCreateTokens: 25,
+            },
+          ],
+        }));
+        setHandler('storage:google-test-account', () => ({
+          success: true,
+          quota: {
+            buckets: [{ id: 'daily', groupName: 'Gemini Pro', remainingFraction: 0.5 }],
+          },
+        }));
+        setHandler('storage:check-upstream-update', () => ({
+          success: true,
+          repo: 'Thanhh2615/CustGrav',
+          branch: 'main',
+          currentVersion: '2.0.1',
+          currentCommit: '0c5a962',
+          latestCommit: 'abc1234',
+          upToDate: false,
+          canAutoUpdate: true,
+          updateCommand: 'git pull --ff-only && npm run build && custgrav up',
+        }));
+        setHandler('storage:apply-upstream-update', () => ({
+          success: false,
+          updateCommand: 'git pull --ff-only && npm run build && custgrav up',
+        }));
+        setHandler('storage:sync-gateway-models', () => ({
+          success: true,
+          status: 'synced',
+          added: 1,
+          updated: 2,
+          removed: 0,
+          skippedCollisions: 0,
+          count: 3,
+          changed: true,
+        }));
+      },
+    );
+
+    const langSelect = f.document.getElementById('agy-ui-language') as HTMLSelectElement;
+
+    // 1. Fleet grouped bucket aria-label updates live
+    const fleet = f.document.getElementById('agy-google-account-pool-section')!;
+    await vi.waitFor(() => expect(fleet.querySelector('progress')).toBeTruthy());
+    expect(fleet.querySelector('progress')!.getAttribute('aria-label')).toContain('Gemini Pro Giới hạn ngày');
+
+    // 2. Gateway auto-sync notice updates live on locale switch
+    f.dom.window.dispatchEvent(new f.dom.window.Event('focus'));
+    await vi.waitFor(() => {
+      expect(f.document.getElementById('agy-apply-notice')?.textContent).toContain('+1 thêm mới, ~2 cập nhật');
+    });
+
+    // 3. Update manual fallback reason (without server error string) updates live
+    await f.click('Kiểm tra cập nhật');
+    await f.click('Cập nhật ngay', f.document.getElementById('agy-update-status')!);
+    expect(f.document.getElementById('agy-update-status')!.textContent).toContain(
+      'Không thể tự động áp dụng bản cập nhật.',
+    );
+
+    // 4. Open Diagnostics in Vietnamese and switch to English IN PLACE without clicking Refresh
+    await f.click('Chẩn đoán');
+    const summaryEl = f.document.getElementById('agy-diagnostics-summary')!;
+    const requestsEl = f.document.getElementById('agy-diagnostics-requests')!;
+    expect(summaryEl.textContent).toContain('không rõ');
+    expect(summaryEl.textContent).toContain('tạo cache');
+    expect(summaryEl.textContent).toContain('cache chưa rõ');
+    expect(summaryEl.textContent).toContain('3 orchestrator, 2 executor');
+    expect(requestsEl.textContent).toContain('thử công cụ');
+    expect(requestsEl.textContent).toContain('Dự phòng (primary-429)');
+
+    langSelect.value = 'en';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+
+    // Every nested sub-clause, number, and timestamp in Diagnostics + Fleet + ApplyNotice + UpdateBanner must be English now
+    expect(summaryEl.textContent).toContain('1,500 input');
+    expect(summaryEl.textContent).toContain('unknown output');
+    expect(summaryEl.textContent).toContain('25 cache create');
+    expect(summaryEl.textContent).toContain('1 unknown cache');
+    expect(summaryEl.textContent).toContain(':fetchConfig seen: yes');
+    expect(summaryEl.textContent).toContain('seedDrift: detected');
+    expect(summaryEl.textContent).toContain('3 orchestrators, 2 executors');
+    expect(summaryEl.textContent).not.toContain('không rõ');
+    expect(summaryEl.textContent).not.toContain('tạo cache');
+    expect(summaryEl.textContent).not.toContain('cache chưa rõ');
+    expect(summaryEl.textContent).not.toContain('phát hiện');
+    expect(summaryEl.textContent).not.toContain(': có');
+
+    expect(requestsEl.textContent).toContain('tool test');
+    expect(requestsEl.textContent).toContain('Fallback (primary-429)');
+    expect(requestsEl.textContent).toContain('1,500 input');
+    expect(requestsEl.textContent).toContain('25 cache create');
+    expect(requestsEl.textContent).not.toContain('thử công cụ');
+    expect(requestsEl.textContent).not.toContain('Dự phòng');
+    expect(requestsEl.textContent).not.toContain('tạo cache');
+
+    expect(fleet.querySelector('progress')!.getAttribute('aria-label')).toContain('Gemini Pro Daily limit');
+    expect(f.document.getElementById('agy-apply-notice')!.textContent).toContain('+1 added, ~2 updated');
+    expect(f.document.getElementById('agy-apply-notice')!.textContent).not.toContain('thêm mới');
+    expect(f.document.getElementById('agy-update-status')!.textContent).toContain(
+      'Could not apply update automatically.',
+    );
+  });
+
+  it('includes dark mode CSS rule for #agy-custom-models-section select options covering #agy-ui-language', async () => {
+    const f = await fixture();
+    const styleText = f.document.getElementById('agy-manager-style')?.textContent || '';
+    expect(styleText).toMatch(
+      /#agy-custom-models-section select option[^}]*background-color:var\(--card,#161618\);color:var\(--foreground,#ededed\)/,
+    );
+  });
+
+  it('uses translated UiError fallbacks in requireSuccess/assertIpcValue/assertIpcArray for silent failures and empty/null/undefined payloads', async () => {
+    let diagRes: unknown = { success: false };
+    let modelsRes: unknown = [model];
+
+    const f = await fixture(
+      '<section id="settings"><h2>Models &amp; Usage</h2></section>',
+      [model],
+      undefined,
+      ({ dom, setHandler }) => {
+        dom.window.document.documentElement.lang = 'vi';
+        setHandler('storage:get-custom-models', () => structuredClone(modelsRes));
+        setHandler('storage:delete-custom-model', () => ({ success: false }));
+        setHandler('storage:get-diagnostics', () => diagRes);
+      },
+    );
+
+    const langSelect = f.document.getElementById('agy-ui-language') as HTMLSelectElement;
+
+    // 1. Direct requireSuccess with { success: false } (no .error) uses common.operationFailed and updates live
+    await f.click('Xóa', f.document.getElementById('agy-custom-models-content')!);
+    const delDialog = f.document.querySelector('[role="dialog"]')!;
+    await f.click('Xóa mô hình', delDialog);
+    expect(delDialog.querySelector('[role="status"]')?.textContent).toBe('Không thể hoàn tất thao tác.');
+    langSelect.value = 'en';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(delDialog.querySelector('[role="status"]')?.textContent).toBe('The operation could not be completed.');
+    await f.click('Close', delDialog);
+
+    // 2. Diagnostics assertIpcValue -> requireSuccess on { success: false }, {}, null, undefined
+    langSelect.value = 'vi';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    for (const badDiag of [{ success: false }, {}, null, undefined]) {
+      diagRes = badDiag;
+      await f.click('Chẩn đoán');
+      const diagModal = f.document.getElementById('agy-modal-card')!;
+      expect(diagModal.querySelector('.agy-modal-status')?.textContent).toBe('Không thể tải dữ liệu chẩn đoán.');
+      langSelect.value = 'en';
+      langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+      await settle();
+      expect(diagModal.querySelector('.agy-modal-status')?.textContent).toBe('Could not load diagnostics.');
+      await f.click('Close', diagModal);
+      langSelect.value = 'vi';
+      langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+      await settle();
+    }
+
+    // 3. assertIpcArray rejects {} in 'vi' with translated fallback and updates live
+    modelsRes = {};
+    f.input('agy-model-search', 'p').dispatchEvent(new f.dom.window.Event('input', { bubbles: true }));
+    await settle();
+    const listErr = f.document.getElementById('agy-custom-models-content')!;
+    expect(listErr.textContent).toBe('Không thể tải danh sách mô hình tùy chỉnh.');
+    langSelect.value = 'en';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(listErr.textContent).toBe('Could not load custom models.');
+  });
+
+  it('updates Test account, Pool status, quotaCache fallback errors, and form validation errors live across locale switches', async () => {
+    const gModel = googlePoolModel('models/g-reg', 'acc-reg');
+    let quotaRes: unknown = { success: false };
+
+    const f = await fixture(
+      '<section id="settings"><h2>Models &amp; Usage</h2></section>',
+      [gModel],
+      undefined,
+      ({ dom, setHandler }) => {
+        dom.window.document.documentElement.lang = 'vi';
+        setHandler('storage:google-test-account', () => quotaRes);
+        setHandler('storage:google-pool-status', () => ({
+          success: true,
+          accounts: [{ id: 'acc-reg', inFlight: 1, requests: 3, succeeded: 2, quotaExhausted: true }],
+        }));
+      },
+    );
+
+    const langSelect = f.document.getElementById('agy-ui-language') as HTMLSelectElement;
+    const fleet = f.document.getElementById('agy-google-account-pool-section')!;
+
+    // 1. quotaCache fallback error when { success: false } has no .error updates live vi <-> en
+    await vi.waitFor(() => expect(fleet.textContent).toContain('Không thể kiểm tra hạn mức.'));
+    expect(fleet.textContent).not.toContain('The operation could not be completed.');
+    langSelect.value = 'en';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(fleet.textContent).toContain('Could not check quota.');
+    langSelect.value = 'vi';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(fleet.textContent).toContain('Không thể kiểm tra hạn mức.');
+
+    // 2. Test account summary, Pool status summary, and validation errors update live vi <-> en
+    await f.click('Sửa', f.document.getElementById('agy-custom-models-content')!);
+    const editModal = f.document.getElementById('agy-modal-card')!;
+    quotaRes = {
+      success: true,
+      quota: {
+        email: 'u@example.com',
+        planTier: 'Pro',
+        buckets: [{ id: 'daily', remainingFraction: 0.5 }, { id: 'weekly' }],
+      },
+    };
+    await f.click('Kiểm tra tài khoản', editModal);
+    const accountPanel = f.document.getElementById('agy-google-accounts-list')!.parentElement!;
+    const accountStatus = accountPanel.querySelector(':scope > .agy-status')!;
+    const editStatus = editModal.querySelector('.agy-modal-status')!;
+    expect(accountStatus.textContent).toBe(
+      'Đã xác thực tài khoản (u@example.com · Pro). daily: Còn 50%, weekly: chưa rõ phần còn lại. Chưa kiểm tra sinh chữ.',
+    );
+    langSelect.value = 'en';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(accountStatus.textContent).toBe(
+      'Account verified (u@example.com · Pro). daily: 50% remaining, weekly: remaining unknown. Generation was not tested.',
+    );
+
+    await f.click('Pool status', editModal);
+    expect(accountStatus.textContent).toBe(
+      'Google pool status (1 account):\nacc-reg: ready · 1 in flight · 2/3 ok · quota exhausted',
+    );
+    langSelect.value = 'vi';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(accountStatus.textContent).toBe(
+      'Trạng thái pool Google (1 tài khoản):\nacc-reg: sẵn sàng · 1 đang chạy · 2/3 thành công · hết hạn mức',
+    );
+
+    f.input('agy-api-url', 'not-a-valid-url');
+    await f.click('Lưu mô hình', editModal);
+    expect(editStatus.textContent).toBe('Nhập đầy đủ URL API bắt đầu bằng http:// hoặc https://.');
+    langSelect.value = 'en';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(editStatus.textContent).toBe('Enter a complete http:// or https:// API URL.');
+  });
+
+  it('keeps #agy-ui-language enabled when fleetBusy === true during deferred Fleet login and emits zero cancel IPCs on switch', async () => {
+    const gModel = googlePoolModel('models/g-busy', 'acc-busy');
+    let resolveLogin!: (value: unknown) => void;
+
+    const f = await fixture(
+      '<section id="settings"><h2>Models &amp; Usage</h2></section>',
+      [gModel],
+      undefined,
+      ({ dom, setHandler }) => {
+        dom.window.document.documentElement.lang = 'vi';
+        setHandler('storage:google-test-account', () => ({ success: true, quota: { buckets: [] } }));
+        setHandler('storage:google-login', () => new Promise((resolve) => (resolveLogin = resolve)));
+      },
+    );
+
+    const langSelect = f.document.getElementById('agy-ui-language') as HTMLSelectElement;
+    const fleet = f.document.getElementById('agy-google-account-pool-section')!;
+    const memberG1 = fleet.querySelector<HTMLElement>('.agy-fleet-pool')!;
+    await f.click('Kết nối lại', memberG1);
+
+    expect(langSelect.disabled).toBe(false);
+    langSelect.value = 'en';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+
+    expect(langSelect.disabled).toBe(false);
+    expect(f.document.querySelector('#agy-modal-card .agy-modal-status')?.textContent).toBe(
+      'Waiting for Google sign-in…',
+    );
+    expect(f.invoke.mock.calls.filter(([ch]) => ch === 'storage:google-login-cancel')).toHaveLength(0);
+
+    resolveLogin({ success: false, error: 'Login aborted' });
+    await settle();
+  });
+
+  it('preserves Roles & Swarm per-model save order, updates partial-save errors without hybrid text, and keeps modal tab/focus/selection across locale switches', async () => {
+    const models = [
+      {
+        ...model,
+        name: 'models/a',
+        displayName: 'Alpha',
+        nativeModelId: 'MODEL_A',
+        nativeCatalogId: 'alpha-cat',
+        nativeRoles: ['orchestrator'],
+      },
+      {
+        ...model,
+        name: 'models/b',
+        displayName: 'Beta',
+        nativeModelId: 'MODEL_B',
+        nativeCatalogId: 'beta-cat',
+      },
+    ];
+    const baseDefaults = {
+      schemaVersion: 1,
+      fallbackSynthesis: 'auto',
+      mode: 'merge',
+      customPlacement: 'append',
+      filterByUpstreamCatalog: true,
+      roleIdMode: 'exact',
+    };
+    const ipcLog: string[] = [];
+    let releaseRoleB!: (value: unknown) => void;
+    let releaseConfigSave!: (value: unknown) => void;
+    let saveConfigMode: 'defer' | 'silent-fail' = 'defer';
+
+    const f = await fixture(
+      '<section id="settings"><h2>Models &amp; Usage</h2></section>',
+      models,
+      undefined,
+      ({ dom, setHandler }) => {
+        dom.window.document.documentElement.lang = 'vi';
+        setHandler('storage:get-orchestrator-roles-config', () => ({
+          config: structuredClone(baseDefaults),
+          defaults: structuredClone(baseDefaults),
+          effectiveRoles: { orchestrators: ['alpha-cat'], executors: [] },
+          configSource: 'file',
+          revision: 'rev-1',
+        }));
+        setHandler('storage:save-custom-model', (payload) => {
+          const req = payload as { action?: string; name?: string; nativeRoles?: string[] };
+          if (req.action === 'set-native-roles') {
+            ipcLog.push(`setNativeRoles:${req.name}`);
+            if (req.name === 'models/b') {
+              return new Promise((resolve) => {
+                releaseRoleB = resolve;
+              });
+            }
+          }
+          return { success: true };
+        });
+        setHandler('storage:save-orchestrator-roles-config', () => {
+          ipcLog.push('saveOrchestratorRolesConfig');
+          if (saveConfigMode === 'silent-fail') return { success: false };
+          return new Promise((resolve) => {
+            releaseConfigSave = resolve;
+          });
+        });
+      },
+    );
+
+    const langSelect = f.document.getElementById('agy-ui-language') as HTMLSelectElement;
+
+    // 1. Open Roles & Swarm, switch to Preview first to verify JSON invariant across locale switches
+    await f.click('Vai trò & Swarm');
+    const rolesModal = f.document.getElementById('agy-modal-card')!;
+    await f.click('Xem trước', rolesModal);
+    const previewBefore = f.document.getElementById('agy-orch-preview')!.textContent;
+    langSelect.value = 'en';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(f.document.getElementById('agy-orch-preview')!.textContent).toBe(previewBefore);
+    langSelect.value = 'vi';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(f.document.getElementById('agy-orch-preview')!.textContent).toBe(previewBefore);
+
+    // 2. Toggle per-model roles and test deferred setNativeRoles -> saveOrchestratorRolesConfig across locale switches
+    await f.click('Mô hình', rolesModal);
+    const alphaOrch = rolesModal.querySelector<HTMLButtonElement>(
+      '[data-model-name="models/a"] button[data-role-action="orchestrator"]',
+    )!;
+    const betaExec = rolesModal.querySelector<HTMLButtonElement>(
+      '[data-model-name="models/b"] button[data-role-action="executor"]',
+    )!;
+    alphaOrch.click();
+    betaExec.click();
+    await settle();
+
+    await f.click('Lưu', rolesModal);
+    expect(ipcLog).toEqual(['setNativeRoles:models/a', 'setNativeRoles:models/b']);
+
+    // Switch locale while models/b setNativeRoles is pending
+    langSelect.value = 'en';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(f.document.getElementById('agy-modal-card')).toBe(rolesModal);
+
+    releaseRoleB({ success: true });
+    await settle();
+    expect(ipcLog).toEqual(['setNativeRoles:models/a', 'setNativeRoles:models/b', 'saveOrchestratorRolesConfig']);
+
+    // Switch locale back while saveOrchestratorRolesConfig is pending
+    langSelect.value = 'vi';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+
+    releaseConfigSave({
+      success: true,
+      config: structuredClone(baseDefaults),
+      defaults: structuredClone(baseDefaults),
+      effectiveRoles: { orchestrators: [], executors: ['beta-cat'] },
+      configSource: 'file',
+      revision: 'rev-2',
+    });
+    await settle();
+    expect(ipcLog).toEqual(['setNativeRoles:models/a', 'setNativeRoles:models/b', 'saveOrchestratorRolesConfig']);
+    expect(rolesModal.querySelector('.agy-modal-status')?.textContent).toContain(
+      'Đã lưu cấu hình vai trò Orchestrator.',
+    );
+
+    // 3. Partial-save error (roles.errorWithPartial) updates BOTH error & partial cleanly without hybrid text
+    saveConfigMode = 'silent-fail';
+    const alphaExec = rolesModal.querySelector<HTMLButtonElement>(
+      '[data-model-name="models/a"] button[data-role-action="executor"]',
+    )!;
+    alphaExec.click();
+    await settle();
+    await f.click('Lưu', rolesModal);
+    const rolesStatus = rolesModal.querySelector('.agy-modal-status')!;
+    expect(rolesStatus.textContent).toBe(
+      'Không thể lưu cấu hình vai trò Orchestrator. (Đã lưu 1 thay đổi vai trò mô hình trước đó; hãy tải lại trước khi thử lại.)',
+    );
+    langSelect.value = 'en';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(rolesStatus.textContent).toBe(
+      'Could not save orchestrator roles configuration. (1 model role change already saved; reload before retrying.)',
+    );
+    expect(rolesStatus.textContent).not.toContain('Không thể');
+    expect(rolesStatus.textContent).not.toContain('Đã lưu');
+    await f.click('Close', rolesModal);
+
+    // 4. Add/Edit modal preserves active non-default tab, focus, and selectionStart/selectionEnd across locale switch
+    await f.click('Add model');
+    const editModal = f.document.getElementById('agy-modal-card')!;
+    await f.click('Routing & limits', editModal);
+    const routingTab = f.document.getElementById('agy-tab-model-routing')!;
+    const fallbackInput = f.input('agy-fallback-models', 'models/alpha, models/beta');
+    fallbackInput.focus();
+    fallbackInput.setSelectionRange(3, 10);
+
+    langSelect.value = 'vi';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(routingTab.getAttribute('aria-selected')).toBe('true');
+    expect(routingTab.textContent).toBe('Định tuyến & giới hạn');
+    expect(f.document.getElementById('agy-tabpanel-model-routing')?.hidden).toBe(false);
+    expect(f.document.activeElement).toBe(fallbackInput);
+    expect(fallbackInput.value).toBe('models/alpha, models/beta');
+    expect(fallbackInput.selectionStart).toBe(3);
+    expect(fallbackInput.selectionEnd).toBe(10);
+  });
+
+  it('keeps literal Default model name and raw UI-like IPC error untranslated while picker and error panel stay open and translate="no" stays scoped to CustGrav nodes', async () => {
+    const defaultNamedModel = {
+      ...model,
+      name: 'models/default-named',
+      displayName: 'Default',
+      externalModelName: 'gpt-default-raw',
+      reasoningEffort: 'high',
+      defaultReasoningEffort: 'high',
+      supportedReasoningEfforts: ['low', 'high', 'xhigh'],
+    };
+    const f = await fixture(
+      '<button type="button" data-testid="model-selector-trigger" data-model-label="Default">' +
+        '<span class="whitespace-nowrap">Default</span></button>' +
+        '<section id="settings"><h2>Models &amp; Usage</h2></section>',
+      [defaultNamedModel],
+      undefined,
+      ({ dom, setHandler }) => {
+        dom.window.document.documentElement.lang = 'vi';
+        setHandler('storage:set-model-reasoning-effort', () => ({
+          success: false,
+          error: 'Default: Close Custom Models',
+        }));
+      },
+    );
+
+    const trigger = f.document.querySelector<HTMLElement>('[data-testid="model-selector-trigger"]')!;
+    await vi.waitFor(() => expect(trigger.querySelector('.agy-trigger-effort')?.textContent).toBe(' Cao'));
+
+    const menu = f.document.createElement('div');
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('data-state', 'open');
+    menu.innerHTML =
+      '<div>Mô hình</div>' +
+      '<div id="default-row" role="menuitem" data-model="models/default-named"><span>Default</span></div>' +
+      '<div role="menuitem" aria-haspopup="menu">Xem mức sử dụng</div>';
+    f.document.body.append(menu);
+
+    await vi.waitFor(() => expect(menu.querySelector('.agy-reasoning-control')).toBeTruthy());
+    menu.querySelector<HTMLElement>('.agy-reasoning-trigger')!.click();
+    await settle();
+
+    const panel = f.document.querySelector<HTMLElement>('.agy-reasoning-panel')!;
+    panel.querySelector<HTMLButtonElement>('[data-effort="low"]')!.click();
+    await settle();
+
+    const searchBox = menu.querySelector<HTMLElement>('.agy-model-search-box')!;
+    const searchInput = menu.querySelector<HTMLInputElement>('.agy-model-search-input')!;
+    const control = menu.querySelector<HTMLElement>('.agy-reasoning-control')!;
+    const triggerEffort = trigger.querySelector<HTMLElement>('.agy-trigger-effort')!;
+    const errNode = panel.querySelector<HTMLElement>('.agy-reasoning-error')!;
+
+    expect(errNode.textContent).toBe('Default: Close Custom Models');
+    expect(menu.hasAttribute('translate')).toBe(false);
+    for (const node of [searchBox, control, panel, triggerEffort]) {
+      expect(node.getAttribute('translate')).toBe('no');
+      expect(node.getAttribute('lang')).toBe('vi');
+    }
+
+    // Switch locale WHILE both picker menu and error panel remain open in DOM
+    const langSelect = f.document.getElementById('agy-ui-language') as HTMLSelectElement;
+    langSelect.value = 'en';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+
+    expect(panel.isConnected).toBe(true);
+    expect(menu.hasAttribute('translate')).toBe(false);
+    for (const node of [searchBox, control, panel, triggerEffort]) {
+      expect(node.getAttribute('translate')).toBe('no');
+      expect(node.getAttribute('lang')).toBe('en');
+    }
+    expect(searchInput.placeholder).toBe('Search models…');
+    expect(panel.querySelector('.agy-reasoning-header')?.textContent).toContain('Thinking effort');
+    expect(panel.querySelector('[data-effort=""]')?.textContent).toContain('Default (High)');
+    expect(triggerEffort.textContent).toBe(' High');
+    expect(menu.querySelector('#default-row > span')?.textContent).toBe('Default');
+    expect(errNode.textContent).toBe('Default: Close Custom Models');
+  });
+
+  it('rejects empty post-strip Electron errors, whitespace fallbacks, array gateway config, and prototype keys in favor of live localized messages', async () => {
+    expect(isUiMessage({ key: 'toString' })).toBe(false);
+    expect(isUiMessage({ key: 'constructor' })).toBe(false);
+    expect(isUiMessage(['common.operationFailed'])).toBe(false);
+    expect(isUiError({ uiMessage: { key: 'toString' } })).toBe(false);
+    expect(formatUiMessage({ key: 'constructor' } as never)).toBe('constructor');
+    let arrayReqError: unknown;
+    try {
+      overlayTypes.requireSuccess([] as never);
+    } catch (error) {
+      arrayReqError = error;
+    }
+    expect(isUiError(arrayReqError)).toBe(true);
+    expect((arrayReqError as { uiMessage: { key: string } }).uiMessage.key).toBe('common.operationFailed');
+
+    let updateCheckMode: 'fail-whitespace' | 'available' = 'fail-whitespace';
+    const rolesDefaults = {
+      version: 1,
+      mode: 'allowlist' as const,
+      orchestrators: [],
+      executors: [],
+      swarmSuggestions: [],
+    };
+    const modelNoPicker = {
+      ...model,
+      name: 'models/no-picker-whitespace',
+      displayName: 'Whitespace Picker Err',
+      nativePickerAvailable: false,
+      nativePickerError: '   ',
+    };
+
+    const f = await fixture(
+      '<section id="settings"><h2>Models &amp; Usage</h2></section>',
+      [modelNoPicker],
+      undefined,
+      ({ dom, setHandler }) => {
+        dom.window.document.documentElement.lang = 'vi';
+        setHandler('storage:get-orchestrator-roles-config', () => ({
+          config: structuredClone(rolesDefaults),
+          defaults: structuredClone(rolesDefaults),
+          effectiveRoles: { orchestrators: [], executors: [] },
+          configSource: 'file',
+          revision: 'rev-1',
+        }));
+        setHandler('storage:save-orchestrator-roles-config', () =>
+          Promise.reject(new Error("Error invoking remote method 'storage:save-orchestrator-roles-config': ")),
+        );
+        setHandler('storage:test-model-connection', () => ({
+          success: true,
+          message: '   ',
+        }));
+        setHandler('storage:check-upstream-update', () =>
+          updateCheckMode === 'fail-whitespace'
+            ? { success: false, error: '   ' }
+            : {
+                success: true,
+                checked: true,
+                updateAvailable: true,
+                currentVersion: '1.0.0',
+                latestVersion: '9.9.9',
+                updateCommand: 'git pull',
+              },
+        );
+        setHandler('storage:apply-upstream-update', () => ({
+          success: false,
+          error: '   ',
+          updateCommand: 'git pull',
+        }));
+        setHandler('storage:get-gateway', () => []);
+      },
+    );
+
+    const langSelect = f.document.getElementById('agy-ui-language') as HTMLSelectElement;
+    const modelsContent = f.document.getElementById('agy-custom-models-content')!;
+
+    // 1. nativePickerError whitespace falls back to live models.notInNativePicker
+    expect(modelsContent.textContent).toContain(
+      'Hiện chưa có trong bộ chọn mô hình gốc. Vẫn có thể gọi trực tiếp qua API.',
+    );
+
+    // 2. test-model-connection { success: true, message: '   ' } falls back to live models.connectionOk
+    await f.click('Kiểm tra', modelsContent);
+    expect(modelsContent.textContent).toContain('Kết nối thành công.');
+
+    // 3. checkUpstreamUpdate & applyUpstreamUpdate whitespace .error fall back to live messages
+    await f.click('Kiểm tra cập nhật');
+    const updateStatus = f.document.getElementById('agy-update-status')!;
+    expect(updateStatus.textContent).toContain('Không thể kiểm tra cập nhật upstream.');
+    updateCheckMode = 'available';
+    await f.click('Kiểm tra cập nhật');
+    await f.click('Cập nhật ngay', updateStatus);
+    expect(updateStatus.textContent).toContain('Không thể tự động áp dụng bản cập nhật.');
+
+    // Switch live to English and verify every bound fallback updated without stale VI text
+    langSelect.value = 'en';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+
+    expect(modelsContent.textContent).toContain(
+      'Not currently available in the native model picker. Direct API access remains available.',
+    );
+    expect(modelsContent.textContent).toContain('Connection successful.');
+    expect(updateStatus.textContent).toContain('Could not apply update automatically.');
+
+    // 4. enqueueSwarmToggle empty post-strip Electron wrapper error falls back to live models.swarmToggleError
+    await f.click('Swarm', modelsContent);
+    await settle();
+    expect(modelsContent.textContent).toContain('Could not update Swarm suggestion.');
+    expect(modelsContent.textContent).not.toContain('Error invoking remote method');
+
+    langSelect.value = 'vi';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(modelsContent.textContent).toContain('Không thể cập nhật gợi ý Swarm.');
+
+    // 5. Roles & Swarm modal save rejection with empty post-strip Electron wrapper falls back to live roles.saveError
+    await f.click('Vai trò & Swarm');
+    const rolesModal = f.document.getElementById('agy-modal-card')!;
+    await f.click('Lưu', rolesModal);
+    const rolesStatus = rolesModal.querySelector('.agy-modal-status')!;
+    expect(rolesStatus.textContent).toBe('Không thể lưu cấu hình vai trò Orchestrator.');
+    expect(rolesStatus.textContent).not.toContain('Error invoking remote method');
+    langSelect.value = 'en';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(rolesStatus.textContent).toBe('Could not save orchestrator roles configuration.');
+    await f.click('Close', rolesModal);
+
+    // 6. storage:get-gateway returning [] rejects via gateway.loadError and updates live
+    await f.click('Remote gateway');
+    const gatewayModal = f.document.getElementById('agy-modal-card')!;
+    const gatewayStatus = gatewayModal.querySelector('.agy-modal-status')!;
+    expect(gatewayStatus.textContent).toBe('Could not load gateway configuration.');
+    langSelect.value = 'vi';
+    langSelect.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(gatewayStatus.textContent).toBe('Không thể tải cấu hình gateway.');
   });
 });

@@ -32,8 +32,7 @@ afterEach(async () => {
       server.close(() => resolve());
     });
   }
-  for (const directory of directories.splice(0))
-    fs.rmSync(directory, { recursive: true, force: true });
+  for (const directory of directories.splice(0)) fs.rmSync(directory, { recursive: true, force: true });
 });
 
 describe('models CLI', () => {
@@ -64,8 +63,7 @@ describe('models CLI', () => {
     const result = await runModelsCli({ command: 'list', dataDir: dataDirectory });
     const text = JSON.stringify(result);
     expect(text).toContain('********');
-    for (const secret of ['private-secret-key', 'private-header', 'private-access'])
-      expect(text).not.toContain(secret);
+    for (const secret of ['private-secret-key', 'private-header', 'private-access']) expect(text).not.toContain(secret);
   });
 
   it('adds a model using an environment variable and never stores the raw key', async () => {
@@ -113,7 +111,11 @@ describe('models CLI', () => {
     };
     const deps = {
       createModelManager: () => manager,
-      codec: { configureCredentialDirectory() {}, encryptString: (value: string) => value, decryptString: (value: string) => value },
+      codec: {
+        configureCredentialDirectory() {},
+        encryptString: (value: string) => value,
+        decryptString: (value: string) => value,
+      },
     };
     const detected = await runModelsCli({ command: 'detect-local', add: true }, deps);
     expect(detected.added).toEqual(['models/ollama-llama3', 'models/ollama-qwen2.5']);
@@ -321,7 +323,9 @@ describe('models CLI', () => {
       expect(clearedModel.nativeRoles).toEqual([]);
       expect(clearedModel.effectiveRoles.orchestrators).toEqual(['custom-fam']);
       const listAfterClear = await runModelsCli({ args: ['list', '--data-dir', dataDirectory] });
-      expect(listAfterClear.models.find((m: { name: string }) => m.name === 'models/fam-low')?.nativeRoles).toBeUndefined();
+      expect(
+        listAfterClear.models.find((m: { name: string }) => m.name === 'models/fam-low')?.nativeRoles,
+      ).toBeUndefined();
 
       const resetRes = await runModelsCli({ args: ['roles', 'reset', '--data-dir', dataDirectory] });
       expect(resetRes).toMatchObject({
@@ -339,9 +343,9 @@ describe('models CLI', () => {
     expect(() => parseModelsCliArgs(['roles', '--mode', 'replace'])).toThrow(/roles set/);
     expect(() => parseModelsCliArgs(['roles', 'show', '--mode', 'replace'])).toThrow(/roles set/);
     expect(() => parseModelsCliArgs(['roles', 'reset', '--fallback', 'never'])).toThrow(/roles set/);
-    expect(() =>
-      parseModelsCliArgs(['roles', 'model', 'models/a', 'orchestrator', '--placement', 'prepend']),
-    ).toThrow(/roles set/);
+    expect(() => parseModelsCliArgs(['roles', 'model', 'models/a', 'orchestrator', '--placement', 'prepend'])).toThrow(
+      /roles set/,
+    );
     expect(() => parseModelsCliArgs(['list', '--mode', 'replace'])).toThrow(/roles set/);
 
     const dataDirectory = temporary();
@@ -456,7 +460,9 @@ describe('models CLI', () => {
       swarmDefaultWorkerModel: 'models/worker-sol',
     });
     for (const clearToken of ['', '   ', 'none', 'NONE', 'off', 'Off', 'default', 'DEFAULT']) {
-      expect(parseModelsCliArgs(['roles', 'set', '--swarm-default-worker', clearToken]).swarmDefaultWorkerModel).toBeNull();
+      expect(
+        parseModelsCliArgs(['roles', 'set', '--swarm-default-worker', clearToken]).swarmDefaultWorkerModel,
+      ).toBeNull();
     }
     expect(parseModelsCliArgs(['roles', 'set', '--include-swarm-suggested', 'true'])).toMatchObject({
       includeCustomInSwarmSuggestedModels: true,
@@ -473,10 +479,16 @@ describe('models CLI', () => {
     expect(() => parseModelsCliArgs(['roles', 'set', '--include-swarm-suggested', 'yes'])).toThrow(/"true" or "false"/);
 
     // Rejects control chars, oversized IDs (> 128 chars), and prototype keys
-    expect(() => parseModelsCliArgs(['roles', 'set', '--swarm-default-worker', 'bad\nname'])).toThrow(/printable string/);
-    expect(() => parseModelsCliArgs(['roles', 'set', '--swarm-default-worker', 'a'.repeat(129)])).toThrow(/at most 128/);
+    expect(() => parseModelsCliArgs(['roles', 'set', '--swarm-default-worker', 'bad\nname'])).toThrow(
+      /printable string/,
+    );
+    expect(() => parseModelsCliArgs(['roles', 'set', '--swarm-default-worker', 'a'.repeat(129)])).toThrow(
+      /at most 128/,
+    );
     for (const forbidden of ['__proto__', 'constructor', 'prototype']) {
-      expect(() => parseModelsCliArgs(['roles', 'set', '--swarm-default-worker', forbidden])).toThrow(/forbidden identifier/);
+      expect(() => parseModelsCliArgs(['roles', 'set', '--swarm-default-worker', forbidden])).toThrow(
+        /forbidden identifier/,
+      );
     }
 
     // Rejects both flags outside `roles set`
@@ -595,5 +607,109 @@ describe('models CLI', () => {
     const reset = await runModelsCli({ args: ['roles', 'reset', '--data-dir', dataDirectory] }, srcDeps);
     expect(reset.config).not.toHaveProperty('swarmDefaultWorkerModel');
     expect(reset.config).not.toHaveProperty('includeCustomInSwarmSuggestedModels');
+  });
+});
+
+describe('swarm models CLI parity', () => {
+  const deps = { createModelManager, createModelActions, updateOrchestratorRolesConfigAsync, codec: cryptoStore };
+  it('parses valid modes and rejects malformed and out-of-scope values', () => {
+    expect(MODELS_HELP_TEXT).toContain('--swarm-models');
+    expect(MODELS_HELP_TEXT).not.toContain('--subagent-dropdown');
+    for (const [raw, expected] of [
+      ['models/a,models/b', ['models/a', 'models/b']],
+      ['ALL', 'all'],
+      ['none', null],
+      ['OFF', null],
+      ['default', null],
+      ['', null],
+    ] as const) {
+      expect(parseModelsCliArgs(['roles', 'set', '--swarm-models', raw]).swarmModels).toEqual(expected);
+    }
+    for (const raw of [
+      '\nmodels/a',
+      'models/a,',
+      'all,models/a',
+      'none,models/a',
+      'off,models/a',
+      'default,models/a',
+      '__proto__',
+      'constructor',
+      'prototype',
+      'models/a,models/a',
+      'a'.repeat(129),
+      Array.from({ length: 65 }, (_, i) => `models/${i}`).join(','),
+    ]) {
+      expect(() => parseModelsCliArgs(['roles', 'set', '--swarm-models', raw])).toThrow();
+    }
+    for (const prefix of [['list'], ['roles', 'show'], ['roles', 'reset'], ['roles', 'model', 'models/a', 'none']]) {
+      expect(() => parseModelsCliArgs([...prefix, '--swarm-models', 'all'])).toThrow(/roles set/);
+    }
+    for (const pair of [
+      ['false', 'all'],
+      ['false', 'models/a'],
+      ['true', 'none'],
+    ]) {
+      for (const flags of [
+        ['--include-swarm-suggested', pair[0], '--swarm-models', pair[1]],
+        ['--swarm-models', pair[1], '--include-swarm-suggested', pair[0]],
+      ]) {
+        expect(() => parseModelsCliArgs(['roles', 'set', ...flags])).toThrow();
+      }
+    }
+  });
+
+  it('preserves and clears selected lists and validates programmatic conflicts', async () => {
+    const dataDir = temporary('agy-swarm-cli-');
+    const run = (args: string[]) => runModelsCli({ args: ['roles', 'set', '--data-dir', dataDir, ...args] }, deps);
+    const selected = await run(['--swarm-models', 'models/a,models/b']);
+    expect(selected.config.swarmSuggestedModels).toEqual(['models/a', 'models/b']);
+    expect(humanOutput('roles', selected)).toContain('mode=selected');
+    expect((await run(['--mode', 'replace'])).config.swarmSuggestedModels).toEqual(['models/a', 'models/b']);
+    expect((await run(['--include-swarm-suggested', 'true'])).config.swarmSuggestedModels).toEqual([
+      'models/a',
+      'models/b',
+    ]);
+    for (const options of [
+      { swarmModels: null },
+      { swarmModels: [] },
+      { includeCustomInSwarmSuggestedModels: false },
+    ]) {
+      const cleared = await runModelsCli({ command: 'roles', rolesAction: 'set', dataDir, ...options }, deps);
+      expect(cleared.config).not.toHaveProperty('swarmSuggestedModels');
+      expect(cleared.config).not.toHaveProperty('includeCustomInSwarmSuggestedModels');
+      await run(['--swarm-models', 'models/a']);
+    }
+    for (const options of [
+      { swarmModels: 'all', includeCustomInSwarmSuggestedModels: false },
+      { swarmModels: [], includeCustomInSwarmSuggestedModels: true },
+      { swarmModels: 'off' },
+      { swarmModels: 'none' },
+      { swarmModels: false },
+      { swarmModels: 'models/a' },
+    ]) {
+      await expect(runModelsCli({ command: 'roles', rolesAction: 'set', dataDir, ...options }, deps)).rejects.toThrow();
+    }
+  });
+
+  it('never pairs a saved config with concurrent readback preview or revision', async () => {
+    const dataDir = temporary('agy-swarm-cli-');
+    const raceDeps = {
+      ...deps,
+      createModelActions: (manager: ReturnType<typeof createModelManager>) => {
+        const actions = createModelActions(manager);
+        return {
+          ...actions,
+          'storage:get-orchestrator-roles-config': async () => ({
+            config: { mode: 'merge' },
+            revision: 'other',
+            effectiveSwarm: { mode: 'off' },
+          }),
+        };
+      },
+    };
+    const result = await runModelsCli({ args: ['roles', 'set', '--data-dir', dataDir, '--mode', 'replace'] }, raceDeps);
+    expect(result.config.mode).toBe('replace');
+    expect(result).not.toHaveProperty('revision');
+    expect(result).not.toHaveProperty('effectiveSwarm');
   });
 });
