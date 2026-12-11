@@ -109,7 +109,7 @@
   "dependencies": {
     "@electron/asar": "4.3.4",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "dotenv": "^17.4.2",
+    "dotenv": "^18.0.10",
     "electron-log": "^5.4.3",
     "typescript": "^6.0.3",
     "undici": "^7.30.1"
