@@ -197,18 +197,19 @@ function isOfficialOpenAIEndpoint(model) {
     return model.provider === 'openai' || hasHttpsHost(model.apiUrl, 'api.openai.com');
 }
 function mapEffortForOpenAI(model, effort, openRouter) {
+    const normalizedEffort = effort === 'ultra' ? 'max' : effort;
     if (openRouter) {
-        return effort === 'max' || effort === 'ultra' ? 'xhigh' : effort;
+        return normalizedEffort === 'max' ? 'xhigh' : normalizedEffort;
     }
-    if (effort !== 'max' && effort !== 'ultra')
-        return effort;
-    if (Array.isArray(model.supportedReasoningEfforts) && model.supportedReasoningEfforts.includes(effort)) {
-        return effort;
+    if (normalizedEffort !== 'max')
+        return normalizedEffort;
+    if (Array.isArray(model.supportedReasoningEfforts) && model.supportedReasoningEfforts.includes('max')) {
+        return 'max';
     }
     const name = (model.externalModelName || model.name || '').toLowerCase();
     if (/(?:^|\/)o(?:1|3|4)(?:$|-)/i.test(name))
         return 'high';
-    return isOfficialOpenAIEndpoint(model) ? 'xhigh' : effort;
+    return isOfficialOpenAIEndpoint(model) ? 'xhigh' : 'max';
 }
 function applyOpenAIReasoning(result, model, effort) {
     const reasoning = stripCompetingReasoningKnobs(result);

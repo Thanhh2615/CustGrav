@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **OpenAI-Compatible `ultra` Reasoning 400:** Normalize the `ultra` UI effort to `max` on OpenAI Chat Completions and Responses wire payloads, so models that advertise `ultra` but reject it upstream (e.g. Cockpit GPT-6.2 Sol) no longer return HTTP 400; the settings UI keeps the `ultra` option.
+
 ## [2.1.4] — 2026-12-10
 
 ### Added

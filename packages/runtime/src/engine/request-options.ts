@@ -209,16 +209,17 @@ function isOfficialOpenAIEndpoint(model: CustomModel): boolean {
 }
 
 function mapEffortForOpenAI(model: CustomModel, effort: AnyEffort, openRouter: boolean): string {
+  const normalizedEffort = effort === 'ultra' ? 'max' : effort;
   if (openRouter) {
-    return effort === 'max' || effort === 'ultra' ? 'xhigh' : effort;
+    return normalizedEffort === 'max' ? 'xhigh' : normalizedEffort;
   }
-  if (effort !== 'max' && effort !== 'ultra') return effort;
-  if (Array.isArray(model.supportedReasoningEfforts) && model.supportedReasoningEfforts.includes(effort)) {
-    return effort;
+  if (normalizedEffort !== 'max') return normalizedEffort;
+  if (Array.isArray(model.supportedReasoningEfforts) && model.supportedReasoningEfforts.includes('max')) {
+    return 'max';
   }
   const name = (model.externalModelName || model.name || '').toLowerCase();
   if (/(?:^|\/)o(?:1|3|4)(?:$|-)/i.test(name)) return 'high';
-  return isOfficialOpenAIEndpoint(model) ? 'xhigh' : effort;
+  return isOfficialOpenAIEndpoint(model) ? 'xhigh' : 'max';
 }
 
 function applyOpenAIReasoning(result: Record<string, unknown>, model: CustomModel, effort: AnyEffort): void {

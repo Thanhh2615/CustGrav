@@ -185,6 +185,37 @@ describe('compaction provider options', () => {
     expect(config.reasoningEffort).toBe('xhigh');
   });
 
+  it('normalizes ultra to max on OpenAI and Responses wire formats', () => {
+    const chat = applyRequestOptions(
+      {},
+      model({
+        provider: 'custom',
+        apiUrl: 'http://127.0.0.1:60915/v1',
+        externalModelName: 'gpt-6.2-sol',
+        reasoningEffort: 'ultra',
+        supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+      }),
+      'openai',
+      false,
+    );
+    expect(chat.reasoning_effort).toBe('max');
+
+    const responses = applyRequestOptions(
+      {},
+      model({
+        provider: 'custom',
+        apiUrl: 'http://127.0.0.1:60915/v1',
+        externalModelName: 'gpt-6.2-sol',
+        reasoningEffort: 'ultra',
+        supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+      }),
+      'openai-responses',
+      false,
+    );
+    expect(responses.reasoning).toEqual({ effort: 'max', summary: 'auto' });
+    expect(responses.reasoning_effort).toBeUndefined();
+  });
+
   it.each(['none', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const)(
     'supports %s without mutating extraBody',
     (effort) => {
@@ -432,7 +463,7 @@ describe('compaction provider options', () => {
     });
   });
 
-  it('preserves max/ultra reasoning_effort for DeepSeek and custom OpenAI-compatible gateways while keeping official OpenAI and OpenRouter clamps', () => {
+  it('normalizes ultra to max while preserving max on DeepSeek and custom OpenAI-compatible gateways, and keeps official OpenAI and OpenRouter clamps', () => {
     // DeepSeek V4.1 Flash via custom gateway (declares max, does not declare xhigh)
     const deepseekMax = applyRequestOptions(
       {},
@@ -448,7 +479,7 @@ describe('compaction provider options', () => {
     );
     expect(deepseekMax.reasoning_effort).toBe('max');
 
-    // Cockpit Codex 6.2 Sol via custom gateway (declares max & ultra)
+    // Cockpit Codex 6.2 Sol via custom gateway (declares max & ultra; ultra normalizes to max on the wire)
     const codexMax = applyRequestOptions(
       {},
       model({
@@ -475,9 +506,9 @@ describe('compaction provider options', () => {
       'openai',
       true,
     );
-    expect(codexUltra.reasoning_effort).toBe('ultra');
+    expect(codexUltra.reasoning_effort).toBe('max');
 
-    // Custom non-OpenAI gateway without explicit supportedReasoningEfforts still preserves max/ultra
+    // Custom non-OpenAI gateway without explicit supportedReasoningEfforts still sends max
     const customUndeclared = applyRequestOptions(
       {},
       model({
@@ -491,7 +522,7 @@ describe('compaction provider options', () => {
     );
     expect(customUndeclared.reasoning_effort).toBe('max');
 
-    // Explicit supportedReasoningEfforts on provider='openai' is honored
+    // Explicit supportedReasoningEfforts on provider='openai' is honored and ultra normalizes to max
     const openaiDeclared = applyRequestOptions(
       {},
       model({
@@ -504,7 +535,7 @@ describe('compaction provider options', () => {
       'openai',
       false,
     );
-    expect(openaiDeclared.reasoning_effort).toBe('ultra');
+    expect(openaiDeclared.reasoning_effort).toBe('max');
 
     // Custom provider pointing at official api.openai.com (including :443 / whitespace) without declaration clamps gpt-5 -> xhigh
     const officialUrlUndeclared = applyRequestOptions(
